@@ -1791,8 +1791,7 @@ local function indexClosureCreators(chunk)
 	return creators, wcount, closuresOf, idOf
 end
 
--- `...`: -O2 never inlines a vararg function, so its two closures are not duplicated into decompileOnce.
-local function installUpFunc(chunk, creators, wcount, closuresOf, idOf, ...)
+local function installUpFunc(chunk, creators, wcount, closuresOf, idOf)
 	local function upFunc(Q, u, depth)
 		depth = depth or 0
 		local cr = creators[idOf[Q]]
