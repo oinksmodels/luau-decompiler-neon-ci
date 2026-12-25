@@ -7119,7 +7119,7 @@ end
 -- the callee calls one of its parameters that the caller bound to a function literal: Luau inlined
 -- that literal's body too. P: MOVE A, param; MOVE A+k, y_k ...; CALL A (n+1) C
 -- returns the next callee pc, the next caller pc and the literal's proto id when a literal body matched
-local function diMatchLiteralCall(matchFn, P, PC, q, qp, pp, pi, np, qs0lits, map, owner, args, written, pcMap, rd, wr)
+local function diMatchLiteralCall(matchFn, PC, q, qp, pp, pi, qs0lits, map, owner, args, written, pcMap, rd, wr)
 	local A = pi.a
 	local q2 = pp + pi.size
 	local ys = {}
@@ -7355,7 +7355,7 @@ local function matchInlined(P, PC, caps, q, qs, feedsCall, qs0lits, creationPc)
 		end
 		-- the callee calls one of its parameters that the caller bound to a function literal (diMatchLiteralCall)
 		if op == OP.MOVE and pi.b < np and map[pi.b] == nil and qs0lits then
-			local newPp, newQp, litId = diMatchLiteralCall(matchInlined, P, PC, q, qp, pp, pi, np, qs0lits, map, owner, args,
+			local newPp, newQp, litId = diMatchLiteralCall(matchInlined, PC, q, qp, pp, pi, qs0lits, map, owner, args,
 				written, pcMap, rd, wr)
 			if newPp then
 				literalProtos = literalProtos or {}
