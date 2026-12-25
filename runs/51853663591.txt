@@ -1,0 +1,10 @@
+CPUGATE {"cpu_model": "AMD EPYC 9V45 96-Core Processor", "cpu_count": 4, "python": "3.12.16", "pluau": "0.1.2"}
+CPUGATE chunks=536 corpus_sha256=a5063022a18b4dba2e0fdd843641b6e84dc4c780133d5febb57bf332c89fcc5a rounds=45 aa=True frozen=tests/frozen/v16j3_suite fuzz=40
+CPUGATE base .scratch/build-0.luau sha256=de83529bfb9757ac85c4596256666b523cb589635a2e87a71cc925d9acb24de9
+CPUGATE copy .scratch/build-0.luau sha256=de83529bfb9757ac85c4596256666b523cb589635a2e87a71cc925d9acb24de9
+CPUGATE candidate1 .scratch/build-1.luau sha256=e0be721daede32400a85598c3edeae2c8bf614d1331f51b415606d48bd5c1eef
+CPUGATE load_before=(0.3125, 0.0908203125, 0.02978515625) load_after=(1.1484375, 0.744140625, 0.328125)
+CPUGATE comparison                   median      95% bootstrap CI       interpretation
+CPUGATE copy/base                      1.0081   [0.9929, 1.0288]       A/A valid
+CPUGATE candidate1/sqrt(base*copy)     1.0085   [0.9939, 1.0212]       no measurable regression
+# COMPLETE
