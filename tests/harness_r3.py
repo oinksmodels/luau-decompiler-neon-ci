@@ -181,7 +181,8 @@ local out = {}
 for id = 0, #c.protos do
     local p = c.protos[id]
     local aux = {}
-    for _, i in p.code do if i.size == 2 then aux[i.pc + 1] = true end end
+    -- A folded trampoline extends i.size, but its JUMP and JUMPX are still opcodes.
+    for _, i in p.code do if i.aux ~= nil then aux[i.pc + 1] = true end end
     for pc = 0, p.sizecode - 1 do if not aux[pc] then table.insert(out, p.codeStart + pc * 4) end end
 end
 return table.concat(out, ',')""")
