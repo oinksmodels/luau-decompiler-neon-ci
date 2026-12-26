@@ -4,6 +4,8 @@
 -- switches to the lazy queries installed by duFinishLazy. Each of the 90 conditional definitions of `x` reaches all
 -- 240 later reads, which is over 20,000 uses against a budget of roughly 11,000 at every optimization level. The
 -- conditions read a table filled at run time, so none of them folds away.
+-- The `x ^ 2` read after the conditions makes the lifter query useDefs for `x` (Lifter:constReg), so reachingDefs
+-- walks back through all the conditional definitions. `x` stays a small integer, so the square is exact.
 -- Uncaptured local: duFinishLazy with reachingDefs and defUsesOf.
 local function run()
 	local x, s, w = 0, 0, 0
@@ -101,6 +103,7 @@ local function run()
 	if t[8] == 0 then x = x + 88 end
 	if t[9] < 1 then x = x * 2 % 1009 end
 	if t[10] > 2 then x = 90 end
+	s = s + x ^ 2
 	print(x, s, w)
 	s = s + x
 	w = (w + x) % 1000
@@ -449,6 +452,7 @@ local function run(x)
 	if t[8] == 0 then x = x + 88 end
 	if t[9] < 1 then x = x * 2 % 1009 end
 	if t[10] > 2 then x = 90 end
+	s = s + x ^ 2
 	print(peek())
 	s = s + x
 	w = (w + x) % 1000
