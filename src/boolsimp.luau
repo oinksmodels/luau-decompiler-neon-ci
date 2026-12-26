@@ -236,27 +236,39 @@ do
 		return carrySeq(e, simplifyCore(e, condCtx)) -- v16k fix_k (BI)
 	end
 
-	-- #232: simplifyCore normalizes a surviving if-expression to `==` (Luau compiles `if x ~= nil then A else B` with
-	-- the `== nil` edge taken), so a nil guard prints with its arms reversed. Only the outermost value-context result
-	-- is restored to `x ~= nil` when the nil outcome is a constant and the other a non-constant, non-chained value.
-	-- Nested if-expressions keep `==`, so the and / or / elseif folds above always compare the normalized arms.
-	-- The operands keep their order and the condition keeps its evaluation position (carrySeq)
-	local function preferNilGuard(r)
-		local c, a, b = r.c, r.a, r.b
-		if c.t ~= "bin" or c.op ~= "==" or a.t ~= "k" or b.t == "k" or b.t == "ife" or eqExpr(a, b) then
+	-- #232: regionWalk puts the taken (source else) arm first. At O0 even nil is a regref,
+	-- so carry the source polarity in the operator until resolve rebuilds the comparison.
+	-- Only restore the outer guard after the normalized and/or folds have run.
+	local function preferNilGuard(e, r)
+		local c = r.c
+		if e.t ~= "ife" or e.c.t ~= "bin" or c.t ~= "bin" or c.op ~= "==" or r.a.t == "ife" or r.b.t == "ife" then
 			return r
 		end
 		local l, rr = c.l, c.r
-		local lNil, rNil = l.t == "k" and l.kind == "nil", rr.t == "k" and rr.kind == "nil"
-		if not ((lNil and rr.t ~= "k") or (rNil and l.t ~= "k")) then
+		local raw = l.t == "regref" or rr.t == "regref"
+		local isNil = (l.t == "k" and l.kind == "nil") or (rr.t == "k" and rr.kind == "nil")
+		if not isNil and not (l.t == "regref" and rr.t == "regref") then
 			return r
 		end
-		return carrySeq(r, IfE(carrySeq(c, Bin("~=", l, rr)), b, a))
+		-- srcOrder protects a repeated unresolved pass. After resolve there are no
+		-- regrefs, and only an actual nil comparison keeps the source orientation.
+		if raw and not e.c.srcOrder then
+			local guard = negate(e.c, true)
+			guard.srcOrder = true
+			if guard.op == "~=" then
+				return carrySeq(r, IfE(guard, r.b, r.a))
+			end
+			return carrySeq(r, IfE(guard, r.a, r.b))
+		end
+		if e.c.op == "~=" then
+			return carrySeq(r, IfE(e.c, r.b, r.a))
+		end
+		return r
 	end
 	simplify = function(e, condCtx)
 		local r = simp(e, condCtx)
 		if not condCtx and r.t == "ife" then
-			return preferNilGuard(r)
+			return preferNilGuard(e, r)
 		end
 		return r
 	end

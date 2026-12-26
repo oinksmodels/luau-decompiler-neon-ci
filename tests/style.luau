@@ -2220,6 +2220,70 @@ local function tag(id)
 end
 print(tag(5), tag(nil))
 
+--== RD232_MIRROR_default_value_eq_nil_source
+--@ configs: O0g2
+--@ present: return if x == nil then 5 else x
+local function f(x)
+	return if x == nil then 5 else x
+end
+print(f(1), f(nil), f(false))
+
+--== RD232_MIRROR_default_local_eq_nil_source
+--@ configs: O0g2 O1g2 O2g2
+--@ present: local y = if x == nil then "def" else x .. "!"
+local function f(x)
+	local y = if x == nil then "def" else x .. "!"
+	print(y)
+end
+f("a")
+f(nil)
+
+--== RD232_SOURCE_ne_nil
+--@ configs: O0g2
+--@ present: return if x ~= nil then x else 5
+local function f(x)
+	return if x ~= nil then x else 5
+end
+print(f(1), f(nil), f(false))
+
+--== RD232_optimized_return_guards
+--@ configs: O1g2 O2g2
+--@ present: if x == nil then
+--@ present: if y ~= nil then
+local function f(x)
+	return if x == nil then 5 else x
+end
+local function g(y)
+	return if y ~= nil then y else 5
+end
+print(f(false), g(false), f(nil), g(nil))
+
+--== RD232_local_guard_polarities
+--@ configs: O0g2 O1g2 O2g2
+--@ present: if x ~= nil then x .. "!" else "def"
+--@ present: if x == nil then fallback else 5
+--@ present: if x ~= nil then 5 else fallback
+--@ present: if x == nil then "a" else "b"
+--@ present: if x ~= nil then "b" else "a"
+local function f(x, fallback)
+	local y = if x ~= nil then x .. "!" else "def"
+	local a = if x == nil then fallback else 5
+	local b = if x ~= nil then 5 else fallback
+	local c = if x == nil then "a" else "b"
+	local d = if x ~= nil then "b" else "a"
+	print(y, a, b, c, d)
+end
+f("x", 2)
+f(nil, false)
+
+--== RD232_left_nil_equality
+--@ configs: O0g2
+--@ present: return if nil == x then 5 else x
+local function f(x)
+	return if nil == x then 5 else x
+end
+print(f(false), f(nil))
+
 --== RD232_left_nil_operand_keeps_order
 -- #232: the restored guard keeps the operand order (`nil ~= id`, never `id ~= nil`)
 --@ configs: O0g2
@@ -2230,7 +2294,7 @@ end
 print(tag(5), tag(nil))
 
 --== RD232_both_literal_arms_stay_eq
--- #232 control: both outcomes constant -> no preference, the normalized `==` form stays
+-- #232 control: both outcomes constant, source `==` stays
 --@ configs: O0g2
 --@ present: return if id == nil then "none" else "some"
 local function tag(id)

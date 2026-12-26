@@ -1,4 +1,4 @@
--- Regression cases for #232 (a surviving value if-expression nil guard keeps its `~=` polarity).
+-- Regression cases for #232 (a surviving value if-expression nil guard keeps its source polarity).
 -- The polarity assertions are in style.luau (RD_survey_SV19 and RD232_*); these check behaviour.
 
 --== RD232_guard_keeps_eq_call_order
@@ -57,3 +57,28 @@ end
 print(tag("a", "b"))
 print(tag("a", nil))
 print(tag(nil, "b"))
+
+--== RD232_mirror_guards
+local function defaults(x)
+	local a = if x == nil then 5 else x
+	local b = if x ~= nil then x else 5
+	local c = if nil == x then "a" else "b"
+	local d = if nil ~= x then "b" else "a"
+	print(a, b, c, d)
+end
+defaults(nil)
+defaults(false)
+defaults(0)
+
+--== RD232_mirror_local_order
+local function mark(x)
+	print("mark", x)
+	return x
+end
+local function f(x)
+	local y = if mark(x) == nil then "def" else mark(x) .. "!"
+	local z = if mark(x) ~= nil then mark(x) .. "!" else "def"
+	print(y, z)
+end
+f("a")
+f(nil)
