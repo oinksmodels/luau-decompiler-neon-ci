@@ -10493,7 +10493,7 @@ function Structurer:exitBlockStmts(pc)
 	return b.stmts
 end
 
--- follow empty blocks that only jump forward
+-- Follow forward jumps and the two NOP slots left by trampoline threading.
 -- v16k fix_gij: query = only look (no routedThrough marks): the callers passing `true` (breakSeq, conditionalBody's
 -- v14/v15 checks) ask a question, but the parameter did not exist, so they marked e.g. a merge `break` block that is
 -- still reached (R4A_J6); also used for chains that are still growing or reverted (Structurer:chain)
@@ -10502,8 +10502,19 @@ function Structurer:resolveTrivial(pc, keep, query)
 	while pc ~= keep and guard < 50 do
 		guard += 1
 		local b = self.p.blockAt[pc]
-		if b and #b.stmts == 0 and b.term and (b.term.op == OP.JUMP or b.term.op == OP.JUMPX) and #b.insns == 1 then
-			local t = jumpTarget(b.term)
+		if not b or #b.stmts ~= 0 or #b.insns == 0 then
+			break
+		end
+		local term = b.term
+		local padding = #b.insns - (term and 1 or 0)
+		if padding > 2 or (padding >= 1 and b.insns[1].op ~= OP.NOP)
+			or (padding == 2 and b.insns[2].op ~= OP.NOP) then
+			break
+		end
+		if not term and b.endPc > pc then
+			pc = b.endPc
+		elseif term and (term.op == OP.JUMP or term.op == OP.JUMPX) then
+			local t = jumpTarget(term)
 			if t <= pc then
 				break
 			end
