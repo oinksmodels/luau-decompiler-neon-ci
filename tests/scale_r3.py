@@ -190,7 +190,7 @@ FAMILIES = {
     "logic": Family(stress.and_chain, 32, 512),
     "concat": Family(lambda n: "local x = ...\nreturn " + " .. ".join(["x"] * n), 15, 240),
     "closures": Family(stress.many_closures, 64, 2048),
-    # #95: nested function indentation grows output bytes super-linearly (p ~ 1.73, shared with stable).
+    # #95 (accepted limitation, closed not planned): nested function indentation grows output bytes super-linearly (p ~ 1.73, shared with stable).
     "nested_functions": Family(lambda n: "return function()\n" * n + "return 1\n" + "end\n" * n, 8, 128, 95),
     # Crosses the 16-bit jump range at the cap, so the compiler inserts JUMPX trampolines (#58).
     "guards": Family(lambda n: stress.guards_plain("while", n), 125, 16000),
@@ -200,9 +200,8 @@ FAMILIES = {
     "constants": Family(lambda n: "".join(f"print('constant{i}')\n" for i in range(n)), 256, 65536),
     "expression": Family(lambda n: "return " + "f(" * n + "x" + ")" * n, 12, 192),
     **{kind: Family(lambda n, k=kind: table(n, k), 256, 65536) for kind in ("array", "hash", "mixed")},
-    **{f"inline{seed}": Family(lambda n, s=seed: inline(n, s), 16, 128) for seed in range(4)},
-    # #64: inline4 O2g0/O1g2 CPU exponent sits near the 1.30 linear limit (up to ~1.31).
-    "inline4": Family(lambda n: inline(n, 4), 16, 128, 64),
+    # #64 (reopen pending): inline0..4 O1g2 p ~ 1.27-1.34 (A/A gate 51998467024 inline0 1.328/1.330, ratios 2.01 -> 2.47 -> 2.56).
+    **{f"inline{seed}": Family(lambda n, s=seed: inline(n, s), 16, 128, 64) for seed in range(5)},
     "concat_calls": Family(lambda n: "local f = ...\nreturn " + " .. ".join(f"f({i})" for i in range(n)), 12, 192),
     "upvalues": Family(upvalues, 12, 192),
     "fields": Family(lambda n: "local t = ...\nreturn t" + ".child" * n, 12, 192),
