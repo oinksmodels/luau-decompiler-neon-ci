@@ -5845,27 +5845,8 @@ do
 	end
 
 	local simp
-	-- #232: only jump-built nodes put the taken (source else) arm first. A
-	-- previously lifted inner guard can still have regrefs in the same tree.
-	local function restoreGuard(r, origCond, rawRegion)
-		if not origCond or r.a.t == "ife" or r.b.t == "ife" then
-			return r
-		end
-		local c = r.c
-		local l, rr = c.l, c.r
-		local isNil = (l.t == "k" and l.kind == "nil" and rr.t ~= "k")
-			or (rr.t == "k" and rr.kind == "nil" and l.t ~= "k")
-		-- At O0 nil itself is a register until resolve. Carry the source operator
-		-- through that first pass, then retain it only for an actual nil guard.
-		if origCond.op == (rawRegion and "==" or "~=")
-			and (isNil or (rawRegion and l.t == "regref" and rr.t == "regref")) then
-			return carrySeq(r, IfE(carrySeq(c, Bin("~=", l, rr)), r.b, r.a))
-		end
-		return r
-	end
-
 	-- v16k fix_k (BI): the rules; `simplify` (the wrapper below) keeps evaluation positions (carrySeq)
-	local function simplifyCore(e, condCtx)
+	local function simplifyCore(e, condCtx, guards)
 		local folded = foldCompare(e)
 		if folded ~= nil then
 			return K(folded, "boolean")
@@ -5880,25 +5861,21 @@ do
 		end
 		if e.t == "bin" and (e.op == "and" or e.op == "or") then
 			-- the left operand may itself become the result, so it keeps value semantics unless condCtx
-			local l = if not condCtx and e.l.t == "ife" then simplify(e.l, false) else simp(e.l, condCtx)
+			local l = simp(e.l, condCtx, guards)
 			local ct = constTruth(l)
 			if ct ~= nil then
 				if e.op == "and" then
 					if ct then
-						return simp(e.r, condCtx)
+						return simp(e.r, condCtx, guards)
 					end
 					return l
 				end
 				if ct then
 					return l
 				end
-				return simp(e.r, condCtx)
+				return simp(e.r, condCtx, guards)
 			end
-			-- Either operand may be a raw guard or a previously lifted value.
-			if not condCtx and e.r.t == "ife" then
-				return Bin(e.op, l, simplify(e.r, false))
-			end
-			return Bin(e.op, l, simp(e.r, condCtx))
+			return Bin(e.op, l, simp(e.r, condCtx, guards))
 		end
 		if e.t ~= "ife" then
 			return e
@@ -5906,23 +5883,22 @@ do
 		local c = simp(e.c, true)
 		local ct = constTruth(c)
 		if ct ~= nil then
-			return simp(ct and e.a or e.b, condCtx)
+			return simp(ct and e.a or e.b, condCtx, guards)
 		end
-		local thenArm, elseArm = e.a, e.b
+		local a = simp(e.a, condCtx, guards)
+		local b = simp(e.b, condCtx, guards)
 		-- v16k fix_k (BI): the swapped condition keeps the position of a consumed `not` / `~=` value (an __eq comparison
 		-- runs code itself)
 		if c.t == "un" and c.op == "not" then
-			c, thenArm, elseArm = carrySeq(c, c.e), elseArm, thenArm
+			c, a, b = carrySeq(c, c.e), b, a
 		elseif c.t == "bin" and c.op == "~=" then
-			c, thenArm, elseArm = carrySeq(c, Bin("==", c.l, c.r)), elseArm, thenArm
+			c, a, b = carrySeq(c, Bin("==", c.l, c.r)), b, a
 		end
-		local a, condA, rawA = simp(thenArm, condCtx)
-		local b, condB, rawB = simp(elseArm, condCtx)
 		if a.t == "ife" and eqExpr(a.b, b) then
-			return simp(IfE(Bin("and", c, a.c), a.a, b), condCtx)
+			return simp(IfE(Bin("and", c, a.c), a.a, b), condCtx, guards)
 		end
 		if b.t == "ife" and eqExpr(b.a, a) then
-			return simp(IfE(Bin("or", c, b.c), a, b.b), condCtx)
+			return simp(IfE(Bin("or", c, b.c), a, b.b), condCtx, guards)
 		end
 		if isTrueK(a) and isFalseK(b) then
 			if condCtx or isBoolExpr(c) then
@@ -5949,31 +5925,53 @@ do
 		if a.t == "bin" and a.op == "or" and eqExpr(a.r, b) then
 			return Bin("or", Bin("and", c, a.l), b)
 		end
-		-- Compare normalized arms above, then preserve a guard that may survive
-		-- on its own when resolve makes the parent's condition constant.
-		if not condCtx then
-			a, b = restoreGuard(a, condA, rawA), restoreGuard(b, condB, rawB)
+		-- #232: keep all arms normalized for parent folds. Record only surviving
+		-- comparisons that need ~=, including normalized nodes revisited by a fold.
+		local r = IfE(c, a, b)
+		if guards and a.t ~= "ife" and b.t ~= "ife" and e.c.t == "bin" and c.op == "=="
+			and c.l == e.c.l and c.r == e.c.r then
+			local l, rr = c.l, c.r
+			local isNil = (l.t == "k" and l.kind == "nil" and rr.t ~= "k")
+				or (rr.t == "k" and rr.kind == "nil" and l.t ~= "k")
+			-- At O0 nil itself is a register until resolve.
+			local sourceNe = e.c.op == (e.raw and "==" or "~=")
+			if guards[e] or (sourceNe and (isNil or (e.raw and l.t == "regref" and rr.t == "regref"))) then
+				guards[r] = true
+			end
 		end
-		-- Only the surviving comparison owns its polarity. A folded parent can return
-		-- an inner if-expression, and a logical condition can simplify to a comparison.
-		local origCond = e.c
-		if origCond.t == "bin" and (origCond.op == "==" or origCond.op == "~=")
-			and c.l == origCond.l and c.r == origCond.r then
-			return IfE(c, a, b), origCond, e.raw
-		end
-		return IfE(c, a, b)
+		return r
 	end
-	simp = function(e, condCtx)
-		local r, origCond, rawRegion = simplifyCore(e, condCtx)
-		return carrySeq(e, r), origCond, rawRegion
+	simp = function(e, condCtx, guards)
+		local r = simplifyCore(e, condCtx, guards)
+		local result = carrySeq(e, r)
+		if guards and result ~= r and guards[r] then
+			guards[result] = true
+		end
+		return result
+	end
+
+	local function restoreGuards(e, guards)
+		if e.t == "ife" then
+			local a, b = restoreGuards(e.a, guards), restoreGuards(e.b, guards)
+			if guards[e] then
+				local c = e.c
+				return carrySeq(e, IfE(carrySeq(c, Bin("~=", c.l, c.r)), b, a))
+			elseif a ~= e.a or b ~= e.b then
+				return carrySeq(e, IfE(e.c, a, b))
+			end
+		elseif e.t == "bin" and (e.op == "and" or e.op == "or") then
+			local l, r = restoreGuards(e.l, guards), restoreGuards(e.r, guards)
+			if l ~= e.l or r ~= e.r then
+				return carrySeq(e, Bin(e.op, l, r))
+			end
+		end
+		return e
 	end
 
 	simplify = function(e, condCtx)
-		local r, origCond, rawRegion = simp(e, condCtx)
-		if condCtx then
-			return r
-		end
-		return restoreGuard(r, origCond, rawRegion)
+		local guards = if condCtx then nil else {}
+		local r = simp(e, condCtx, guards)
+		return if guards and next(guards) then restoreGuards(r, guards) else r
 	end
 end
 

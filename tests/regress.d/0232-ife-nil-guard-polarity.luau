@@ -116,6 +116,36 @@ print(f(false, false))
 print(f(42, false))
 print(f(nil, 7))
 
+--== RD232_shared_guard_folds
+local function f(a, b, c, x, y)
+	local r = if a and b then 1 elseif x ~= nil then x else 5
+	local s = if a or b then (if x ~= nil then x else 5) else 1
+	local t = if a and b and c then 1 elseif x ~= nil then x else 5
+	local u = a and x or (if y ~= nil then y else 5)
+	local v = (true and (if x ~= nil then x else 5)) or y
+	print(r, s, t, u, v)
+end
+f(false, false, true, nil, false)
+f(true, false, true, false, nil)
+f(false, true, false, 3, 4)
+f(true, true, false, nil, 7)
+f(true, true, true, 3, nil)
+
+--== RD232_shared_guard_eq_folds
+local function f(a, b, c, x, y)
+	local r = if a and b then 1 elseif x == nil then 5 else x
+	local s = if a or b then (if x == nil then 5 else x) else 1
+	local t = if a and b and c then 1 elseif x == nil then 5 else x
+	local u = a and x or (if y == nil then 5 else y)
+	local v = (true and (if x == nil then 5 else x)) or y
+	print(r, s, t, u, v)
+end
+f(false, false, true, nil, false)
+f(true, false, true, false, nil)
+f(false, true, false, 3, 4)
+f(true, true, false, nil, 7)
+f(true, true, true, 3, nil)
+
 --== RD232_statement_guards
 local function missing(x, y)
 	local r = y
