@@ -132,6 +132,10 @@ gated: each compiles to 130–166 KB of bytecode per configuration, so gating al
 seven would add roughly a fifth to the suite run and an eighth to the robustness
 checks. CZ04 and CZ05 in `regress.d/0058-trampolined-generic-loops.luau` gate a
 `continue` and an `if` whose trampolines used to be left in place.
+`regress.d/0058-fornum-trampoline-body.luau` gates numeric loops with a leading
+long conditional, break, continue or repeat jump, including nested loops. It
+also checks that a `while` break before a long `else` still targets the jump
+after the padding. Run `style_r1.py` on this file to check for state machines.
 `RD11_long_and_or` in `style.luau` guards against synthetic condition flags.
 Run `python tests/style_r1.py builds/LuauDecompiler_v17_wip.luau tests/regress.d/0058-trampolined-generic-loops.luau`
 to check the return and loop variants' readability directives as well.

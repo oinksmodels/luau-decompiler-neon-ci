@@ -41,6 +41,20 @@ function Structurer:exitBlockStmts(pc)
 	return b.stmts
 end
 
+-- A numeric loop's back edge can land after the trampoline slots but on a real jump.
+function Structurer:skipNopPadding(pc)
+	local b = self.p.blockAt[pc]
+	if b and not b.term and #b.stmts == 0 and b.endPc > pc and #b.insns >= 1 and #b.insns <= 2 then
+		for _, i in b.insns do
+			if i.op ~= OP.NOP then
+				return pc
+			end
+		end
+		return b.endPc
+	end
+	return pc
+end
+
 -- follow empty blocks that only jump forward
 -- v16k fix_gij: query = only look (no routedThrough marks): the callers passing `true` (breakSeq, conditionalBody's
 -- v14/v15 checks) ask a question, but the parameter did not exist, so they marked e.g. a merge `break` block that is
@@ -1104,11 +1118,13 @@ function Structurer:range(s, e, ctx)
 		local op = term.op
 		if op == OP.FORNPREP then
 			local skipTo = jumpTarget(term)
+			local bodyStart = self:skipNopPadding(term.pc + 1)
 			local loopPc = skipTo - 1
 			local ownFound = false -- v16k fix_gij: the loop's FORNLOOP found by its back edge (bug BJ, below)
 			for q = term.pc + 1, skipTo - 1 do
 				local li = p.code[q]
-				if li and not li.dead and li.op == OP.FORNLOOP and li.a == term.a and jumpTarget(li) == term.pc + 1 then
+				if li and not li.dead and li.op == OP.FORNLOOP and li.a == term.a
+					and (jumpTarget(li) == term.pc + 1 or jumpTarget(li) == bodyStart) then
 					loopPc = q
 					ownFound = true
 					break
@@ -1132,7 +1148,7 @@ function Structurer:range(s, e, ctx)
 						-- body start, and comparing with q alone turned such loops into state machines
 						local lb = p.blockOf[q]
 						if lb and self.reachable[lb] and jumpTarget(li) ~= q
-							and jumpTarget(li) ~= self:resolveTrivial(term.pc + 1, nil, true) then
+							and jumpTarget(li) ~= self:resolveTrivial(bodyStart, nil, true) then
 							self:unstructured(out, "threaded loop back edge", q)
 						end
 						break
