@@ -359,7 +359,20 @@ families cover bounded state dispatch, mixed constant tables, strings built
 from bytes, arithmetic identities, runtime predicates with known outcomes,
 local and upvalue pressure, long jumps and deeply nested closures. Use
 `--dump SEED` to inspect a program. CI runs seeds 0–47 at all nine reference
-configurations and checks that seed 6 emits `JUMPX` at each configuration.
+configurations (O0–O2 × g0–g2).
+
+- `opaque_pred` mixes always-true and always-false runtime predicates so the
+  seeds exercise all three statement arms, both `if`-expression outcomes and
+  both short-circuit paths. The `repeat` body runs at least twice and stops
+  by `i == 8`. CI checks each predicate for every integer `x` from 1 to 80.
+- `limit_pressure` captures 160–180 upvalues, mutates two of them before and
+  after the outer function returns, and sums them in batches of at most 12.
+  CI also compiles the widest case and checks its capture and register counts.
+- `giant_jump` cycles through `if`, `while`, `repeat`, numeric `for`, `ipairs`
+  and `pairs`. Empty and two-item inputs exercise both `if` arms or run the
+  long loop body zero and two times. The trace includes the iteration count,
+  accumulated index or value, and hit counter. `test_r9_jumpx` checks that
+  seeds 6, 14, 22, 30, 38 and 46 emit `JUMPX` in all nine configurations.
 
 ## Reducing a failure (`reduce.yml`)
 

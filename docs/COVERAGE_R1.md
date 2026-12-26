@@ -129,6 +129,9 @@ check's unexpected-exit branch.
 ## Control-flow transform tests (`fuzz_r9`)
 
 The default coverage and readability range is seeds 0–63, eight per family.
+Seeds 6, 14, 22, 30, 38 and 46 cover `if`, `while`, `repeat`, numeric `for`,
+`ipairs` and `pairs`, respectively. The loop cases take the long back edge
+on the two-item input and skip the padded body on the empty input.
 Each long-jump case uses at least 11,000 global calls in one flat block,
 just above the 10,923-call threshold in the [long-loop cases](../tests/regress.d/0027-ledger-long-loops.luau).
 

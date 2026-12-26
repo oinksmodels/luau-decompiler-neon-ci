@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -446,15 +447,61 @@ class WorkflowTools(unittest.TestCase):
     def test_r9_reference(self):
         self.check_reference(fuzz_r9)
 
-    def test_r9_jumpx(self):
-        probe, offsets = H.code_offsets(BUILD.read_text())
-        jumpx = probe.load_chunk("return PROBE.OP.JUMPX")()[0]
-        src = fuzz_r9.gen(fuzz_r9.FAMILIES.index(fuzz_r9.giant_jump))
+    def test_r9_predicates(self):
+        lines = ["local nan = math.huge - math.huge", "for x = 1, 80 do"]
+        for expected, predicates in (("true", fuzz_r9.TRUE_PREDS), ("false", fuzz_r9.FALSE_PREDS)):
+            for pred in predicates:
+                lines.append(f'    assert(({pred}) == {expected}, "{pred}")')
+        src = "\n".join([*lines, "end"])
+        for o, g in H.CONFIGS:
+            with self.subTest(O=o, g=g):
+                ok, trace, _ = H.run_program(src, o, g)
+                self.assertTrue(ok, trace)
+                self.assertIn("\n=> RET ", trace)
+
+    def test_r9_pressure(self):
+        # Exercise the widest case even if the reference seeds miss it.
+        r = random.Random(0)
+        with patch.object(r, "randint", side_effect=lambda lo, hi: hi):
+            src = "\n".join([*fuzz_r9.PRELUDE, *fuzz_r9.limit_pressure(r)])
+        probe, _ = H.code_offsets(BUILD.read_text())
+        pressure = probe.load_chunk("""
+            local bc = ...
+            local chunk = PROBE.parseChunk(bc, {opcodeKey = false})
+            local captures, readStack, stack = 0, 0, 0
+            for _, p in chunk.protos do
+                if p.nups > captures then
+                    captures, readStack = p.nups, p.maxstack
+                end
+                stack = math.max(stack, p.maxstack)
+            end
+            return captures, readStack, stack
+        """)
         for o, g in H.CONFIGS:
             with self.subTest(O=o, g=g):
                 bc = H.compile_src(src, o, g)
                 self.assertNotEqual(bc[:1], b"\0", bc[:200])
-                self.assertTrue(any(bc[k] == jumpx for k in offsets(bc)))
+                captures, read_stack, stack = pressure(probe.create_string(bc))
+                self.assertEqual(captures, 180)
+                self.assertLess(read_stack, 20)
+                self.assertLess(stack, 255)
+
+    def test_r9_jumpx(self):
+        probe, offsets = H.code_offsets(BUILD.read_text())
+        jumpx = probe.load_chunk("return PROBE.OP.JUMPX")()[0]
+        shapes = ("if n > 0", "while i < n", "repeat", "for k =", "for _, v in ipairs", "for _, v in pairs")
+        start = time.monotonic()
+        for variant, shape in enumerate(shapes):
+            seed = fuzz_r9.FAMILIES.index(fuzz_r9.giant_jump) + variant * len(fuzz_r9.FAMILIES)
+            src = fuzz_r9.gen(seed)
+            with self.subTest(seed=seed, shape=shape):
+                self.assertIn(f"\n    {shape}", src)
+            for o, g in H.CONFIGS:
+                with self.subTest(seed=seed, shape=shape, O=o, g=g):
+                    bc = H.compile_src(src, o, g)
+                    self.assertNotEqual(bc[:1], b"\0", bc[:200])
+                    self.assertTrue(any(bc[k] == jumpx for k in offsets(bc)))
+        print(f"fuzz_r9 JUMPX: {len(shapes)} shapes x {len(H.CONFIGS)} configs in {time.monotonic() - start:.2f}s")
 
     def test_roblox_encode_preserves_folded_cond_aux(self):
         # The long repeat body puts a JUMPBACK trampoline just after the until comparison.
