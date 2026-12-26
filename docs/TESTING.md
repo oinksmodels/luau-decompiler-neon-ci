@@ -663,9 +663,11 @@ extra-round cap below).
 Each runner uses a separate VM
 in one process, warming each build once per size, then alternating builds
 for three rounds. At the last size (including screen caps and adaptive
-stops), continue for six more rounds without another warm-up unless any
-build's three-round minimum already exceeds 10 seconds (bounding cliff
-inputs such as pre-#220 `guards` at n=16000). The first
+stops), every build whose three-round minimum is at most 10 seconds
+continues for six more rounds without another warm-up, while any build
+already above 10 seconds stops at three rounds (bounding cliff inputs
+such as pre-#220 `guards` at n=16000 without starving a fast candidate of
+its nine refinement samples). The first
 three rounds determine when to stop; the minimum across all final
 samples determines the reported CPU time and ratios. Collection stays
 outside the timer. Never compare times across jobs.
@@ -684,16 +686,19 @@ above 0.5 fails for differing output regardless of that increment. This
 avoids flagging constant savings as steeper growth while still catching
 quadratic growth from a small starting size. Linear
 families also require CPU and output-byte exponents at most 1.3. If the
-compiled bytecode's own exponent plus 0.15 is higher, that becomes the CPU
-limit: crossing Luau's 16-bit jump range in `guards` inserts a trampoline
-per guard, tripling the bytecode over the last doubling (`bc_p ≈ 1.30`) even
-for strictly linear-in-bytecode work. If the
+compiled instruction stream's own word-count exponent (`code_words`) plus
+0.15 is higher, that becomes the CPU limit: crossing Luau's 16-bit jump
+range in `guards` at n=16000 inserts a trampoline per guard, tripling the
+instruction stream over the last doubling (`code_words_p ≈ 1.30`) even for
+strictly linear-in-bytecode work, while excluding g2 debug tables keeps
+all non-JUMPX families at 1.30. If the
 source text's own byte exponent plus 0.05 is higher, that becomes the
 output-byte limit: `nested_if` indents its source one tab per level, as the
 output does, so faithful output grows quadratically. The margin is small
 because byte counts are deterministic. Known
-class or byte exceptions are marked XFAIL with an issue (#11, #29, #32,
-#41, #64, #95, #97, #108 and #192). They do not excuse new relative
+class or byte exceptions are marked XFAIL with an issue (#41, #64, #95
+and #192), each with an explanatory comment immediately above its entry in
+`tests/scale_r3.py`. They do not excuse new relative
 regressions. XPASS means the limits now hold. Check both configurations
 before closing the issue and removing
 the exception. A relative regression doesn't block promotion automatically. The lead weighs it

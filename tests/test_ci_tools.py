@@ -270,13 +270,20 @@ class WorkflowTools(unittest.TestCase):
                 for i, build in enumerate(points[-1]["builds"]):
                     self.assertEqual(build["samples"], [initial] * 3 + [1] * 5 + [0.375 + i / 8])
                     self.assertEqual(build["cpu_ratio"], (0.75, 1)[i])
-        # Skip the six extra refinement rounds when a build's three-round minimum already exceeds 10 s.
-        slow = [Mock(run=Mock(side_effect=[(0, b"a"), (11, b"a"), (12, b"a"), (13, b"a")])),
-                Mock(run=Mock(side_effect=[(0, b"a"), (0.5, b"a"), (0.5, b"a"), (0.5, b"a")]))]
-        builds, final = scale_r3.measure(slow, b"", True, None)
+        # Slow builds (> 10 s after three rounds) skip extra refinement while fast builds still take all nine samples.
+        mixed_speed = [Mock(run=Mock(side_effect=[(0, b"a"), (11, b"a"), (12, b"a"), (13, b"a")])),
+                       Mock(run=Mock(side_effect=[(0, b"a"), *[(0.5, b"a")] * 8, (0.4, b"a")]))]
+        builds, final = scale_r3.measure(mixed_speed, b"", True, None)
+        self.assertTrue(final)
+        self.assertEqual([len(b["samples"]) for b in builds], [3, 9])
+        self.assertEqual([b["cpu"] for b in builds], [11, 0.4])
+        # When every build exceeds 10 s, skip extra refinement for all of them.
+        all_slow = [Mock(run=Mock(side_effect=[(0, b"a"), (11, b"a"), (12, b"a"), (13, b"a")])),
+                    Mock(run=Mock(side_effect=[(0, b"a"), (10.5, b"a"), (11, b"a"), (12, b"a")]))]
+        builds, final = scale_r3.measure(all_slow, b"", True, None)
         self.assertTrue(final)
         self.assertEqual([len(b["samples"]) for b in builds], [3, 3])
-        self.assertEqual([b["cpu"] for b in builds], [11, 0.5])
+        self.assertEqual([b["cpu"] for b in builds], [11, 10.5])
 
     def test_scaling_family_configs(self):
         args = ["scale_r3.py", "--base", "base", "--candidates", "copy", "--families", "straight,deinline_methods"]
@@ -294,11 +301,11 @@ class WorkflowTools(unittest.TestCase):
 
     def test_scaling_verdict(self):
         def check(times, sizes=(1, 2, 4), name="straight", base_sizes=(1, 2, 4), source=(1, 2, 4),
-                  bytecode=(1, 2, 4)):
-            points = [{"source": text, "bytecode": bc,
+                  code_words=(1, 2, 4)):
+            points = [{"source": text, "code_words": words,
                        "builds": [{"cpu": base, "bytes": ref},
                                   {"cpu": cpu, "bytes": size, "equal": size == ref}]}
-                      for base, cpu, size, ref, text, bc in zip((1, 2, 4), times, sizes, base_sizes, source, bytecode)]
+                      for base, cpu, size, ref, text, words in zip((1, 2, 4), times, sizes, base_sizes, source, code_words)]
             return verdict(points, 1, FAMILIES[name])[:2]
 
         self.assertEqual(check((1, 2, 4.4)), ("PASS", []))
@@ -309,14 +316,22 @@ class WorkflowTools(unittest.TestCase):
         self.assertEqual(check((1, 2, 4), (1, 4, 16), "dn", (1, 4, 16)), ("XFAIL", ["bytes"]))
         self.assertEqual(check((1, 2, 4), name="dn"), ("XPASS", []))
         self.assertEqual(check((1, 4, 16), name="dn"), ("FAIL", ["slope", "time", "class"]))
-        # Crossing JUMPX raises bytecode p to ~1.30, raising the CPU limit to bc_p + 0.15 (~1.45).
-        bc_jumpx = (100, 200, 605)
+        # Crossing JUMPX raises code_words p to ~1.30, raising the CPU limit to code_words_p + 0.15 (~1.45).
+        cw_jumpx = (100, 200, 605)
         for last_cpu, reasons in ((7.3, []), (7.6, ["class"])):
             times = (1, 2.4, last_cpu)
-            points = [{"source": s, "bytecode": bc,
+            points = [{"source": s, "code_words": words,
                        "builds": [{"cpu": t, "bytes": s}, {"cpu": t, "bytes": s, "equal": True}]}
-                      for t, s, bc in zip(times, (1, 2, 4), bc_jumpx)]
+                      for t, s, words in zip(times, (1, 2, 4), cw_jumpx)]
             self.assertEqual(verdict(points, 1, FAMILIES["guards"], identical=True)[:2],
+                             ("FAIL" if reasons else "PASS", reasons))
+        # Debug-table bloat (large bytecode bytes, linear code_words) must NOT raise the CPU floor above 1.30.
+        for last_cpu, reasons in ((6.0, []), (6.2, ["class"])):
+            times = (1, 2.4, last_cpu)
+            points = [{"source": s, "bytecode": bc, "code_words": s,
+                       "builds": [{"cpu": t, "bytes": s}, {"cpu": t, "bytes": s, "equal": True}]}
+                      for t, s, bc in zip(times, (1, 2, 4), (100, 200, 700))]
+            self.assertEqual(verdict(points, 1, FAMILIES["many_captured"], identical=True)[:2],
                              ("FAIL" if reasons else "PASS", reasons))
         # A quadratic source (p 2.0) raises the output-byte limit to 2.05: p 2.04 passes, p 2.06 fails.
         for size, reasons in ((1690, []), (1740, ["bytes"])):
@@ -365,6 +380,47 @@ class WorkflowTools(unittest.TestCase):
             with self.subTest(config=config):
                 chunk = Chunk(H.compile_src(family.source(family.cap), *config))
                 self.assertIn(OP["JUMPX"], {op for proto in chunk.protos for _, op, *_ in proto.code})
+
+    def test_scaling_code_words_floor_tight(self):
+        import math
+
+        # Only guards@16000 (JUMPX) should raise the CPU class floor above 1.30 at cap.
+        for name, family in FAMILIES.items():
+            ns = []
+            n = family.start
+            while n <= family.cap:
+                ns.append(n)
+                n *= 2
+            if len(ns) < 3:
+                continue
+            for opt, dbg in family.configs:
+                with self.subTest(family=name, config=f"O{opt}g{dbg}"):
+                    def words(size):
+                        bc = H.compile_src(family.source(size), opt, dbg)
+                        if name == "du":
+                            bc = backward_chain(bc, size)
+                        return sum(proto.sizecode for proto in Chunk(bc).protos)
+
+                    p = math.log2(words(ns[-1]) / words(ns[-3])) / 2
+                    if name == "guards":
+                        self.assertGreater(p + 0.15, 1.30)
+                    else:
+                        self.assertLessEqual(p + 0.15, 1.30)
+
+    def test_scaling_xfail_tags_documented(self):
+        lines = (TESTS / "scale_r3.py").read_text().splitlines()
+        tagged = {name: family.issue for name, family in FAMILIES.items() if family.issue is not None}
+        self.assertEqual(tagged, {"dn": 41, "nested_functions": 95, "inline4": 64, "deinline_methods": 192})
+        # Every tagged Family entry must have an explanatory comment immediately above it naming its issue.
+        for name, issue in tagged.items():
+            matches = [i for i, line in enumerate(lines) if re.match(rf'\s*"{re.escape(name)}"\s*:\s*Family\(', line)]
+            self.assertEqual(len(matches), 1, f"Expected one Family entry for {name}")
+            prev = lines[matches[0] - 1].strip()
+            self.assertTrue(prev.startswith("#") and f"#{issue}" in prev,
+                            f"{name} (#{issue}) needs an explanatory comment naming #{issue} immediately above it")
+            # Require explanation text beyond the issue number itself.
+            self.assertGreater(len(re.sub(rf"^#\s*#{issue}[:\s-]*", "", prev).strip()), 10,
+                               f"{name} (#{issue}) comment must explain why the tag stays")
 
     def test_suite_stats(self):
         report = subprocess.check_output([sys.executable, TESTS / "suite_stats.py"], text=True)
