@@ -23,39 +23,49 @@ CONFIGS = [(O, g) for O in (0, 1, 2) for g in (0, 1, 2)]
 STEP_LIMIT_S = 5.0
 VERSIONS = {"harness": "r3.1", "python": sys.version.split()[0], "pluau": "0.1.2"}
 
-PRELUDE = r"""
+
+def build_prelude(params, setup):
+    """Share trace handling without adding a Luau stack frame around the chunk."""
+    return r"""
+-- The chunk can replace globals and library fields or trap missing global reads.
+local _type, _tostring, _select, _pcall = type, tostring, select, pcall
+local _floor, _abs = math.floor, math.abs
+local _format, _gsub = string.format, string.gsub
+local _concat, _tpack = table.concat, table.pack
 local __log = {}
 local function __fmt(v)
-    local t = type(v)
+    local t = _type(v)
     if t == "number" then
         if v ~= v then return "nan" end
-        if v == math.floor(v) and math.abs(v) < 2^53 then return string.format("%d", v) end
-        return string.format("%.17g", v)
-    elseif t == "string" or t == "boolean" or t == "nil" then return tostring(v)
-    elseif t == "vector" then return string.format("vec(%g,%g,%g)", v.x, v.y, v.z) end
+        if v == _floor(v) and _abs(v) < 2^53 then return _format("%d", v) end
+        return _format("%.17g", v)
+    elseif t == "string" or t == "boolean" or t == "nil" then return _tostring(v)
+    elseif t == "vector" then return _format("vec(%g,%g,%g)", v.x, v.y, v.z) end
     return "<" .. t .. ">"
 end
 local function __print(...)
-    local n = select("#", ...)
+    local n = _select("#", ...)
     local parts = {}
-    for i = 1, n do parts[i] = __fmt((select(i, ...))) end
-    __log[#__log + 1] = table.concat(parts, "\t")
+    for i = 1, n do parts[i] = __fmt((_select(i, ...))) end
+    __log[#__log + 1] = _concat(parts, "\t")
 end
-return function(chunk)
-    local env = setmetatable({ print = __print }, { __index = _G })
-    setfenv(chunk, env)
-    local res = table.pack(pcall(chunk))
-    local out = table.concat(__log, "\n")
+""" + f"return function({params})\n{setup}" + r"""
+    local res = _tpack(_pcall(chunk))
+    local out = _concat(__log, "\n")
     if res[1] then
         local r = {}
         for i = 2, res.n do r[#r + 1] = __fmt(res[i]) end
-        return out .. "\n=> RET " .. (res.n - 1) .. ": " .. table.concat(r, ", ")
+        return out .. "\n=> RET " .. (res.n - 1) .. ": " .. _concat(r, ", ")
     end
-    local msg = tostring(res[2])
-    msg = string.gsub(msg, "^[^\n]-:%d+: ", "")
+    local msg = _tostring(res[2])
+    msg = _gsub(msg, "^[^\n]-:%d+: ", "")
     return out .. "\n=> ERROR: " .. msg
 end
 """
+
+
+# Keep the chunk's original environment so DUPCLOSURE can reuse cached closures.
+PRELUDE = build_prelude("chunk", "    _G.print = __print")
 
 
 def compile_src(src, O, g):

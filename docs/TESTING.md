@@ -738,6 +738,13 @@ re-encodes opcodes and adds 24 trailing bytes, checking the listing against
 plain output as well as behaviour. Use separate `style.luau` sections with
 `--@ present:` or `--@ absent:` assertions for source-shape requirements.
 
+`harness_r3.py` runs each chunk directly in a fresh VM's `_G` without
+`setfenv`, so `rawequal` observes Luau's `DUPCLOSURE` sharing just as in
+standalone execution. The runner captures its builtins as upvalues before
+the chunk can replace them. `tests/modules/harness_ck.py` keeps a per-chunk
+`setfenv` environment so modules can use `getfenv(2)` to change the
+requiring chunk's globals without changing `_G`.
+
 ## Tool reference
 
 Prefix each invocation with `python`. `BUILD`, `A`, `B`, `REF` are build

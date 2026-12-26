@@ -17,8 +17,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import harness_r3 as H
 
-ANCHOR = "    local env = setmetatable({ print = __print }, { __index = _G })\n"
-REQUIRE = """    if modules then
+PRELUDE_CK = H.build_prelude("chunk, modules", """
+    local env = setmetatable({ print = __print }, { __index = _G })
+    if modules then
         local cache = {}
         local function require(name)
             local m = cache[name]
@@ -46,10 +47,7 @@ REQUIRE = """    if modules then
             init()
         end
     end
-"""
-assert H.PRELUDE.count(ANCHOR) == 1 and H.PRELUDE.count("return function(chunk)\n") == 1
-PRELUDE_CK = H.PRELUDE.replace(ANCHOR, ANCHOR + REQUIRE).replace("return function(chunk)\n",
-                                                                  "return function(chunk, modules)\n")
+    setfenv(chunk, env)""")
 MODULES = {}  # name -> bytecode
 
 
