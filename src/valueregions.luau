@@ -382,7 +382,7 @@ local function regionFinish(p, j, f, M, T, written, unsure, preAssigned, sharedC
 			return false
 		end
 	end
-	tree = simplify(tree, false, true)
+	tree = simplify(tree, false)
 	-- v16j dispatch: a copy of a ref-captured local read late next to code that can change it (regress RD008)
 	if lateCopyHazard(p, tree) then
 		return false
@@ -702,7 +702,9 @@ local function regionWalk(chunk, p, j, leaders, M, T, written, preAssigned, shar
 		end
 		local a = walkFrom(taken, state.cur, state.assigned)
 		local b = walkFrom(fall, state.cur, state.assigned)
-		return IfE(c, a, b)
+		local n = IfE(c, a, b)
+		n.raw = true -- taken arm first, unlike an already lifted inner region
+		return n
 	end
 	return walkFrom(j.pc, { t = "regref", r = T }, false)
 end

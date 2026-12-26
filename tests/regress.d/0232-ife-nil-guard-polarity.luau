@@ -116,6 +116,76 @@ print(f(false, false))
 print(f(42, false))
 print(f(nil, 7))
 
+--== RD232_statement_guards
+local function missing(x, y)
+	local r = y
+	if not r then r = if x == nil then 5 else x end
+	print(r)
+	local s = y
+	if not s then s = if x ~= nil then x else 5 end
+	print(s)
+end
+local function present(x, y)
+	local t = y
+	if t then t = if x == nil then 5 else x end
+	print(t)
+	local u = y
+	if u then u = if x ~= nil then x else 5 end
+	print(u)
+end
+local function folded(x, y)
+	local v = y
+	if not v then v = if 1 ~= 2 then (if x == nil then 5 else x) else 9 end
+	print(v)
+	local w = y
+	if not w then w = if 1 ~= 2 then (if x ~= nil then x else 5) else 9 end
+	print(w)
+end
+local function f(x, y)
+	missing(x, y)
+	present(x, y)
+	folded(x, y)
+end
+f(nil, false)
+f(nil, true)
+f(false, true)
+f(42, false)
+
+--== RD232_folded_string_guards
+local function a(x, p)
+	return if p then (if true and x == nil then "a" else "b") else "c"
+end
+local function b(x, p)
+	return if p then (if nil == nil then (if x == nil then "a" else "b") else "c") else "d"
+end
+print(a(nil, true), a(false, true), a(nil, false))
+print(b(nil, true), b(false, true), b(nil, false))
+
+--== RD232_folded_ne_mirrors
+local function less(x, y)
+	return y or (if (if true then 1 else 0) < (if true then 2 else 0) then (if x ~= nil then x else 5) else 9)
+end
+local function neq(x, y)
+	return if y then (if (not false and 1) ~= (not false and 2) then (if x ~= nil then x else 5) else 9) else 0
+end
+local function pick(x)
+	local t = if x ~= nil then x else 5
+	local c1, c2 = 1, 2
+	return if c1 ~= c2 then t else 9
+end
+local function both(x, y)
+	return y or (if (if true then true else false) and (x ~= nil) then x else 5)
+end
+local function either(x, y)
+	return y or (if (if false then true else false) or (x ~= nil) then x else 5)
+end
+local function check(x)
+	print(less(x, false), neq(x, true), pick(x), both(x, false), either(x, false))
+end
+check(nil)
+check(false)
+check(42)
+
 --== RD232_mirror_local_order
 local function mark(x)
 	print("mark", x)

@@ -2247,9 +2247,12 @@ end
 print(f(1), f(nil), f(false))
 
 --== RD232_optimized_return_guards
+-- Optimized returns become statements; the local case below requires expressions.
 --@ configs: O1g2 O2g2
 --@ present: if x == nil then
 --@ present: if y ~= nil then
+--@ absent: if x ~= nil then
+--@ absent: if y == nil then
 local function f(x)
 	return if x == nil then 5 else x
 end
@@ -2257,6 +2260,124 @@ local function g(y)
 	return if y ~= nil then y else 5
 end
 print(f(false), g(false), f(nil), g(nil))
+
+--== RD232_optimized_value_guards
+--@ configs: O0g2 O1g2 O2g2
+--@ present: local a = if x == nil then 5 else x
+--@ present: local b = if x ~= nil then x else 5
+--@ present: local c = if x ~= nil then x else y
+local function f(x, y)
+	local a = if x == nil then 5 else x
+	local b = if x ~= nil then x else 5
+	local c = if x ~= nil then x else y
+	print(a, b, c)
+end
+f(nil, 7)
+f(false, 7)
+
+--== RD232_statement_eq
+--@ configs: O0g2 O1g2 O2g2
+--@ present: r = r or (if x == nil then 5 else x)
+--@ present: r = r and (if x == nil then 5 else x)
+--@ present: s = s or (if x == nil then 5 else x)
+--@ absent: x ~= nil
+local function missing(x, y)
+	local r = y
+	if not r then r = if x == nil then 5 else x end
+	print(r)
+	return r
+end
+local function present(x, y)
+	local r = y
+	if r then r = if x == nil then 5 else x end
+	print(r)
+	return r
+end
+local function folded(x, y)
+	local s = y
+	if not s then s = if 1 ~= 2 then (if x == nil then 5 else x) else 9 end
+	print(s)
+	return s
+end
+print(missing(nil, false), present(false, true), folded(nil, false))
+
+--== RD232_statement_ne
+--@ configs: O0g2 O1g2 O2g2
+--@ present: r = r or (if x ~= nil then x else 5)
+--@ present: r = r and (if x ~= nil then x else 5)
+--@ present: s = s or (if x ~= nil then x else 5)
+--@ absent: x == nil
+local function missing(x, y)
+	local r = y
+	if not r then r = if x ~= nil then x else 5 end
+	print(r)
+	return r
+end
+local function present(x, y)
+	local r = y
+	if r then r = if x ~= nil then x else 5 end
+	print(r)
+	return r
+end
+local function folded(x, y)
+	local s = y
+	if not s then s = if 1 ~= 2 then (if x ~= nil then x else 5) else 9 end
+	print(s)
+	return s
+end
+print(missing(nil, false), present(false, true), folded(nil, false))
+
+--== RD232_logical_operands
+--@ configs: O0g2 O1g2 O2g2
+--@ present: (if x ~= nil then x else 5) or y
+--@ present: (if x == nil then 5 else x) and y
+--@ present: y or (if x == nil then 5 else x)
+--@ present: y and (if x ~= nil then x else 5)
+local function f(x, y)
+	local a = (if x ~= nil then x else 5) or y
+	local b = (if x == nil then 5 else x) and y
+	local c = y or (if x == nil then 5 else x)
+	local d = y and (if x ~= nil then x else 5)
+	print(a, b, c, d)
+end
+f(nil, false)
+f(false, 7)
+
+--== RD232_folded_strings
+--@ configs: O0g0 O0g2
+--@ present: == nil then "a" else "b" else "c"
+--@ present: == nil then "a" else "b" else "d"
+local function a(x, p)
+	return if p then (if true and x == nil then "a" else "b") else "c"
+end
+local function b(x, p)
+	return if p then (if nil == nil then (if x == nil then "a" else "b") else "c") else "d"
+end
+print(a(nil, true), a(false, true), a(nil, false))
+print(b(nil, true), b(false, true), b(nil, false))
+
+--== RD232_folded_ne_polarity
+--@ configs: O0g0 O0g2
+--@ present: ~= nil then
+--@ absent: == nil then
+local function less(x, y)
+	return y or (if (if true then 1 else 0) < (if true then 2 else 0) then (if x ~= nil then x else 5) else 9)
+end
+local function neq(x, y)
+	return if y then (if (not false and 1) ~= (not false and 2) then (if x ~= nil then x else 5) else 9) else 0
+end
+local function pick(x)
+	local t = if x ~= nil then x else 5
+	local c1, c2 = 1, 2
+	return if c1 ~= c2 then t else 9
+end
+local function both(x, y)
+	return y or (if (if true then true else false) and (x ~= nil) then x else 5)
+end
+local function either(x, y)
+	return y or (if (if false then true else false) or (x ~= nil) then x else 5)
+end
+print(less(nil, false), neq(false, true), pick(nil), both(42, false), either(nil, false))
 
 --== RD232_local_guard_polarities
 --@ configs: O0g2 O1g2 O2g2
