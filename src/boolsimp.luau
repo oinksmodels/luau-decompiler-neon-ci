@@ -180,6 +180,11 @@ do
 				end
 				return simp(e.r, condCtx)
 			end
+			-- An inlined call can leave a previously resolved value guard on the
+			-- right of and/or. Preserve its operator, not the outer region's polarity.
+			if not condCtx and e.r.t == "ife" then
+				return Bin(e.op, l, simplify(e.r, false))
+			end
 			return Bin(e.op, l, simp(e.r, condCtx))
 		end
 		if e.t ~= "ife" then
@@ -230,45 +235,36 @@ do
 		if a.t == "bin" and a.op == "or" and eqExpr(a.r, b) then
 			return Bin("or", Bin("and", c, a.l), b)
 		end
+		-- Only the surviving comparison owns its polarity. A folded parent can return
+		-- an inner if-expression, and a logical condition can simplify to a comparison.
+		local origCond = e.c
+		if origCond.t == "bin" and (origCond.op == "==" or origCond.op == "~=")
+			and c.l == origCond.l and c.r == origCond.r then
+			return IfE(c, a, b), origCond
+		end
 		return IfE(c, a, b)
 	end
 	simp = function(e, condCtx)
-		return carrySeq(e, simplifyCore(e, condCtx)) -- v16k fix_k (BI)
+		local r, origCond = simplifyCore(e, condCtx)
+		return carrySeq(e, r), origCond
 	end
 
-	-- #232: regionWalk puts the taken (source else) arm first. At O0 even nil is a regref,
-	-- so carry the source polarity in the operator until resolve rebuilds the comparison.
-	-- Only restore the outer guard after the normalized and/or folds have run.
-	local function preferNilGuard(e, r)
+	-- #232: only regionWalk puts the taken (source else) arm first. Nested resolution
+	-- can still have regrefs, so it must not infer polarity from the operand types.
+	simplify = function(e, condCtx, rawRegion)
+		local r, origCond = simp(e, condCtx)
+		if condCtx or not origCond or r.a.t == "ife" or r.b.t == "ife" then
+			return r
+		end
 		local c = r.c
-		if e.t ~= "ife" or e.c.t ~= "bin" or c.t ~= "bin" or c.op ~= "==" or r.a.t == "ife" or r.b.t == "ife" then
-			return r
-		end
 		local l, rr = c.l, c.r
-		local raw = l.t == "regref" or rr.t == "regref"
-		local isNil = (l.t == "k" and l.kind == "nil") or (rr.t == "k" and rr.kind == "nil")
-		if not isNil and not (l.t == "regref" and rr.t == "regref") then
-			return r
-		end
-		-- srcOrder protects a repeated unresolved pass. After resolve there are no
-		-- regrefs, and only an actual nil comparison keeps the source orientation.
-		if raw and not e.c.srcOrder then
-			local guard = negate(e.c, true)
-			guard.srcOrder = true
-			if guard.op == "~=" then
-				return carrySeq(r, IfE(guard, r.b, r.a))
-			end
-			return carrySeq(r, IfE(guard, r.a, r.b))
-		end
-		if e.c.op == "~=" then
-			return carrySeq(r, IfE(e.c, r.b, r.a))
-		end
-		return r
-	end
-	simplify = function(e, condCtx)
-		local r = simp(e, condCtx)
-		if not condCtx and r.t == "ife" then
-			return preferNilGuard(e, r)
+		local isNil = (l.t == "k" and l.kind == "nil" and rr.t ~= "k")
+			or (rr.t == "k" and rr.kind == "nil" and l.t ~= "k")
+		-- At O0 nil itself is a register until resolve. Carry the source operator
+		-- through that first pass, then retain it only for an actual nil guard.
+		if origCond.op == (rawRegion and "==" or "~=")
+			and (isNil or (rawRegion and l.t == "regref" and rr.t == "regref")) then
+			return carrySeq(r, IfE(carrySeq(c, Bin("~=", l, rr)), r.b, r.a))
 		end
 		return r
 	end

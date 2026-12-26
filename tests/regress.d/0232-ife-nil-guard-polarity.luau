@@ -70,6 +70,52 @@ defaults(nil)
 defaults(false)
 defaults(0)
 
+--== RD232_folded_less
+local function f(x, y)
+	return y or (if (if true then 1 else 0) < (if true then 2 else 0) then (if x == nil then 5 else x) else 9)
+end
+print(f(nil, false), f(false, false), f(42, false), f(nil, 7))
+
+--== RD232_folded_neq
+local function f(x, y)
+	return if y then (if (not false and 1) ~= (not false and 2) then (if x == nil then 5 else x) else 9) else 0
+end
+print(f(nil, true), f(false, true), f(42, true), f(nil, false))
+
+--== RD232_folded_local
+local function f(x)
+	local t = if x == nil then 5 else x
+	local c1, c2 = 1, 2
+	return if c1 ~= c2 then t else 9
+end
+print(f(nil), f(false), f(42))
+
+--== RD232_folded_logical
+local function f(x, y)
+	return y or (if (if true then true else false) and (x == nil) then 5 else x)
+end
+local function g(x, y)
+	return y or (if (if false then true else false) or (x == nil) then 5 else x)
+end
+print(f(nil, false), f(false, false), f(42, false))
+print(g(nil, false), g(false, false), g(42, false))
+
+--== RD232_nested_resolution
+local function g(v)
+	return v
+end
+local function f(x, y)
+	local a = y or g(if x == nil then 5 else x)
+	local b = y or g(if x ~= nil then x else 5)
+	local c = y or g(if x == nil then 5 else 6)
+	local d = y or g(if x ~= nil then 6 else 5)
+	return a, b, c, d
+end
+print(f(nil, false))
+print(f(false, false))
+print(f(42, false))
+print(f(nil, 7))
+
 --== RD232_mirror_local_order
 local function mark(x)
 	print("mark", x)

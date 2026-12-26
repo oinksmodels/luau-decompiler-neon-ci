@@ -382,7 +382,7 @@ local function regionFinish(p, j, f, M, T, written, unsure, preAssigned, sharedC
 			return false
 		end
 	end
-	tree = simplify(tree, false)
+	tree = simplify(tree, false, true)
 	-- v16j dispatch: a copy of a ref-captured local read late next to code that can change it (regress RD008)
 	if lateCopyHazard(p, tree) then
 		return false
