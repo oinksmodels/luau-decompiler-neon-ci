@@ -113,21 +113,33 @@ def arith_expr(r):
     ]
 
 
-def opaque_pred(r):
-    loop, dead, live, choice, stop = r.sample([
-        "x * x + 1 > 0", "(x * (x + 1)) % 2 == 0", "bit32.band(x, x) == x",
-        "not (nan <= x)", "nan ~= nan",
-    ], 5)
+TRUE_PREDS = (
+    "x * x + 1 > 0", "(x * (x + 1)) % 2 == 0", "bit32.band(x, x) == x",
+    "not (nan <= x)", "nan ~= nan",
+)
+FALSE_PREDS = (
+    "x * x + 1 < 0", "(x * (x + 1)) % 2 == 1", "bit32.band(x, x) ~= x",
+    "nan <= x", "nan == nan",
+)
+
+
+def opaque_pred(r, variant):
+    # The first three variants enter different arms; the fourth skips the while.
+    loop = r.choice(FALSE_PREDS if variant % 4 == 3 else TRUE_PREDS)
+    first = r.choice(TRUE_PREDS if variant % 3 == 0 else FALSE_PREDS)
+    second = r.choice(TRUE_PREDS if variant % 3 == 1 else FALSE_PREDS)
+    choice = r.choice(TRUE_PREDS if variant % 2 == 0 else FALSE_PREDS)
+    stop = r.choice(TRUE_PREDS + FALSE_PREDS)
     return [
         f'local x = tonumber("{r.randint(1, 60)}")',
         "local nan = math.huge - math.huge",
         "local i, total = 0, 0",
-        f"while i < {r.randint(2, 5)} and ({loop}) do",
+        f"while i < {r.randint(2, 4)} and ({loop}) do",
         "    i += 1",
-        f"    if not ({dead}) then",
-        '        show("unexpected", {x, i})',
-        f"    elseif {live} then",
-        '        total += log("live", x + i)',
+        f"    if {first} then",
+        '        total += log("first", x - i)',
+        f"    elseif {second} then",
+        '        total += log("second", x + i)',
         "    else",
         '        total = log("other", -1)',
         "    end",
@@ -136,18 +148,18 @@ def opaque_pred(r):
         "repeat",
         "    i += 1",
         f'    total += if {choice} then log("add", i) else log("skip", -i)',
-        f"until i >= 8 or ({stop})",
-        f'show(i, total, not ({live}) and log("dead", x) or log("end", total))',
+        f"until i >= 8 or (({stop}) and i >= {r.randint(6, 7)})",
+        f'show(i, total, not ({first}) and log("value", x) or log("end", total))',
     ]
 
 
 def limit_pressure(r):
-    # At most 172 named slots including the parameter. Keep even the widest
-    # call below 225 registers, and put the captured reads in a separate frame.
-    names = [f"x{i}" for i in range(r.randint(152, 168))]
-    captured = r.sample(names, r.randint(40, 48))
-    wide = r.sample(names, r.randint(32, 48))
-    moved = r.sample(wide, r.randint(8, 16))
+    # At most 184 locals in make (including p, read, row and total) and
+    # 37 more slots for the widest call. Read the captures in a separate frame.
+    names = [f"x{i}" for i in range(r.randint(165, 180))]
+    captured = r.sample(names, r.randint(160, len(names)))
+    wide = r.sample(names, r.randint(24, 36))
+    moved = r.sample(wide, r.randint(8, 12))
     lines = ["local function make(p)"]
     for i in range(0, len(names), 8):
         group = names[i:i + 8]
@@ -156,9 +168,16 @@ def limit_pressure(r):
     lines += [
         "    local function read(d)",
         f"        {captured[0]} += d",
-        f"        return {' + '.join(captured)}",
+        f"        {captured[-1]} -= 2 * d",
+        "        local acc = 0",
+    ]
+    for i in range(0, len(captured), 12):
+        lines.append(f"        acc += {' + '.join(captured[i:i + 12])}")
+    lines += [
+        "        return acc",
         "    end",
         f"    {', '.join(moved)} = {', '.join(reversed(moved))}",
+        "    show(read(p))",
         f"    local row = {{{', '.join(wide)}}}",
         f"    show({', '.join(reversed(wide))})",
         "    local total = 0",
@@ -168,38 +187,44 @@ def limit_pressure(r):
     return lines + [
         "    return read, total, table.concat(row, ',')",
         "end",
-        f"local read, total, row = make({r.randint(1, 20)})",
-        "show(total, row, read(1), read(2))",
+        "for k = 1, 2 do",
+        f"    local read, total, row = make(k + {r.randint(1, 20)})",
+        "    show(total, row, read(1), read(2))",
+        "end",
     ]
 
 
-def giant_jump(r):
+JUMP_SHAPES = (
+    ("if n > 0 then", 'else log("empty", n) end', "n"),
+    ("while i < n and i < 3 do", "end", "i"),
+    ("repeat", "until i >= n or i >= 3", "i"),
+    ("for k = 1, n do", "end", "k"),
+    ("for _, v in ipairs(items) do", "end", "v"),
+    ("for _, v in pairs(items) do", "end", "v"),
+)
+
+
+def giant_jump(r, variant):
     # As in regress.d/0027-ledger-long-loops, each global call uses three
-    # words (GETGLOBAL, AUX, CALL). Keep the body flat and run it at most once.
-    head, tail = r.choice([
-        ("if n > 0 then", 'else log("empty", n) end'),
-        ("while i < n and i < 1 do", "end"),
-        ("repeat", "until i >= n or i >= 1"),
-        ("for k = 1, n do", "end"),
-        ("for _, v in ipairs(items) do", "end"),
-        ("for _, v in pairs(items) do", "end"),
-    ])
+    # words (GETGLOBAL, AUX, CALL). Keep the body flat across the long jump.
+    head, tail, value = JUMP_SHAPES[variant % len(JUMP_SHAPES)]
     count = r.randint(11000, 11300)
     padding = ["        " + "X()" * min(100, count - i) for i in range(0, count, 100)]
     return [
         "local hits = 0",
         f"function X() hits += {r.randint(1, 5)} end",
         "local function run(n, items)",
-        "    local i = 0",
+        "    local i, acc = 0, 0",
         f"    {head}",
         *(["        if n == 0 then break end"] if head == "repeat" else []),
         "        i += 1",
+        f"        acc += {value}",
         *padding,
         f"    {tail}",
-        "    return i, hits",
+        "    return i, acc, hits",
         "end",
         'show(run(tonumber("0"), {}))',
-        'show(run(tonumber("1"), {1}))',
+        'show(run(tonumber("2"), {10, 20}))',
     ]
 
 
@@ -260,7 +285,9 @@ def family_for(seed):
 
 
 def gen(seed):
-    body = family_for(seed)(random.Random(seed))
+    family = family_for(seed)
+    r = random.Random(seed)
+    body = family(r, seed // len(FAMILIES)) if family in (opaque_pred, giant_jump) else family(r)
     return "\n".join([*PRELUDE, *body, 'show(table.concat(LOG, ","))', ""])
 
 
