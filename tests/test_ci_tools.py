@@ -293,11 +293,44 @@ class WorkflowTools(unittest.TestCase):
             runner.return_value.run.return_value = (2, b"output")
             scale_r3.main()
             shard = Path("scale-0.json")
-            rows = json.loads(shard.read_text())["rows"]
+            data = json.loads(shard.read_text())
+            rows = data["rows"]
             self.assertEqual([(r["family"], r["config"]) for r in rows],
                              [("straight", "O2g0"), ("straight", "O1g2"),
                               ("deinline_methods", "O2g1"), ("deinline_methods", "O2g2")])
             self.assertEqual(scale_r3.report([shard]), 0)
+            # Verify series() records distinct serialized bytecode length and instruction word count.
+            for row in rows:
+                fam = FAMILIES[row["family"]]
+                opt, dbg = int(row["config"][1]), int(row["config"][3])
+                last = row["points"][-1]
+                bc = H.compile_src(fam.source(last["n"]), opt, dbg)
+                self.assertEqual(last["bytecode"], len(bc))
+                self.assertEqual(last["code_words"], sum(p.sizecode for p in Chunk(bc).protos))
+                self.assertNotEqual(last["code_words"], last["bytecode"])
+            # Verify series() also counts code_words after backward_chain on du.
+            stub = [Mock(run=Mock(return_value=(2, b"out"))), Mock(run=Mock(return_value=(2, b"out")))]
+            du_pt = series("du", 2, 0, stub, screen=True)["points"][0]
+            du_bc = backward_chain(H.compile_src(FAMILIES["du"].source(du_pt["n"]), 2, 0), du_pt["n"])
+            self.assertEqual(du_pt["bytecode"], len(du_bc))
+            self.assertEqual(du_pt["code_words"], sum(p.sizecode for p in Chunk(du_bc).protos))
+            self.assertNotEqual(du_pt["code_words"], du_pt["bytecode"])
+            # Legacy shards without code_words must fail schema validation clearly instead of KeyError.
+            legacy = Path("legacy.json")
+            legacy_data = json.loads(shard.read_text())
+            del legacy_data["rows"][0]["points"][0]["code_words"]
+            legacy.write_text(json.dumps(legacy_data))
+            with self.assertRaisesRegex(ValueError, "code_words"):
+                scale_r3.report([legacy])
+            # Mixed shards (one valid, one legacy) must also fail clearly.
+            shard0 = Path("mix-0.json")
+            shard1 = Path("mix-1.json")
+            shard0.write_text(json.dumps({**data, "rows": data["rows"][:2]}))
+            mixed_rows = json.loads(shard.read_text())["rows"][2:]
+            del mixed_rows[0]["points"][-1]["code_words"]
+            shard1.write_text(json.dumps({**data, "rows": mixed_rows}))
+            with self.assertRaisesRegex(ValueError, "code_words"):
+                scale_r3.report([shard0, shard1])
 
     def test_scaling_verdict(self):
         def check(times, sizes=(1, 2, 4), name="straight", base_sizes=(1, 2, 4), source=(1, 2, 4),
@@ -408,7 +441,63 @@ class WorkflowTools(unittest.TestCase):
                         self.assertLessEqual(p + 0.15, 1.30)
 
     def test_scaling_xfail_tags_documented(self):
-        lines = (TESTS / "scale_r3.py").read_text().splitlines()
+        import ast
+
+        def assert_tags_documented(source):
+            lines = source.splitlines()
+            tree = ast.parse(source)
+            assigns = [node.value for node in tree.body
+                       if isinstance(node, ast.Assign)
+                       and any(isinstance(t, ast.Name) and t.id == "FAMILIES" for t in node.targets)]
+            self.assertEqual(len(assigns), 1, "Expected one top-level FAMILIES dict assignment")
+            families_dict = assigns[0]
+            self.assertIsInstance(families_dict, ast.Dict)
+
+            def extract_issue(call):
+                self.assertIsInstance(call, ast.Call, f"Expected Family(...) call at line {call.lineno}")
+                self.assertTrue(isinstance(call.func, ast.Name) and call.func.id == "Family",
+                                f"Unrecognized FAMILIES entry call at line {call.lineno}")
+                kw_issues = [kw.value for kw in call.keywords if kw.arg == "issue"]
+                pos_issue = call.args[3] if len(call.args) >= 4 else None
+                self.assertLessEqual(len(kw_issues) + int(pos_issue is not None), 1,
+                                     f"Duplicate issue argument at line {call.lineno}")
+                arg = kw_issues[0] if kw_issues else pos_issue
+                if arg is None:
+                    return None
+                if isinstance(arg, ast.Constant) and (
+                        arg.value is None or (isinstance(arg.value, int) and not isinstance(arg.value, bool))):
+                    return arg.value
+                self.fail(f"Unrecognized dynamic issue expression at line {call.lineno}")
+
+            def check_comment(lineno, issue, label):
+                self.assertGreaterEqual(lineno, 2, f"{label} (#{issue}) missing preceding comment line")
+                prev = lines[lineno - 2].strip()
+                token = rf"(?<!\d)#{issue}(?!\d)"
+                self.assertTrue(prev.startswith("#") and re.search(token, prev),
+                                f"{label} (#{issue}) needs an explanatory comment with exact #{issue} immediately above it")
+                body = re.sub(token, "", prev[1:]).strip(" :-")
+                self.assertGreater(len(body), 10,
+                                   f"{label} (#{issue}) comment must explain why the tag stays")
+
+            seen_issues = set()
+            for key, value in zip(families_dict.keys, families_dict.values):
+                if key is not None:
+                    self.assertTrue(isinstance(key, ast.Constant) and isinstance(key.value, str),
+                                    f"Expected literal string family key at line {key.lineno}")
+                    issue = extract_issue(value)
+                    if issue is not None:
+                        check_comment(key.lineno, issue, key.value)
+                        seen_issues.add(issue)
+                else:
+                    self.assertIsInstance(value, ast.DictComp,
+                                          f"Unrecognized unpacked expression in FAMILIES at line {value.lineno}")
+                    issue = extract_issue(value.value)
+                    if issue is not None:
+                        check_comment(value.lineno, issue, f"dictcomp@{value.lineno}")
+                        seen_issues.add(issue)
+            return seen_issues
+
+        source = (TESTS / "scale_r3.py").read_text()
         allowed = {
             "dn": 41,
             "nested_functions": 95,
@@ -418,19 +507,42 @@ class WorkflowTools(unittest.TestCase):
         tagged = {name: family.issue for name, family in FAMILIES.items() if family.issue is not None}
         # Pin the exact allowed XFAIL tag set locally (no network/GitHub state lookup).
         self.assertEqual(tagged, allowed)
-        # Every tagged Family entry (or comprehension producing tagged entries) must have
-        # an explanatory comment immediately above it naming its issue.
-        for name, issue in tagged.items():
-            pattern = (r'\s*\*\*\{f"inline\{seed\}"\s*:\s*Family\(' if name.startswith("inline")
-                       else rf'\s*"{re.escape(name)}"\s*:\s*Family\(')
-            matches = [i for i, line in enumerate(lines) if re.match(pattern, line)]
-            self.assertEqual(len(matches), 1, f"Expected one Family definition for {name}")
-            prev = lines[matches[0] - 1].strip()
-            self.assertTrue(prev.startswith("#") and f"#{issue}" in prev,
-                            f"{name} (#{issue}) needs an explanatory comment naming #{issue} immediately above it")
-            # Require explanation text beyond the issue number itself.
-            self.assertGreater(len(re.sub(rf"^#\s*#{issue}[:\s-]*", "", prev).strip()), 10,
-                               f"{name} (#{issue}) comment must explain why the tag stays")
+        self.assertEqual(assert_tags_documented(source), set(allowed.values()))
+
+        # Negative checks: split uncommented comprehension, overwritten key, keyword issue without comment,
+        # wrong issue prefix, terse comment without explanation, and dynamic/unrecognized tagged forms must all fail.
+        inline_line = '**{f"inline{seed}": Family(lambda n, s=seed: inline(n, s), 16, 128, 64) for seed in range(5)},'
+        for label, mutated in (
+            ("split_comprehension", source.replace(
+                inline_line,
+                inline_line.replace("range(5)", "range(4)") + "\n"
+                '    **{f"inline{k}": Family(lambda n, s=k: inline(n, s), 16, 128, 64) for k in [4]},',
+            )),
+            ("overwrite_key", source.replace(
+                '"dn": Family(dn, 4, 32, 41),',
+                '"dn": Family(dn, 4, 32, 41),\n    **{"dn": Family(dn, 4, 32, 41) for _ in [0]},',
+            )),
+            ("keyword_issue", source.replace(
+                '"cb": Family(cb, 250, 4000),',
+                '"cb": Family(cb, 250, 4000, issue=11),',
+            )),
+            ("wrong_issue_prefix", source.replace("# #41:", "# #410:")),
+            ("terse_comment", re.sub(r"# #41:.*", "# #41", source, count=1)),
+            ("dynamic_issue", source.replace(
+                'for kind in ("array", "hash", "mixed")},',
+                'for kind in ("array", "hash", "mixed")},\n'
+                '    **{k: Family(cb, 250, 4000, 97 if k == "x" else None) for k in ("x",)},',
+            )),
+            ("unrecognized_unpack", source.replace(
+                'for kind in ("array", "hash", "mixed")},',
+                'for kind in ("array", "hash", "mixed")},\n'
+                '    **extra_families,',
+            )),
+        ):
+            with self.subTest(mutation=label):
+                self.assertNotEqual(mutated, source)
+                with self.assertRaises(AssertionError):
+                    assert_tags_documented(mutated)
 
     def test_suite_stats(self):
         report = subprocess.check_output([sys.executable, TESTS / "suite_stats.py"], text=True)

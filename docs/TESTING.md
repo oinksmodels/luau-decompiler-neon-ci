@@ -688,10 +688,13 @@ quadratic growth from a small starting size. Linear
 families also require CPU and output-byte exponents at most 1.3. If the
 compiled instruction stream's own word-count exponent (`code_words`) plus
 0.15 is higher, that becomes the CPU limit: crossing Luau's 16-bit jump
-range in `guards` at n=16000 inserts a trampoline per guard, tripling the
-instruction stream over the last doubling (`code_words_p ≈ 1.30`) even for
-strictly linear-in-bytecode work, while excluding g2 debug tables keeps
-all non-JUMPX families at 1.30. If the
+range in `guards` at n=16000 inserts JUMPX trampolines for long jumps,
+tripling the instruction stream over the last doubling
+(`code_words_p ≈ 1.30`) even for strictly linear-in-bytecode work, while
+excluding g2 debug tables keeps every non-JUMPX family at 1.30 at its full
+cap (early stops can still rise when small-n instruction growth exceeds
+1.15, such as `dn` O2g0 at the screen cap n=16 where
+`code_words_p ≈ 1.20`). If the
 source text's own byte exponent plus 0.05 is higher, that becomes the
 output-byte limit: `nested_if` indents its source one tab per level, as the
 output does, so faithful output grows quadratically. The margin is small

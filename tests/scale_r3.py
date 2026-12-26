@@ -344,8 +344,8 @@ def verdict(points, index, family, identical=False):
     if not last[index]["equal"] and delta > 0.15 and (inc > 1.05 * base_inc or delta > 0.5):
         failures.append("bytes-slope")
     relative = bool(failures)
-    # CPU may grow like the compiled instruction stream (crossing Luau's JUMPX threshold adds trampolines to each guard;
-    # exclude g2 debug info so debug-table encoding steps do not inflate the floor).
+    # CPU may grow like the compiled instruction stream (crossing Luau's JUMPX threshold adds JUMPX trampolines for
+    # long jumps; exclude g2 debug info so debug-table encoding steps do not inflate the floor).
     code_words = math.log2(points[-1]["code_words"] / points[-3]["code_words"]) / 2
     if candidate > max(LIMIT[family.expected], code_words + 0.15):
         failures.append("class")
@@ -368,6 +368,11 @@ def report(files):
     if (any(s["builds"] != builds or s["names"] != shards[0]["names"] for s in shards)
             or len(rows) != len(expected) or {(r["family"], r["config"]) for r in rows} != expected):
         raise ValueError("Missing, duplicate or incompatible scaling results")
+    if any("code_words" not in point or isinstance(point["code_words"], bool)
+           or not isinstance(point["code_words"], int) or point["code_words"] <= 0
+           for row in rows for point in row["points"]):
+        raise ValueError("Incompatible or legacy scaling shard missing positive 'code_words'; "
+                         "remeasure or report with its matching revision")
     failed = False
     lines = []
     for index in range(1, len(builds)):
