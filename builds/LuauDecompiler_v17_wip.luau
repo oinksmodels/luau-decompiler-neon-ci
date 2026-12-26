@@ -14343,10 +14343,25 @@ function Printer.reassignKind(p, fctx, flat, scope, n, m, r)
 		return nil
 	elseif new == old then
 		return "same"
-	elseif not (p.websSequential and p.websSequential(old, new)) then
-		return nil
 	elseif m > scope[n][2] then
-		return "next" -- st's block has ended
+		-- st's block has ended: a local st declared is out of scope (a loop back edge spanning both webs does
+		-- not change that), and a reassigned outer variable is no single-name declaration TableShape predicts
+		return "next"
+	elseif not (p.websSequential and p.websSequential(old, new)) then
+		-- v17.1 D1: one loop spans both webs, so otherWeb keeps the printed local unless a debug local starts at the
+		-- write (FuncCtx:freshDebugLocal) or a capture decides (left unknown). Not across block depths: a fresh
+		-- debug local in a deeper block may hide st's only until that block ends (splitStaysInBlock).
+		-- (a reassigned local's walk goes on past the write: within the 400-statement window of the unsized walk,
+		-- so that a long run of reassignments stays linear)
+		if fctx.dispatch or (p.refCaptured and p.refCaptured[r]) or (p.valueCaptured and p.valueCaptured[r])
+			or m > n + 400 then
+			return nil
+		end
+		local fresh = st.pc and x.pc and fctx:freshDebugLocal(r, x.pc, { name = fctx:initDebugName(r, st.pc) or "" })
+		if not fresh then
+			return "same"
+		end
+		return scope[m][1] == scope[n][1] and "next" or nil
 	elseif scope[m][1] ~= scope[n][1] then
 		-- A deeper block: otherWeb (D2b) declares a nested local, shadowing st's only until that block
 		-- ends, when the new web stays inside the block's pc range, as do r's other definitions there,
@@ -14367,6 +14382,91 @@ function Printer.reassignKind(p, fctx, flat, scope, n, m, r)
 		return "same"
 	end
 	return "next"
+end
+
+-- v17.1 D1: does statement x bind register r to a local of its own without listing it as an assignment target? A
+-- loop when it starts (visible in its body): FORNPREP uses A (limit), A + 1 (step), A + 2 (index, s.reg); FORGPREP
+-- A .. A + 2 (generator, state, control) and the variables from A + 3 (s.regs). A cglocal block (`local tbl = ...`
+-- and its stores) declares register x.r.
+function Printer.bindsReg(x, r)
+	if x.t == "cglocal" then
+		return x.r == r
+	elseif x.t == "fornum" then
+		return type(x.reg) == "number" and r >= x.reg - 2 and r <= x.reg
+	elseif x.t == "forin" then
+		local regs = x.regs
+		return regs ~= nil and #regs > 0 and r >= regs[1] - 3 and r <= regs[#regs]
+	end
+	return false
+end
+
+-- v17.1 D1: the closures an AST node contains, outside its child statement lists (those are flat entries of their own).
+function Printer.closuresIn(x, acc, seen)
+	for k, v in x do
+		if type(v) == "table" and k ~= "body" and k ~= "thenB" and k ~= "elseB" and k ~= "hoist" and not seen[v] then
+			seen[v] = true
+			if v.t == "closure" and v.caps then
+				table.insert(acc, v)
+			end
+			Printer.closuresIn(v, acc, seen)
+		end
+	end
+	return acc
+end
+
+-- v17.1 D1: TableShape also counts `t.k = v` in nested functions, where t is the same AstLocal (an upvalue). Per
+-- upvalue index of function proto id: its identifier-keyed stores through that upvalue, in AST order, also those of
+-- functions nested in it that capture the upvalue again ({ tg, x }). Each function's AST is walked once per chunk.
+function Printer:upvalStores(id)
+	local chunk = self.chunk
+	local cache = self.upvalStoreCache
+	if not cache then
+		cache = {}
+		self.upvalStoreCache = cache
+	end
+	if cache[id] then
+		return cache[id]
+	end
+	local res = {}
+	cache[id] = res
+	local q = chunk.protos[id]
+	if not (q and q.ast) or q.failed then
+		return res
+	end
+	local function add(i, rec)
+		res[i] = res[i] or {}
+		table.insert(res[i], rec)
+	end
+	local function walk(list)
+		for _, st in list do
+			if st.t == "assign" then
+				for _, tg in st.targets do
+					if tg.t == "index" and tg.obj.t == "upval" then
+						if tg.key.t == "k" and tg.key.kind == "string" and isIdent(tg.key.v)
+							and not Printer.compoundStore(st, tg) then
+							add(tg.obj.i, { tg = tg, x = st, nested = true })
+						end
+					end
+				end
+			end
+			for _, c in Printer.closuresIn(st, {}, {}) do
+				for n, cap in c.caps do
+					if cap.kind == "up" then
+						for _, rec in self:upvalStores(c.proto)[n - 1] or EMPTY_LIST do
+							add(cap.i, rec)
+						end
+					end
+				end
+			end
+			for _, k in { "thenB", "elseB", "body" } do
+				if type(st[k]) == "table" then
+					walk(st[k])
+				end
+			end
+		end
+	end
+	walk(q.ast)
+	return res
 end
 
 -- #272: `t.k op= v` / `t[k] op= v`, printed as a compound assignment (as in Printer:assign),
@@ -14405,7 +14505,11 @@ function Printer.shapeHashBrackets(chunk, keyOrder, keyStores, named, ntB)
 	end
 	for _, key in picked do
 		for _, st in keyStores[key] do
-			st.tg.shapeBracket = true
+			if st.nested then
+				st.tg.upBracket = true -- the nested function's own walk resets shapeBracket
+			else
+				st.tg.shapeBracket = true
+			end
 		end
 	end
 	return named - #picked
@@ -15069,7 +15173,7 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 			self.fixfMemberOf = e.obj -- v16k fix_wx: preserve trust for a plain member read.
 		end
 		local obj = self:prefix(e.obj, fctx)
-		if key.t == "k" and key.kind == "string" and isIdent(key.v) and not e.shapeBracket then
+		if key.t == "k" and key.kind == "string" and isIdent(key.v) and not e.shapeBracket and not e.upBracket then
 			return obj .. "." .. key.v
 		end
 		if e.shapeParen then -- #272: not a loop variable for TableShape (shapeArrayParens)
@@ -15872,6 +15976,7 @@ function Printer:functionBody(p, fctx)
 		walk(stmts)
 		-- #272: both are built on the first sized initializer only.
 		local captured, shapeLoops
+		local closuresAt -- v17.1 D1: per flat index, the closures of that statement (built on demand)
 		for n, st in flat do
 			local tv = st.t == "assign" and #st.targets == 1 and st.targets[1].t == "reg" and #st.values == 1 and st.values[1]
 			local shapeOnly = false
@@ -15925,6 +16030,14 @@ function Printer:functionBody(p, fctx)
 					end
 					local x = flat[m]
 					local stop = false
+					-- v17.1 D1: a loop binds its own locals (a numeric loop's index and hidden limit / step registers,
+					-- a generic loop's variables and hidden iterator / state / control registers), as does a cglocal
+					-- block. They hide this table's register: the old value in r is dead from there on (a later read
+					-- of the table's local cannot share the register), so no later store of r is this table's.
+					if Printer.bindsReg(x, r) then
+						incomplete = incomplete or (lastStore[r] or 0) >= m
+						break
+					end
 					for _, tg in x.targets or {} do
 						if tg.t == "reg" and tg.r == r then
 							stop = true
@@ -15937,7 +16050,9 @@ function Printer:functionBody(p, fctx)
 							if loops or key.t == "k" then
 								shapeArr = Printer.shapeArrayStore(key, loops or EMPTY_LIST, shapeArr, tg, events)
 							end
-							if key.t == "k" and key.kind == "string" and isIdent(key.v) then
+							-- v17.1 D1: a store an earlier table's walk bracketed (the printed local is reassigned, and
+							-- TableShape credits its stores to the declaration) is no identifier store for this table
+							if key.t == "k" and key.kind == "string" and isIdent(key.v) and not tg.shapeBracket then
 								if keyStores then -- #272: the identifier stores of an empty sized literal
 									keyStores[key.v] = keyStores[key.v] or {}
 									table.insert(keyStores[key.v], { tg = tg, x = x })
@@ -15961,6 +16076,34 @@ function Printer:functionBody(p, fctx)
 								maxArray = math.max(maxArray, key.v)
 							else
 								extra = true
+							end
+						end
+					end
+					-- v17.1 D1: a closure capturing r here: TableShape visits it in place and counts its identifier
+					-- stores through the upvalue as this local's (an input `t["q"]` there was not counted)
+					if keyStores then
+						closuresAt = closuresAt or {}
+						local cl = closuresAt[m]
+						if not cl then
+							cl = Printer.closuresIn(x, {}, {})
+							closuresAt[m] = cl
+						end
+						for _, c in cl do
+							for ci, cap in c.caps do
+								if cap.kind == "reg" and cap.r == r then
+									for _, rec in self:upvalStores(c.proto)[ci - 1] or EMPTY_LIST do
+										local kv = rec.tg.key.v
+										rec.tg.upBracket = nil
+										keyStores[kv] = keyStores[kv] or {}
+										table.insert(keyStores[kv], rec)
+										if not namedKeys[kv] then
+											namedKeys[kv] = true
+											namedHash += 1
+											keyOrder = keyOrder or {}
+											table.insert(keyOrder, kv)
+										end
+									end
+								end
 							end
 						end
 					end

@@ -1,0 +1,801 @@
+--== R272V_forin_rebinds_table_register
+-- v17.1 D1 (Shape 5): the generic loop's variable v reuses the register of `info` from the `do` block. The
+-- store walk stopped only at assignments, so `v.size` / `v.info` counted as stores of `info`: five keys over-predicted
+-- its hash part, `title` was bracketed and the order changed (failed normal / roblox O1-O2 on 5f9573b).
+local list = {{}, {}}
+do
+    local a, b, c, d = #list, #list + 1, #list + 2, #list + 3
+    local info = {}
+    list[3] = info
+    info.count = a + b
+    info.index = c
+    info.title = d
+end
+for _, v in list do
+    v.size = function() return 1 end
+    v.info = function() return 2 end
+end
+for _, v in list do
+    local o = {} for k in pairs(v) do o[#o+1] = k end
+    print(table.concat(o, " "), #v, rawlen(v))
+end
+
+--== R272V_forin_rebinds_values
+-- v17.1 D1 (Shape 5): the same with non-closure values (control; passed on 5f9573b).
+local list = {{}, {}}
+do
+    local a, b, c, d = #list, #list + 1, #list + 2, #list + 3
+    local info = {}
+    list[3] = info
+    info.count = a + b
+    info.index = c
+    info.title = d
+end
+for _, v in list do
+    v.size = true
+    v.info = false
+end
+for _, v in list do
+    local o = {} for k in pairs(v) do o[#o+1] = k end
+    print(table.concat(o, " "), #v, rawlen(v))
+end
+
+--== R272V_fornum_rebinds_control
+-- v17.1 D1 (Shape 5): a numeric loop over the same layout (control).
+local list = {{}, {}}
+do
+	local a, b, c, d = #list, #list + 1, #list + 2, #list + 3
+	local info = {}
+	list[3] = info
+	info.count = a + b
+	info.index = c
+	info.title = d
+end
+for i = 1, 2 do
+	local v = list[i]
+	v.size = function() return 1 end
+	v.info = function() return 2 end
+end
+for _, v in list do
+	local o = {} for k in pairs(v) do o[#o+1] = k end
+	print(table.concat(o, " "), #v, rawlen(v))
+end
+
+--== R272V_forin_seed1717_0
+-- v17.1 D1 (Shape 5): f6_search.py key set title/count/owner/size/h on the new seed 1717, in the audit's
+-- register layout (failed normal / roblox O1-O2 on 5f9573b).
+local list = {{}, {}}
+do
+	local a, b, c, d = #list, #list + 1, #list + 2, #list + 3
+	local info = {}
+	list[3] = info
+	info.title = a + b
+	info.count = c
+	info.owner = d
+end
+for _, v in list do
+	v.size = function() return 1 end
+	v.h = function() return 2 end
+end
+for _, v in list do local o = {} for kk in pairs(v) do o[#o+1] = kk end print(table.concat(o, ' '), #v, rawlen(v)) end
+
+--== R272V_forin_seed1717_1
+-- v17.1 D1 (Shape 5): f6_search.py key set key/title/z/parent/info on the new seed 1717, in the audit's
+-- register layout (failed normal / roblox O1-O2 on 5f9573b).
+local list = {{}, {}}
+do
+	local a, b, c, d = #list, #list + 1, #list + 2, #list + 3
+	local info = {}
+	list[3] = info
+	info.key = a + b
+	info.title = c
+	info.z = d
+end
+for _, v in list do
+	v.parent = function() return 1 end
+	v.info = function() return 2 end
+end
+for _, v in list do local o = {} for kk in pairs(v) do o[#o+1] = kk end print(table.concat(o, ' '), #v, rawlen(v)) end
+
+--== R272V_forin_seed1717_2
+-- v17.1 D1 (Shape 5): f6_search.py key set id/flag/state/level/type on the new seed 1717, in the audit's
+-- register layout (failed normal / roblox O1-O2 on 5f9573b).
+local list = {{}, {}}
+do
+	local a, b, c, d = #list, #list + 1, #list + 2, #list + 3
+	local info = {}
+	list[3] = info
+	info.id = a + b
+	info.flag = c
+	info.state = d
+end
+for _, v in list do
+	v.level = function() return 1 end
+	v.type = function() return 2 end
+end
+for _, v in list do local o = {} for kk in pairs(v) do o[#o+1] = kk end print(table.concat(o, ' '), #v, rawlen(v)) end
+
+--== R272V_sibling_ifs_in_loop
+-- v17.1 D1 (Shape 4): a loop back edge spans both webs, so reassignKind gave up and padded the first table (`_ = nil`)
+-- although the printer declares a fresh local or the first one's block has ended (failed normal / roblox on 5f9573b).
+local list = {}
+for i = 1, 3 do
+    if i > 0 then
+        local info = {}
+        list[#list + 1] = info
+        info.kind = "a"
+        info.level = i
+        info.label = true
+    end
+    if i > 1 then
+        local info = {}
+        list[#list + 1] = info
+        info.name = "b"
+        info.size = i
+    end
+end
+for _, v in list do
+    local o = {} for k in pairs(v) do o[#o+1] = k end
+    print(table.concat(o, " "), #v, rawlen(v))
+end
+
+--== R272V_do_blocks_in_loop
+-- v17.1 D1 (Shape 4): a loop back edge spans both webs, so reassignKind gave up and padded the first table (`_ = nil`)
+-- although the printer declares a fresh local or the first one's block has ended (failed normal / roblox on 5f9573b).
+local list = {}
+for i = 1, 3 do
+    do
+        local info = {}
+        list[#list + 1] = info
+        info.type = "a"
+        info.kind = i
+        info.level = true
+    end
+    local other = {}
+    list[#list + 1] = other
+    other.name = "b"
+end
+for _, v in list do
+    local o = {} for k in pairs(v) do o[#o+1] = k end
+    print(table.concat(o, " "), #v, rawlen(v))
+end
+
+--== R272V_control_single_table_in_loop
+-- v17.1 D1 (Shape 4): control: one table per iteration (passed on 5f9573b).
+local list = {}
+for i = 1, 3 do
+    local info = {}
+    list[#list + 1] = info
+    info.kind = "a"
+    info.level = i
+    info.label = true
+end
+for _, v in list do
+    local o = {} for k in pairs(v) do o[#o+1] = k end
+    print(table.concat(o, " "), #v, rawlen(v))
+end
+
+--== R272V_loopshapes_do_in_while
+-- v17.1 D1 (Shape 4): pairs_model/loopshapes.luau (failed normal / roblox on 5f9573b).
+local out = {}
+local function show() for _, t in ipairs(out) do local r = {} for k in pairs(t) do r[#r + 1] = k end print(table.concat(r, " ")) end end
+local i = 0
+while i < 3 do
+    i += 1
+    do
+        local t = {}
+        out[#out + 1] = t
+        t.type = "a"
+        t.kind = i
+        t.level = true
+    end
+    local u = {}
+    out[#out + 1] = u
+    u.name = "b"
+end
+show()
+
+--== R272V_loopshapes_do_in_repeat
+-- v17.1 D1 (Shape 4): pairs_model/loopshapes.luau (failed normal / roblox on 5f9573b).
+local out = {}
+local function show() for _, t in ipairs(out) do local r = {} for k in pairs(t) do r[#r + 1] = k end print(table.concat(r, " ")) end end
+local i = 0
+repeat
+    i += 1
+    do
+        local t = {}
+        out[#out + 1] = t
+        t.type = "a"
+        t.kind = i
+        t.level = true
+    end
+    local u = {}
+    out[#out + 1] = u
+    u.name = "b"
+until i >= 3
+show()
+
+--== R272V_loopshapes_sibling_ifs_in_for
+-- v17.1 D1 (Shape 4): pairs_model/loopshapes.luau (failed normal / roblox on 5f9573b).
+local out = {}
+local function show() for _, t in ipairs(out) do local r = {} for k in pairs(t) do r[#r + 1] = k end print(table.concat(r, " ")) end end
+for i = 1, 3 do
+    if i > 0 then
+        local t = {}
+        out[#out + 1] = t
+        t.type = "a"
+        t.kind = i
+        t.level = true
+    end
+    if i > 1 then
+        local u = {}
+        out[#out + 1] = u
+        u.name = "b"
+    end
+end
+show()
+
+--== R272V_loopshapes_ctl_if_else_in_for
+-- v17.1 D1 (Shape 4): pairs_model/loopshapes.luau (failed normal / roblox on 5f9573b).
+local out = {}
+local function show() for _, t in ipairs(out) do local r = {} for k in pairs(t) do r[#r + 1] = k end print(table.concat(r, " ")) end end
+for i = 1, 3 do
+    if i > 1 then
+        local t = {}
+        out[#out + 1] = t
+        t.type = "a"
+        t.kind = i
+        t.level = true
+    else
+        local u = {}
+        out[#out + 1] = u
+        u.name = "b"
+    end
+end
+show()
+
+--== R272V_loop_then_store_through_other_local
+-- v17.1 D1 (Shape 4): pairs_model/loopstore.luau (failed normal / roblox on 5f9573b).
+local list = {{}, {}, {}}
+local out = {}
+for i = 1, 3 do
+    do
+        local t = {}
+        out[#out + 1] = t
+        t.type = "a"
+        t.kind = i
+        t.level = true
+    end
+    local obj = list[i]
+    obj.seen = true
+end
+for _, v in out do
+    local o = {} for k in pairs(v) do o[#o+1] = k end
+    print(table.concat(o, " "))
+end
+
+--== R272V_ifelse_branches_in_loop
+-- v17.1 D1 (Shape 4): pairs_model/reuse_shapes.luau (failed normal / roblox on 5f9573b).
+local list = {}
+for i = 1, 4 do
+    if i % 2 == 0 then
+        local entry = {}
+        list[#list + 1] = entry
+        entry.kind = "a"
+        entry.level = i
+        entry.label = true
+    else
+        local entry = {}
+        list[#list + 1] = entry
+        entry.name = "b"
+        entry.size = i
+    end
+end
+for _, v in list do
+    local o = {} for k in pairs(v) do o[#o+1] = k end
+    print(table.concat(o, " "), #v, rawlen(v))
+end
+
+--== R272V_second_local_in_loop_becomes_reassignment
+-- v17.1 D1 (Shape 4): without debug info `local u = {}` prints as `tbl2 = {}` on the first table's local. TableShape
+-- credits the later stores to the first literal, whose walk brackets them; the second table's walk must not count
+-- those bracketed stores again (failed normal / roblox O1g0-O2g1 on 5f9573b).
+local out = {}
+for i = 1, 3 do
+    do
+        local t = {}
+        out[#out + 1] = t
+        t.kind = "y"
+    end
+    local u = {}
+    out[#out + 1] = u
+    u.w = 1
+    u.name = 2
+    u.x = 3
+end
+for _, v in out do
+    local o = {} for k in pairs(v) do o[#o+1] = k end
+    print(table.concat(o, " "), #v, rawlen(v))
+end
+
+--== R272V_pad3_sibling_ifs_0
+-- v17.1 D1 (Shape 4): order_search.py `{_ = nil, _ = nil, _ = nil}` key set type/kind/label on the new
+-- seeds 2929 / 6061 (failed normal / roblox on 5f9573b).
+local list = {}
+for i = 1, 3 do
+	if i > 0 then
+		local t = {}
+		list[#list + 1] = t
+		t.type = i
+		t.kind = 2
+		t.label = 3
+	end
+	if i > 1 then
+		local u = {}
+		list[#list + 1] = u
+		u.name = 4
+	end
+end
+for _, v in list do local o = {} for kk in pairs(v) do o[#o+1] = kk end print(table.concat(o, ','), #v, rawlen(v)) end
+
+--== R272V_pad3_do_in_repeat_0
+-- v17.1 D1 (Shape 4): the same key set, a `do` block in a repeat loop (failed normal / roblox on 5f9573b).
+local list = {}
+local n = 0
+repeat
+	n += 1
+	do
+		local t = {}
+		list[#list + 1] = t
+		t.type = n
+		t.kind = 2
+		t.label = 3
+	end
+	local u = {}
+	list[#list + 1] = u
+	u.name = 4
+until n >= 3
+for _, v in list do local o = {} for kk in pairs(v) do o[#o+1] = kk end print(table.concat(o, ','), #v, rawlen(v)) end
+
+--== R272V_pad3_sibling_ifs_1
+-- v17.1 D1 (Shape 4): order_search.py `{_ = nil, _ = nil, _ = nil}` key set owner/label/size on the new
+-- seeds 2929 / 6061 (failed normal / roblox on 5f9573b).
+local list = {}
+for i = 1, 3 do
+	if i > 0 then
+		local t = {}
+		list[#list + 1] = t
+		t.owner = i
+		t.label = 2
+		t.size = 3
+	end
+	if i > 1 then
+		local u = {}
+		list[#list + 1] = u
+		u.name = 4
+	end
+end
+for _, v in list do local o = {} for kk in pairs(v) do o[#o+1] = kk end print(table.concat(o, ','), #v, rawlen(v)) end
+
+--== R272V_pad3_do_in_repeat_1
+-- v17.1 D1 (Shape 4): the same key set, a `do` block in a repeat loop (failed normal / roblox on 5f9573b).
+local list = {}
+local n = 0
+repeat
+	n += 1
+	do
+		local t = {}
+		list[#list + 1] = t
+		t.owner = n
+		t.label = 2
+		t.size = 3
+	end
+	local u = {}
+	list[#list + 1] = u
+	u.name = 4
+until n >= 3
+for _, v in list do local o = {} for kk in pairs(v) do o[#o+1] = kk end print(table.concat(o, ','), #v, rawlen(v)) end
+
+--== R272V_pad3_sibling_ifs_2
+-- v17.1 D1 (Shape 4): order_search.py `{_ = nil, _ = nil, _ = nil}` key set type/z/kind on the new
+-- seeds 2929 / 6061 (failed normal / roblox on 5f9573b).
+local list = {}
+for i = 1, 3 do
+	if i > 0 then
+		local t = {}
+		list[#list + 1] = t
+		t.type = i
+		t.z = 2
+		t.kind = 3
+	end
+	if i > 1 then
+		local u = {}
+		list[#list + 1] = u
+		u.name = 4
+	end
+end
+for _, v in list do local o = {} for kk in pairs(v) do o[#o+1] = kk end print(table.concat(o, ','), #v, rawlen(v)) end
+
+--== R272V_pad3_do_in_repeat_2
+-- v17.1 D1 (Shape 4): the same key set, a `do` block in a repeat loop (failed normal / roblox on 5f9573b).
+local list = {}
+local n = 0
+repeat
+	n += 1
+	do
+		local t = {}
+		list[#list + 1] = t
+		t.type = n
+		t.z = 2
+		t.kind = 3
+	end
+	local u = {}
+	list[#list + 1] = u
+	u.name = 4
+until n >= 3
+for _, v in list do local o = {} for kk in pairs(v) do o[#o+1] = kk end print(table.concat(o, ','), #v, rawlen(v)) end
+
+--== R272V_pad3_sibling_ifs_3
+-- v17.1 D1 (Shape 4): order_search.py `{_ = nil, _ = nil, _ = nil}` key set x/h/z on the new
+-- seeds 2929 / 6061 (failed normal / roblox on 5f9573b).
+local list = {}
+for i = 1, 3 do
+	if i > 0 then
+		local t = {}
+		list[#list + 1] = t
+		t.x = i
+		t.h = 2
+		t.z = 3
+	end
+	if i > 1 then
+		local u = {}
+		list[#list + 1] = u
+		u.name = 4
+	end
+end
+for _, v in list do local o = {} for kk in pairs(v) do o[#o+1] = kk end print(table.concat(o, ','), #v, rawlen(v)) end
+
+--== R272V_pad3_do_in_repeat_3
+-- v17.1 D1 (Shape 4): the same key set, a `do` block in a repeat loop (failed normal / roblox on 5f9573b).
+local list = {}
+local n = 0
+repeat
+	n += 1
+	do
+		local t = {}
+		list[#list + 1] = t
+		t.x = n
+		t.h = 2
+		t.z = 3
+	end
+	local u = {}
+	list[#list + 1] = u
+	u.name = 4
+until n >= 3
+for _, v in list do local o = {} for kk in pairs(v) do o[#o+1] = kk end print(table.concat(o, ','), #v, rawlen(v)) end
+
+--== R272V_same_local_reassigned_in_loop
+-- v17.1 D1 (Shape 4): control: a real reassignment of the same local in the loop body.
+local list = {}
+for i = 1, 3 do
+	local t = {}
+	list[#list + 1] = t
+	t.kind = i
+	if i > 1 then
+		t = {}
+		list[#list + 1] = t
+	end
+	t.level = i
+	t.label = true
+end
+for _, v in list do
+	local o = {} for k in pairs(v) do o[#o+1] = k end
+	print(table.concat(o, " "), #v, rawlen(v))
+end
+
+--== R272V_loop_store_kept
+-- v17.1 D1 control: dynamic loop stores keep their table's literal unpadded.
+local function make()
+	local t = {}
+	t.c = 1
+	for _, k in {"a", "b"} do
+		t[k] = true
+	end
+	t.e = 2
+	local keys = {}
+	for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+	print(#t, table.concat(keys, ","))
+end
+make()
+
+--== R272_nested_bracketed_store
+-- v17.1 D1 (Shape 2): restored from c9332cc^. The parent's store walk now counts a nested function's identifier
+-- stores through the upvalue (as TableShape does) and brackets those over the input's hash size.
+-- #272 review: the nested `t["q"] = 3` is bracketed in the input, so TableShape did not count it (B 2, aux 4); the
+-- printed `t.q = 3` would be counted. A table written through an upvalue in a nested function is not credited.
+-- `put` is never called, so only the allocation decides the order. The second function reaches `t` through a
+-- copy (MOVE) and has an unrelated table in a sibling closure (failed O2 on main).
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.c = 1
+	t.a = 2
+	local function put() t["q"] = 3 end
+	return t, put
+end
+local t, put = make(false)
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","))
+print(type(put))
+
+local function make2(flag)
+	local t = {}
+	t.c = 1
+	t.a = 2
+	local function other()
+		local u = {}
+		u.z = 1
+		return u
+	end
+	local function put(v)
+		local w = t
+		if v then w["q"] = 3 end
+	end
+	return t, put, other
+end
+local t2, put2 = make2(false)
+local keys2 = {}
+for k in pairs(t2) do keys2[#keys2 + 1] = tostring(k) end
+print(#t2, table.concat(keys2, ","))
+print(type(put2))
+
+--== R272_seeded_local_nested_store
+-- v17.1 D1 (Shape 2): restored from c9332cc^ (failed normal / roblox O1g1-O2g2 on 5f9573b).
+-- #272 review: a seeded empty local (`function t.c() end`) whose nested function stores `t["q"]` must not be
+-- credited on the first pass (failed O1g1/O1g2/O2g1/O2g2 on main and on an earlier head of this fix).
+local function make()
+	local t = {}
+	function t.c() end
+	t.a = 2
+	local function put(v) if v then t["q"] = 3 end end
+	return t, put
+end
+local t, put = make()
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","))
+print(type(put))
+
+--== R272V_shape2_nested_bracketed
+-- v17.1 D1 (Shape 2): the audit's minimal case (failed normal / roblox O1-O2 on 5f9573b).
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.c = 1
+	t.a = 2
+	local function put() t["q"] = 3 end
+	return t, put
+end
+local t = make(false)
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","))
+
+--== R272V_C3_named_string_key
+-- v17.1 D1 (Shape 2): pairs_model/c3const.luau: `t[KEY]` with a constant local folds to SETTABLEKS "q" (failed normal / roblox O1-O2 on 5f9573b).
+local KEY = "q"
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.c = 1
+	t.a = 2
+	local function put() t[KEY] = 3 end
+	return t, put
+end
+local t, put = make(false)
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","))
+
+--== R272V_C3_named_string_key_called
+-- v17.1 D1 (Shape 2): pairs_model/c3const.luau: `t[KEY]` with a constant local folds to SETTABLEKS "q" (control).
+local KEY = "q"
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.c = 1
+	t.a = 2
+	local function put() t[KEY] = 3 end
+	put()
+	return t
+end
+local keys = {}
+for k in pairs(make(false)) do keys[#keys + 1] = tostring(k) end
+print(table.concat(keys, ","))
+
+--== R272V_C3_same_function_control
+-- v17.1 D1 (Shape 2): pairs_model/c3const.luau: `t[KEY]` with a constant local folds to SETTABLEKS "q" (control).
+local KEY = "q"
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.c = 1
+	t.a = 2
+	t[KEY] = 3
+	return t
+end
+local keys = {}
+for k in pairs(make(false)) do keys[#keys + 1] = tostring(k) end
+print(table.concat(keys, ","))
+
+--== R272V_nested_bracket_seed1717
+-- v17.1 D1 (Shape 2): generated on the new seed 1717 (failed normal / roblox on 5f9573b).
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.title = 1
+	t.flag = 2
+	local function put() t["count"] = 3 end
+	return t, put
+end
+local v = make(false)
+local o = {} for kk in pairs(v) do o[#o+1] = kk end print(table.concat(o, ','), #v, rawlen(v))
+
+--== R272V_nested_bracket_seed8821
+-- v17.1 D1 (Shape 2): generated on the new seed 8821 (failed normal / roblox on 5f9573b).
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.type = 1
+	t.data = 2
+	local function put() t["z"] = 3 end
+	return t, put
+end
+local v = make(false)
+local o = {} for kk in pairs(v) do o[#o+1] = kk end print(table.concat(o, ','), #v, rawlen(v))
+
+--== R272V_deep_nested_bracket
+-- v17.1 D1 (Shape 2): the bracketed store is two functions deep, reached by re-capturing the upvalue
+-- (failed normal / roblox O1-O2 on 5f9573b).
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.c = 1
+	t.a = 2
+	local function outer()
+		local function inner() t["q"] = 3 end
+		return inner
+	end
+	return t, outer
+end
+local t = make(false)
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","))
+
+--== R272V_needed_nested_dot
+-- v17.1 D1 (Shape 2): one nested key is needed for the input's hash size (B 2 = c, x): `t.x` stays dotted
+-- and only the excess `t["q"]` is bracketed.
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.c = 1
+	local function put() t.x = 1 t["q"] = 3 end
+	return t, put
+end
+local t = make(false)
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","))
+
+--== R272V_all_nested_dot
+-- v17.1 D1 (Shape 2): control: an input `t.q` that TableShape counted stays dotted (B 3).
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.c = 1
+	t.a = 2
+	local function put() t.q = 3 end
+	return t, put
+end
+local t = make(false)
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","))
+
+--== R272V_duplicate_nested
+-- v17.1 D1 (Shape 2): control: a nested store of a key the outer stores already name.
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.c = 1
+	t.a = 2
+	local function put() t.a = 9 end
+	put()
+	return t, put
+end
+local t = make(false)
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) .. "=" .. tostring(t[k]) end
+print(#t, table.concat(keys, ","))
+
+--== R272V_nested_function_name
+-- v17.1 D1 (Shape 2): control: `function t.f()` in a nested function keeps its debug name.
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.c = 1
+	t.a = 2
+	local function put() function t.f() return 1 end end
+	put()
+	return t, put
+end
+local t = make(false)
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","), t.f())
+
+--== R272V_read_only_capture
+-- v17.1 D1 (Shape 2): control: a read-only capture (S016_RD7 shape).
+local function make()
+	local Npc = {}
+	Npc.kind = "npc"
+	Npc.level = 3
+	local function get() return Npc.kind, Npc.level, Npc.label end
+	return Npc, get
+end
+local t, get = make()
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","), get())
+
+--== R272V_bang_dynamic_numeric
+-- v17.1 D1 (Shape 2): control: nested `t["!"]`, `t[k]` and `t[10]` stores are never identifier keys.
+local function make(flag, k)
+	local t = {}
+	t.c = 1
+	t.a = 2
+	local function put() t["!"] = 1 t[k] = 2 t[10] = 3 end
+	if flag then put() end
+	return t
+end
+for _, f in {false, true} do
+	local t = make(f, "zz")
+	local keys = {}
+	for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+	table.sort(keys)
+	print(#t, table.concat(keys, ","))
+end
+
+--== R272V_called_nested_bracket
+-- v17.1 D1 (Shape 2): control: the nested function is called, so the bracketed keys are inserted.
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.c = 1
+	t.a = 2
+	local function put() t["q"] = 3 t["s"] = 4 end
+	put()
+	return t
+end
+local t = make(false)
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","))
+
+--== R272V_compound_nested
+-- v17.1 D1 (Shape 2): control: a nested compound store is never counted.
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.c = 1
+	t.a = 2
+	local function put() t.a += 1 t["q"] = 3 end
+	put()
+	return t
+end
+local t = make(false)
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) .. "=" .. tostring(t[k]) end
+print(#t, table.concat(keys, ","))
