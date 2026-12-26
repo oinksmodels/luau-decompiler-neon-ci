@@ -456,6 +456,47 @@ class WorkflowTools(unittest.TestCase):
                 self.assertNotEqual(bc[:1], b"\0", bc[:200])
                 self.assertTrue(any(bc[k] == jumpx for k in offsets(bc)))
 
+    def test_roblox_encode_preserves_folded_cond_aux(self):
+        # The long repeat body puts a JUMPBACK trampoline just after the until comparison.
+        src = dict(H.load_cases(TESTS / "held_guards.luau"))["G10_repeat_huge"]
+        bc = H.compile_src(src, 1, 0)
+        self.assertNotEqual(bc[:1], b"\0", bc[:200])
+        probe, offsets = H.code_offsets(BUILD.read_text())
+        offs = offsets(bc)
+        enc = H.roblox_encode(bc, offs)
+        check_chunk = probe.load_chunk("""
+            local bc, enc = ...
+            local plain = PROBE.parseChunk(bc, {opcodeKey = false})
+            local decoded = PROBE.parseChunk(enc, {opcodeKey = 227})
+            local folded = {}
+            for id, p in plain.protos do
+                local q = decoded.protos[id]
+                for pc, i in p.code do
+                    local j = q.code[pc]
+                    assert(j and j.op == i.op and j.size == i.size and j.aux == i.aux,
+                        `decoded instruction differs at proto {id}, pc {pc}`)
+                    if i.aux ~= nil then
+                        local pos = p.codeStart + pc * 4
+                        assert(bc:sub(pos + 4, pos + 7) == enc:sub(pos + 4, pos + 7),
+                            `AUX changed at proto {id}, pc {pc}`)
+                        if i.size > 2 then
+                            assert(i.size == 4 and bc:byte(pos + 8) == PROBE.OP.JUMP
+                                and bc:byte(pos + 12) == PROBE.OP.JUMPX)
+                            table.insert(folded, pos - 1)
+                        end
+                    end
+                end
+            end
+            return table.unpack(folded)
+        """)
+        folded = check_chunk(probe.create_string(bc), probe.create_string(enc))
+        self.assertTrue(folded, "expected a folded conditional with AUX")
+        for start in folded:
+            self.assertEqual([k for k in offs if start <= k < start + 16], [start, start + 8, start + 12])
+
+        status, detail, _ = H.check(H.Decompiler(str(BUILD)), src, 1, 0, bc=bc, decomp_input=enc)
+        self.assertEqual(status, "pass", detail)
+
     def check_reference(self, generator):
         seeds = range(6 * len(generator.FAMILIES))
         for seed in seeds:
