@@ -5731,7 +5731,7 @@ local function eqExpr(a, b)
 	end
 	for k, v in a do
 		if k ~= "seq" and k ~= "outer" and k ~= "seqSide" and k ~= "orderParent" and k ~= "copied" and k ~= "srcOrder"
-			and k ~= "kseq" then -- v16k fix_close (DA): orientation marks, not values
+			and k ~= "kseq" and k ~= "raw" then -- v16k fix_close (DA): orientation marks, not values
 			local w = b[k]
 			if type(v) == "table" then
 				if not eqExpr(v, w) then
@@ -5744,7 +5744,7 @@ local function eqExpr(a, b)
 	end
 	for k in b do
 		if a[k] == nil and k ~= "seq" and k ~= "outer" and k ~= "seqSide" and k ~= "orderParent" and k ~= "copied"
-			and k ~= "srcOrder" and k ~= "kseq" then -- v16k fix_close (DA): both directions (review R8)
+			and k ~= "srcOrder" and k ~= "kseq" and k ~= "raw" then -- v16k fix_close (DA): both directions (review R8)
 			return false
 		end
 	end
@@ -5846,7 +5846,7 @@ do
 
 	local simp
 	-- v16k fix_k (BI): the rules; `simplify` (the wrapper below) keeps evaluation positions (carrySeq)
-	local function simplifyCore(e, condCtx)
+	local function simplifyCore(e, condCtx, guards)
 		local folded = foldCompare(e)
 		if folded ~= nil then
 			return K(folded, "boolean")
@@ -5861,21 +5861,21 @@ do
 		end
 		if e.t == "bin" and (e.op == "and" or e.op == "or") then
 			-- the left operand may itself become the result, so it keeps value semantics unless condCtx
-			local l = simp(e.l, condCtx)
+			local l = simp(e.l, condCtx, guards)
 			local ct = constTruth(l)
 			if ct ~= nil then
 				if e.op == "and" then
 					if ct then
-						return simp(e.r, condCtx)
+						return simp(e.r, condCtx, guards)
 					end
 					return l
 				end
 				if ct then
 					return l
 				end
-				return simp(e.r, condCtx)
+				return simp(e.r, condCtx, guards)
 			end
-			return Bin(e.op, l, simp(e.r, condCtx))
+			return Bin(e.op, l, simp(e.r, condCtx, guards))
 		end
 		if e.t ~= "ife" then
 			return e
@@ -5883,10 +5883,10 @@ do
 		local c = simp(e.c, true)
 		local ct = constTruth(c)
 		if ct ~= nil then
-			return simp(ct and e.a or e.b, condCtx)
+			return simp(ct and e.a or e.b, condCtx, guards)
 		end
-		local a = simp(e.a, condCtx)
-		local b = simp(e.b, condCtx)
+		local a = simp(e.a, condCtx, guards)
+		local b = simp(e.b, condCtx, guards)
 		-- v16k fix_k (BI): the swapped condition keeps the position of a consumed `not` / `~=` value (an __eq comparison
 		-- runs code itself)
 		if c.t == "un" and c.op == "not" then
@@ -5895,10 +5895,10 @@ do
 			c, a, b = carrySeq(c, Bin("==", c.l, c.r)), b, a
 		end
 		if a.t == "ife" and eqExpr(a.b, b) then
-			return simp(IfE(Bin("and", c, a.c), a.a, b), condCtx)
+			return simp(IfE(Bin("and", c, a.c), a.a, b), condCtx, guards)
 		end
 		if b.t == "ife" and eqExpr(b.a, a) then
-			return simp(IfE(Bin("or", c, b.c), a, b.b), condCtx)
+			return simp(IfE(Bin("or", c, b.c), a, b.b), condCtx, guards)
 		end
 		if isTrueK(a) and isFalseK(b) then
 			if condCtx or isBoolExpr(c) then
@@ -5925,35 +5925,53 @@ do
 		if a.t == "bin" and a.op == "or" and eqExpr(a.r, b) then
 			return Bin("or", Bin("and", c, a.l), b)
 		end
-		return IfE(c, a, b)
-	end
-	simp = function(e, condCtx)
-		return carrySeq(e, simplifyCore(e, condCtx)) -- v16k fix_k (BI)
-	end
-
-	-- #232: simplifyCore normalizes a surviving if-expression to `==` (Luau compiles `if x ~= nil then A else B` with
-	-- the `== nil` edge taken), so a nil guard prints with its arms reversed. Only the outermost value-context result
-	-- is restored to `x ~= nil` when the nil outcome is a constant and the other a non-constant, non-chained value.
-	-- Nested if-expressions keep `==`, so the and / or / elseif folds above always compare the normalized arms.
-	-- The operands keep their order and the condition keeps its evaluation position (carrySeq)
-	local function preferNilGuard(r)
-		local c, a, b = r.c, r.a, r.b
-		if c.t ~= "bin" or c.op ~= "==" or a.t ~= "k" or b.t == "k" or b.t == "ife" or eqExpr(a, b) then
-			return r
-		end
-		local l, rr = c.l, c.r
-		local lNil, rNil = l.t == "k" and l.kind == "nil", rr.t == "k" and rr.kind == "nil"
-		if not ((lNil and rr.t ~= "k") or (rNil and l.t ~= "k")) then
-			return r
-		end
-		return carrySeq(r, IfE(carrySeq(c, Bin("~=", l, rr)), b, a))
-	end
-	simplify = function(e, condCtx)
-		local r = simp(e, condCtx)
-		if not condCtx and r.t == "ife" then
-			return preferNilGuard(r)
+		-- #232: keep all arms normalized for parent folds. Record only surviving
+		-- comparisons that need ~=, including normalized nodes revisited by a fold.
+		local r = IfE(c, a, b)
+		if guards and a.t ~= "ife" and b.t ~= "ife" and e.c.t == "bin" and c.op == "=="
+			and c.l == e.c.l and c.r == e.c.r then
+			local l, rr = c.l, c.r
+			local isNil = (l.t == "k" and l.kind == "nil" and rr.t ~= "k")
+				or (rr.t == "k" and rr.kind == "nil" and l.t ~= "k")
+			-- At O0 nil itself is a register until resolve.
+			local sourceNe = e.c.op == (e.raw and "==" or "~=")
+			if guards[e] or (sourceNe and (isNil or (e.raw and l.t == "regref" and rr.t == "regref"))) then
+				guards[r] = true
+			end
 		end
 		return r
+	end
+	simp = function(e, condCtx, guards)
+		local r = simplifyCore(e, condCtx, guards)
+		local result = carrySeq(e, r)
+		if guards and result ~= r and guards[r] then
+			guards[result] = true
+		end
+		return result
+	end
+
+	local function restoreGuards(e, guards)
+		if e.t == "ife" then
+			local a, b = restoreGuards(e.a, guards), restoreGuards(e.b, guards)
+			if guards[e] then
+				local c = e.c
+				return carrySeq(e, IfE(carrySeq(c, Bin("~=", c.l, c.r)), b, a))
+			elseif a ~= e.a or b ~= e.b then
+				return carrySeq(e, IfE(e.c, a, b))
+			end
+		elseif e.t == "bin" and (e.op == "and" or e.op == "or") then
+			local l, r = restoreGuards(e.l, guards), restoreGuards(e.r, guards)
+			if l ~= e.l or r ~= e.r then
+				return carrySeq(e, Bin(e.op, l, r))
+			end
+		end
+		return e
+	end
+
+	simplify = function(e, condCtx)
+		local guards = if condCtx then nil else {}
+		local r = simp(e, condCtx, guards)
+		return if guards and next(guards) then restoreGuards(r, guards) else r
 	end
 end
 
@@ -6661,7 +6679,9 @@ local function regionWalk(chunk, p, j, leaders, M, T, written, preAssigned, shar
 		end
 		local a = walkFrom(taken, state.cur, state.assigned)
 		local b = walkFrom(fall, state.cur, state.assigned)
-		return IfE(c, a, b)
+		local n = IfE(c, a, b)
+		n.raw = true -- taken arm first, unlike an already lifted inner region
+		return n
 	end
 	return walkFrom(j.pc, { t = "regref", r = T }, false)
 end

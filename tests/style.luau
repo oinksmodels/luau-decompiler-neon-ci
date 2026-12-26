@@ -2220,6 +2220,344 @@ local function tag(id)
 end
 print(tag(5), tag(nil))
 
+--== RD232_MIRROR_default_value_eq_nil_source
+--@ configs: O0g2
+--@ present: return if x == nil then 5 else x
+local function f(x)
+	return if x == nil then 5 else x
+end
+print(f(1), f(nil), f(false))
+
+--== RD232_MIRROR_default_local_eq_nil_source
+--@ configs: O0g2 O1g2 O2g2
+--@ present: local y = if x == nil then "def" else x .. "!"
+local function f(x)
+	local y = if x == nil then "def" else x .. "!"
+	print(y)
+end
+f("a")
+f(nil)
+
+--== RD232_SOURCE_ne_nil
+--@ configs: O0g2
+--@ present: return if x ~= nil then x else 5
+local function f(x)
+	return if x ~= nil then x else 5
+end
+print(f(1), f(nil), f(false))
+
+--== RD232_optimized_return_guards
+-- Optimized returns become statements; the local case below requires expressions.
+--@ configs: O1g2 O2g2
+--@ present: if x == nil then
+--@ present: if y ~= nil then
+--@ absent: if x ~= nil then
+--@ absent: if y == nil then
+local function f(x)
+	return if x == nil then 5 else x
+end
+local function g(y)
+	return if y ~= nil then y else 5
+end
+print(f(false), g(false), f(nil), g(nil))
+
+--== RD232_optimized_value_guards
+--@ configs: O0g2 O1g2 O2g2
+--@ present: local a = if x == nil then 5 else x
+--@ present: local b = if x ~= nil then x else 5
+--@ present: local c = if x ~= nil then x else y
+local function f(x, y)
+	local a = if x == nil then 5 else x
+	local b = if x ~= nil then x else 5
+	local c = if x ~= nil then x else y
+	print(a, b, c)
+end
+f(nil, 7)
+f(false, 7)
+
+--== RD232_statement_eq
+--@ configs: O0g2 O1g2 O2g2
+--@ present: r = r or (if x == nil then 5 else x)
+--@ present: r = r and (if x == nil then 5 else x)
+--@ present: s = s or (if x == nil then 5 else x)
+--@ absent: x ~= nil
+local function missing(x, y)
+	local r = y
+	if not r then r = if x == nil then 5 else x end
+	print(r)
+	return r
+end
+local function present(x, y)
+	local r = y
+	if r then r = if x == nil then 5 else x end
+	print(r)
+	return r
+end
+local function folded(x, y)
+	local s = y
+	if not s then s = if 1 ~= 2 then (if x == nil then 5 else x) else 9 end
+	print(s)
+	return s
+end
+print(missing(nil, false), present(false, true), folded(nil, false))
+
+--== RD232_statement_ne
+--@ configs: O0g2 O1g2 O2g2
+--@ present: r = r or (if x ~= nil then x else 5)
+--@ present: r = r and (if x ~= nil then x else 5)
+--@ present: s = s or (if x ~= nil then x else 5)
+--@ absent: x == nil
+local function missing(x, y)
+	local r = y
+	if not r then r = if x ~= nil then x else 5 end
+	print(r)
+	return r
+end
+local function present(x, y)
+	local r = y
+	if r then r = if x ~= nil then x else 5 end
+	print(r)
+	return r
+end
+local function folded(x, y)
+	local s = y
+	if not s then s = if 1 ~= 2 then (if x ~= nil then x else 5) else 9 end
+	print(s)
+	return s
+end
+print(missing(nil, false), present(false, true), folded(nil, false))
+
+--== RD232_logical_operands
+--@ configs: O0g2 O1g2 O2g2
+--@ present: (if x ~= nil then x else 5) or y
+--@ present: (if x == nil then 5 else x) and y
+--@ present: y or (if x == nil then 5 else x)
+--@ present: y and (if x ~= nil then x else 5)
+local function f(x, y)
+	local a = (if x ~= nil then x else 5) or y
+	local b = (if x == nil then 5 else x) and y
+	local c = y or (if x == nil then 5 else x)
+	local d = y and (if x ~= nil then x else 5)
+	print(a, b, c, d)
+end
+f(nil, false)
+f(false, 7)
+
+--== RD232_shared_ne_folds
+--@ configs: O0g2 O1g2 O2g2
+--@ present: local r = if a and b then 1 elseif x ~= nil then x else 5
+--@ present: local s = if a or b then if x ~= nil then x else 5 else 1
+--@ present: local t = if a and b and c then 1 elseif x ~= nil then x else 5
+--@ present: local u = a and x or (if y ~= nil then y else 5)
+--@ present: local v = (if x ~= nil then x else 5) or y
+--@ absent: else 5 elseif
+--@ absent: ) elseif y
+--@ absent: == nil
+local function f(a, b, c, x, y)
+	local r = if a and b then 1 elseif x ~= nil then x else 5
+	local s = if a or b then (if x ~= nil then x else 5) else 1
+	local t = if a and b and c then 1 elseif x ~= nil then x else 5
+	local u = a and x or (if y ~= nil then y else 5)
+	local v = (true and (if x ~= nil then x else 5)) or y
+	print(r, s, t, u, v)
+end
+f(true, false, true, false, nil)
+f(false, true, false, nil, 7)
+
+--== RD232_shared_eq_folds
+--@ configs: O0g2 O1g2 O2g2
+--@ present: local r = if a and b then 1 elseif x == nil then 5 else x
+--@ present: local s = if a or b then if x == nil then 5 else x else 1
+--@ present: local t = if a and b and c then 1 elseif x == nil then 5 else x
+--@ present: local u = a and x or (if y == nil then 5 else y)
+--@ present: local v = (if x == nil then 5 else x) or y
+--@ absent: else x elseif
+--@ absent: ) elseif y
+--@ absent: ~= nil
+local function f(a, b, c, x, y)
+	local r = if a and b then 1 elseif x == nil then 5 else x
+	local s = if a or b then (if x == nil then 5 else x) else 1
+	local t = if a and b and c then 1 elseif x == nil then 5 else x
+	local u = a and x or (if y == nil then 5 else y)
+	local v = (true and (if x == nil then 5 else x)) or y
+	print(r, s, t, u, v)
+end
+f(true, false, true, false, nil)
+f(false, true, false, nil, 7)
+
+--== RD232_folded_strings
+--@ configs: O0g0 O0g2
+--@ present: == nil then "a" else "b" else "c"
+--@ present: == nil then "a" else "b" else "d"
+local function a(x, p)
+	return if p then (if true and x == nil then "a" else "b") else "c"
+end
+local function b(x, p)
+	return if p then (if nil == nil then (if x == nil then "a" else "b") else "c") else "d"
+end
+print(a(nil, true), a(false, true), a(nil, false))
+print(b(nil, true), b(false, true), b(nil, false))
+
+--== RD232_folded_strings_optimized
+-- O1/O2 fold the constant tests and emit separate returns instead of expressions.
+--@ configs: O1g2 O2g2
+--@ present: if x == nil then
+--@ absent: x ~= nil
+--@ present: return "c"
+--@ present: return "d"
+local function a(x, p)
+	return if p then (if true and x == nil then "a" else "b") else "c"
+end
+local function b(x, p)
+	return if p then (if nil == nil then (if x == nil then "a" else "b") else "c") else "d"
+end
+print(a(nil, true), a(false, true), a(nil, false))
+print(b(nil, true), b(false, true), b(nil, false))
+
+--== RD232_folded_ne_polarity
+--@ configs: O0g0 O0g2 O1g2 O2g2
+--@ present: ~= nil then
+--@ absent: == nil then
+local function less(x, y)
+	return y or (if (if true then 1 else 0) < (if true then 2 else 0) then (if x ~= nil then x else 5) else 9)
+end
+local function neq(x, y)
+	return if y then (if (not false and 1) ~= (not false and 2) then (if x ~= nil then x else 5) else 9) else 0
+end
+local function pick(x)
+	local t = if x ~= nil then x else 5
+	local c1, c2 = 1, 2
+	return if c1 ~= c2 then t else 9
+end
+local function both(x, y)
+	return y or (if (if true then true else false) and (x ~= nil) then x else 5)
+end
+local function either(x, y)
+	return y or (if (if false then true else false) or (x ~= nil) then x else 5)
+end
+print(less(nil, false), neq(false, true), pick(nil), both(42, false), either(nil, false))
+
+--== RD232_local_guard_polarities
+--@ configs: O0g2 O1g2 O2g2
+--@ present: if x ~= nil then x .. "!" else "def"
+--@ present: if x == nil then fallback else 5
+--@ present: if x ~= nil then 5 else fallback
+--@ present: if x == nil then "a" else "b"
+--@ present: if x ~= nil then "b" else "a"
+local function f(x, fallback)
+	local y = if x ~= nil then x .. "!" else "def"
+	local a = if x == nil then fallback else 5
+	local b = if x ~= nil then 5 else fallback
+	local c = if x == nil then "a" else "b"
+	local d = if x ~= nil then "b" else "a"
+	print(y, a, b, c, d)
+end
+f("x", 2)
+f(nil, false)
+
+--== RD232_folded_less_keeps_inner_guard
+--@ configs: O0g0 O0g2
+--@ present: == nil then 5 else
+local function f(x, y)
+	return y or (if (if true then 1 else 0) < (if true then 2 else 0) then (if x == nil then 5 else x) else 9)
+end
+print(f(nil, false), f(false, false), f(42, false))
+
+--== RD232_folded_neq_keeps_inner_guard
+--@ configs: O0g0 O0g2
+--@ present: == nil then 5 else
+local function f(x, y)
+	return if y then (if (not false and 1) ~= (not false and 2) then (if x == nil then 5 else x) else 9) else 0
+end
+print(f(nil, true), f(false, true), f(42, true))
+
+--== RD232_folded_local_keeps_inner_guard
+--@ configs: O0g0 O0g2
+--@ present: == nil then 5 else
+--@ absent: 1 ~= 2
+local function f(x)
+	local t = if x == nil then 5 else x
+	local c1, c2 = 1, 2
+	return if c1 ~= c2 then t else 9
+end
+print(f(nil), f(false), f(42))
+
+--== RD232_folded_logical_keeps_inner_guard
+--@ configs: O0g0 O0g2
+--@ present: == nil then 5 else
+--@ absent: ~= nil
+local function f(x, y)
+	return y or (if (if true then true else false) and (x == nil) then 5 else x)
+end
+local function g(x, y)
+	return y or (if (if false then true else false) or (x == nil) then 5 else x)
+end
+print(f(nil, false), f(false, false), f(42, false))
+print(g(nil, false), g(false, false), g(42, false))
+
+--== RD232_nested_resolution_named
+--@ configs: O0g2 O1g2
+--@ present: local a = y or g(if x == nil then 5 else x)
+--@ present: local b = y or g(if x ~= nil then x else 5)
+--@ present: local c = y or g(if x == nil then 5 else 6)
+--@ present: local d = y or g(if x ~= nil then 6 else 5)
+local function g(v)
+	return v
+end
+local function f(x, y)
+	local a = y or g(if x == nil then 5 else x)
+	local b = y or g(if x ~= nil then x else 5)
+	local c = y or g(if x == nil then 5 else 6)
+	local d = y or g(if x ~= nil then 6 else 5)
+	return a, b, c, d
+end
+print(f(nil, false))
+print(f(false, false))
+
+--== RD232_nested_resolution_inlined
+--@ configs: O2g2
+--@ present: local a = y or (if x == nil then 5 else x)
+--@ present: local b = y or (if x ~= nil then x else 5)
+--@ present: local c = y or (if x == nil then 5 else 6)
+--@ present: local d = y or (if x ~= nil then 6 else 5)
+local function g(v)
+	return v
+end
+local function f(x, y)
+	local a = y or g(if x == nil then 5 else x)
+	local b = y or g(if x ~= nil then x else 5)
+	local c = y or g(if x == nil then 5 else 6)
+	local d = y or g(if x ~= nil then 6 else 5)
+	return a, b, c, d
+end
+print(f(nil, false))
+print(f(false, false))
+
+--== RD232_nested_resolution_stripped
+--@ configs: O0g0 O1g0
+--@ present: if arg1 == nil then 5 else arg1), arg2 or fn1(if arg1 ~= nil then arg1 else 5)
+--@ present: if arg1 == nil then 5 else 6), arg2 or fn1(if arg1 ~= nil then 6 else 5)
+local function g(v)
+	return v
+end
+local function f(x, y)
+	local a = y or g(if x == nil then 5 else x)
+	local b = y or g(if x ~= nil then x else 5)
+	local c = y or g(if x == nil then 5 else 6)
+	local d = y or g(if x ~= nil then 6 else 5)
+	return a, b, c, d
+end
+print(f(nil, false))
+print(f(false, false))
+
+--== RD232_left_nil_equality
+--@ configs: O0g2
+--@ present: return if nil == x then 5 else x
+local function f(x)
+	return if nil == x then 5 else x
+end
+print(f(false), f(nil))
+
 --== RD232_left_nil_operand_keeps_order
 -- #232: the restored guard keeps the operand order (`nil ~= id`, never `id ~= nil`)
 --@ configs: O0g2
@@ -2230,7 +2568,7 @@ end
 print(tag(5), tag(nil))
 
 --== RD232_both_literal_arms_stay_eq
--- #232 control: both outcomes constant -> no preference, the normalized `==` form stays
+-- #232 control: both outcomes constant, source `==` stays
 --@ configs: O0g2
 --@ present: return if id == nil then "none" else "some"
 local function tag(id)

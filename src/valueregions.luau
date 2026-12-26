@@ -702,7 +702,9 @@ local function regionWalk(chunk, p, j, leaders, M, T, written, preAssigned, shar
 		end
 		local a = walkFrom(taken, state.cur, state.assigned)
 		local b = walkFrom(fall, state.cur, state.assigned)
-		return IfE(c, a, b)
+		local n = IfE(c, a, b)
+		n.raw = true -- taken arm first, unlike an already lifted inner region
+		return n
 	end
 	return walkFrom(j.pc, { t = "regref", r = T }, false)
 end
