@@ -169,6 +169,75 @@ return outer, helper
                                "funcctx", "printer", "driver", "dispatch"])
 
 
+class HarnessExecution(unittest.TestCase):
+    def check_identity(self, src, expected):
+        for o, g in ((1, 1), (2, 2)):
+            with self.subTest(expected=expected, O=o, g=g):
+                ok, trace, _ = H.run_program(src, o, g)
+                self.assertTrue(ok, trace)
+                self.assertEqual(trace, expected + "\n=> RET 0: ")
+
+    def test_loop_closure_identity(self):
+        body = """
+local u = {}
+for i = 1, 2 do u[i] = function() return k() end end
+print(rawequal(u[1], u[2]))
+"""
+        self.check_identity("local function k() return 1 end" + body, "true")
+        self.check_identity("local k; k = function() return 1 end" + body, "false")
+
+    def test_factory_closure_identity(self):
+        src = """
+local function helper(v)
+    local w = v + 1
+    return w
+end
+local function mk() return function(x) local y = helper(x) return y end end
+local a, b = mk(), mk()
+print(rawequal(a, b), a == b, a(1))
+"""
+        self.check_identity(src, "true\ttrue\t2")
+        self.check_identity(src.replace("local function helper", "local helper\nfunction helper"), "false\tfalse\t2")
+
+    def test_r5_closure_sharing(self):
+        shared = 0
+        for seed in range(2_000_005, 2_000_005 + 8 * 40, 8):
+            self.assertIs(fuzz_r5.family_for(seed), fuzz_r5.closure_sharing)
+            src = fuzz_r5.gen(seed)
+            for o, g in ((1, 1), (2, 2)):
+                with self.subTest(seed=seed, O=o, g=g):
+                    ok, trace, _ = H.run_program(src, o, g)
+                    self.assertTrue(ok, trace)
+                    self.assertTrue(trace.endswith("\n=> RET 0: "), trace)
+                    shared += trace.startswith("true\t")
+        self.assertGreater(shared, 1)
+
+    def test_global_mutation(self):
+        src = """
+math.floor, math.abs, string.format, string.gsub, table.concat, table.pack = nil
+math, string, table = {}, {}, {}
+tostring, type, select, pcall = nil
+setmetatable(_G, { __index = function(_, k) error("unexpected global read: " .. k) end })
+print(1, "ok", true, nil, 1.5)
+"""
+        for ending, expected in (('return 2, nil, "done", false, 0.5', "RET 5: 2, nil, done, false, 0.5"),
+                                 ('error("boom")', "ERROR: boom")):
+            with self.subTest(ending=ending):
+                ok, trace, _ = H.run_program(src + ending)
+                self.assertTrue(ok, trace)
+                self.assertEqual(trace, "1\tok\ttrue\tnil\t1.5\n=> " + expected)
+
+    def test_module_environment(self):
+        from modules import harness_ck
+
+        module = H.compile_src("getfenv(2).math = { value = 42 }", 1, 1)
+        chunk = H.compile_src('local original = math; require("swap"); print(math.value, _G.math == original)', 1, 1)
+        with patch.dict(harness_ck.MODULES, {"swap": module}, clear=True):
+            ok, trace = harness_ck.run_bytecode_ck(chunk)
+        self.assertTrue(ok, trace)
+        self.assertEqual(trace, "42\ttrue\n=> RET 0: ")
+
+
 class WorkflowTools(unittest.TestCase):
     def test_pr_gate_groups(self):
         common = [f"suite_{i}" for i in range(8)] + ["seeds", "style", "style_forced", "modules", "fbcount"]
