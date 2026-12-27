@@ -23,12 +23,14 @@ import fuzz_r7
 import fuzz_r8
 import fuzz_r8b
 import fuzz_r9
+import fuzz_r10
 import harness_r3 as H
 import hunt_r1
 import readability_r1
 import scale_r3
 from check_robust_lanes import check_shard
 from class2_remeasure import classify, cmd_measure, cmd_report, functions, gap_diff, source_functions
+from coverage_r1 import GENERATOR_SEEDS
 from hunt_r1 import collect, partition
 from reduce_ci import optional_seed, oracle, reduce_case, repo_file, source_for
 from robust_inputs import expected_inputs, lane_flips
@@ -259,6 +261,19 @@ print(1, "ok", true, nil, 1.5)
 
 
 class WorkflowTools(unittest.TestCase):
+    def test_generator_workflow_options(self):
+        generators = list(hunt_r1.GENERATORS)
+        for workflow, expected in (("hunt", generators), ("reduce", ["suite", *generators])):
+            with self.subTest(workflow=workflow):
+                text = (TESTS.parent / f".github/workflows/{workflow}.yml").read_text()
+                match = re.search(r"^      generator:\n(?:        .*\n)*?        options: \[(.*)\]$", text, re.M)
+                self.assertIsNotNone(match, "generator options not found")
+                self.assertEqual(match[1].split(", "), expected)
+        for name in generators:
+            with self.subTest(generator=name):
+                self.assertTrue((TESTS / f"{name}.py").is_file())
+                self.assertIn(name, GENERATOR_SEEDS)
+
     def test_pr_gate_groups(self):
         common = [f"suite_{i}" for i in range(8)] + ["seeds", "style", "style_forced", "modules", "fbcount"]
         robust = [f"robust_{i}" for i in range(4)]
@@ -842,6 +857,24 @@ class WorkflowTools(unittest.TestCase):
 
     def test_r9_reference(self):
         self.check_reference(fuzz_r9)
+
+    def test_r10_reference(self):
+        self.assertEqual(len(fuzz_r10.DISC), 130)
+        seeds = [*range(1, 49), 4434]
+        self.assertEqual({fuzz_r10.family_for(seed) for seed in seeds}, set(fuzz_r10.FAMILIES))
+        for seed in seeds:
+            src = source_for("", "", "fuzz_r10", seed)
+            self.assertEqual(src, fuzz_r10.gen(seed))
+            # A program that adds no table to out prints nothing.
+            silent = not re.search(r"^\t?out\[#out \+ 1\] = (t|make\(\))$", src, re.M)
+            for o, g in H.CONFIGS:
+                with self.subTest(seed=seed, O=o, g=g):
+                    ok, trace, _ = H.run_program(src, o, g)
+                    self.assertTrue(ok, trace)
+                    self.assertIn("\n=> RET ", trace)
+                    self.assertEqual(trace.startswith("\n=>"), silent, trace)
+                    self.assertNotRegex(trace, r"(?:table|function|thread): 0x[0-9a-fA-F]+")
+        print(f"fuzz_r10 reference: {len(seeds)} seeds x {len(H.CONFIGS)} configs", flush=True)
 
     def test_r9_predicates(self):
         lines = ["local nan = math.huge - math.huge", "for x = 1, 80 do"]

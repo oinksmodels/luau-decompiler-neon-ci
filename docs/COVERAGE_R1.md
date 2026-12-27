@@ -135,6 +135,13 @@ on the two-item input and skip the padded body on the empty input.
 Each long-jump case uses at least 11,000 global calls in one flat block,
 just above the 10,923-call threshold in the [long-loop cases](../tests/regress.d/0027-ledger-long-loops.luau).
 
+## Captured-table shape tests (`fuzz_r10`)
+
+The default coverage and readability range is seeds 1–300. The programs target
+table-size reservation when stores into a captured table come from the enclosing
+function, nested closures or an inlined helper. See [testing](TESTING.md) for
+the shapes.
+
 ## Judged unreachable from Luau source with this compiler
 
 Later coverage work can skip these counters. Each needs bytecode that the Luau compiler used here (pluau 0.1.2)

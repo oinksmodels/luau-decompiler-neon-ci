@@ -146,7 +146,7 @@ same format as `style`, with the respective part name as the first word.
 See [k55 suites](SUITES.md) for case directives, fixture setup and ungated files.
 
 Suite, module and fuzz keys use the failure kind before the colon, not the diagnostic
-text. Use the generator name (`fuzz_r1`, `fuzz_r2`, `fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`, `fuzz_r5`, `fuzz_r6`, `fuzz_r7`, `fuzz_r8`, `fuzz_r8b`, `fuzz_r9`),
+text. Use the generator name (`fuzz_r1`, `fuzz_r2`, `fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`, `fuzz_r5`, `fuzz_r6`, `fuzz_r7`, `fuzz_r8`, `fuzz_r8b`, `fuzz_r9`, `fuzz_r10`),
 not its chunk name. Style and fallback keys identify one case/configuration.
 Historical seeds are tracked by seed number. Robustness uses the truncation
 offset for accepted truncations and non-string errors, or `flip` for a
@@ -242,7 +242,7 @@ This is a snapshot, not a reservation; coordinate concurrent launches.
 ## Hunting new failures (`hunt.yml`)
 
 Provide a repository-relative `build`, `generator` (`fuzz_r1`, `fuzz_r2`,
-`fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`, `fuzz_r5`, `fuzz_r6`, `fuzz_r7`, `fuzz_r8`, `fuzz_r8b` or `fuzz_r9`), `seeds` as `start:count`, 1–8 `shards`,
+`fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`, `fuzz_r5`, `fuzz_r6`, `fuzz_r7`, `fuzz_r8`, `fuzz_r8b`, `fuzz_r9` or `fuzz_r10`), `seeds` as `start:count`, 1–8 `shards`,
 comma-separated `modes`, and optionally a `known` file. For example:
 
 ```sh
@@ -380,6 +380,15 @@ configurations (O0–O2 × g0–g2).
   long loop body zero and two times. The trace includes the iteration count,
   accumulated index or value, and hit counter. `test_r9_jumpx` checks that
   seeds 6, 14, 22, 30, 38 and 46 emit `JUMPX` in all nine configurations.
+
+`fuzz_r10` tests captured-table shapes. It builds `local t = {}` tables, mostly
+with key sets whose `pairs` order changes under a wrong size reservation
+(`DISC`). It stores into them directly, through nested functions and closures,
+through an optional helper that the compiler can inline (`mk`) and after
+reassigning the local (`t = {}`). The wrapper is `none`, `make`, `make2`,
+`for`, `repeat` or `do`. The program prints `pairs` order, `#t` and `rawlen`
+before and after calling the captured closures. Use `--dump SEED` to inspect a
+program. CI runs seeds 1–48 and 4434 at all nine reference configurations.
 
 ## Reducing a failure (`reduce.yml`)
 
@@ -790,6 +799,7 @@ paths, `TESTS` is a sectioned suite and `SRC` is one standalone source file.
 | `fuzz_r8.py BUILD S N MODES` | Coverage-guided: repeat/continue, reverse constants, kept multret, lazy def-use, method order. |
 | `fuzz_r8b.py BUILD S N MODES` | Retry stages for folded conditions, early exits and shared tails. |
 | `fuzz_r9.py BUILD S N MODES` | Control-flow transform tests, including long jumps, register pressure and nested closures. |
+| `fuzz_r10.py BUILD S N MODES` | Captured-table shapes: key order and length after direct, closure and inlined stores. |
 | `seeds_r1.py BUILD 5 26 62 --modes normal,forced` | Replay selected fuzz_r1 seeds. |
 | `robust_r1.py BUILD TESTS [nflip]` | Check truncations and random corruptions; run under memwatch. |
 | `robust_r2.py BUILD TESTS [nflip] [--shard K/N] [--lane I/L]` | Shardable malformed-input checks. `--list-points` lists truncation counts and hashes without decompiling; `--raw-offsets` appends the comma-separated offsets. |
