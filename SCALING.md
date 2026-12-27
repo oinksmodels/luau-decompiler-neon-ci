@@ -8416,3 +8416,50 @@ A/A: identical build bytes; relative timing differences are noise.
 | upvalues | O2g0 | 192 | 1.961 | 1.955 | 2.153 | 2.153 |
 
 </details>
+
+## [Run 52153643845 · attempt 1](https://github.com/oinksmodels/luau-decompiler-neon-ci/actions/runs/52153643845/attempts/1)
+
+- Base: `cc178a99ecd68438205e9b7dd6b06617ff4a20ee:builds/LuauDecompiler_v17_wip.luau` @ `cc178a99ecd68438205e9b7dd6b06617ff4a20ee` (sha256 `d1ceda46c4ec`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `2165ff7c6ab960cc415b79f8ade39a0f14213de2` (sha256 `5dd0119aef3d`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| cb | O1g2 | 4000 | 1.140 | 1.155 | 1.005 | 1.033 | 1.033 | same | PASS  |
+| cb | O2g0 | 4000 | 1.159 | 1.168 | 1.003 | 1.029 | 1.029 | same | PASS  |
+| guards | O1g2 | 16000 | 1.311 | 1.301 | 1.002 | 1.000 | 1.000 | same | PASS  |
+| guards | O2g0 | 16000 | 1.293 | 1.307 | 1.008 | 1.000 | 1.000 | same | PASS  |
+| split_setlist_tail | O1g1 | 20000 | 1.108 | 1.108 | 0.984 | 1.066 | 1.066 | same | PASS  |
+| split_setlist_tail | O2g1 | 20000 | 1.055 | 1.070 | 1.020 | 1.066 | 1.066 | same | PASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| cb | O1g2 | 500 | 2.161 | 2.184 | 2.014 | 2.014 |
+| cb | O1g2 | 1000 | 2.281 | 2.209 | 2.007 | 2.007 |
+| cb | O1g2 | 2000 | 2.149 | 2.167 | 2.062 | 2.062 |
+| cb | O1g2 | 4000 | 2.259 | 2.287 | 2.030 | 2.030 |
+| cb | O2g0 | 500 | 2.081 | 2.075 | 2.010 | 2.010 |
+| cb | O2g0 | 1000 | 2.433 | 2.403 | 2.005 | 2.005 |
+| cb | O2g0 | 2000 | 2.224 | 2.177 | 2.055 | 2.055 |
+| cb | O2g0 | 4000 | 2.241 | 2.319 | 2.027 | 2.027 |
+| guards | O1g2 | 250 | 1.472 | 1.472 | 1.988 | 1.988 |
+| guards | O1g2 | 500 | 1.643 | 1.640 | 1.994 | 1.994 |
+| guards | O1g2 | 1000 | 1.856 | 1.853 | 1.997 | 1.997 |
+| guards | O1g2 | 2000 | 1.922 | 1.965 | 1.998 | 1.998 |
+| guards | O1g2 | 4000 | 2.107 | 2.098 | 1.999 | 1.999 |
+| guards | O1g2 | 8000 | 2.213 | 2.301 | 2.000 | 2.000 |
+| guards | O1g2 | 16000 | 2.782 | 2.637 | 2.000 | 2.000 |
+| guards | O2g0 | 250 | 1.476 | 1.466 | 1.987 | 1.987 |
+| guards | O2g0 | 500 | 1.683 | 1.687 | 1.993 | 1.993 |
+| guards | O2g0 | 1000 | 1.869 | 1.882 | 1.997 | 1.997 |
+| guards | O2g0 | 2000 | 1.997 | 2.037 | 1.998 | 1.998 |
+| guards | O2g0 | 4000 | 2.062 | 1.986 | 1.999 | 1.999 |
+| guards | O2g0 | 8000 | 2.152 | 2.274 | 2.000 | 2.000 |
+| guards | O2g0 | 16000 | 2.792 | 2.691 | 2.000 | 2.000 |
+| split_setlist_tail | O1g1 | 10000 | 2.133 | 2.117 | 2.030 | 2.030 |
+| split_setlist_tail | O1g1 | 20000 | 2.178 | 2.195 | 2.160 | 2.160 |
+| split_setlist_tail | O2g1 | 10000 | 2.022 | 1.967 | 2.030 | 2.030 |
+| split_setlist_tail | O2g1 | 20000 | 2.135 | 2.241 | 2.160 | 2.160 |
+
+</details>
