@@ -1205,10 +1205,11 @@ end
 -- identifier keys stored there (suffix keys, also those the prefix already counted). The caller pins the suffix keys
 -- (prefix bracketing cannot remove them) and checks the hash size both with and without them (v7, review B1/R6-B1).
 -- Array stores (direct or nested, in visit order) join events, so Printer.shapeArrayParens suppresses them like any
--- other; a suppressed store of another local predicts nothing it did not in the input either. After a second write of
--- r the stores may belong to either local: identifier keys still join the suffix keys (pinned and counted, v9 review
--- B1), any array store there is unknown (v7, review B2). Unknown: an inlined write of r or an inlined store with a
--- non-constant-string key, a spent budget.
+-- other; a suppressed store of another local predicts nothing it did not in the input either, when every replacement
+-- literal written in the suffix is empty with aux 0 (else array events there are unknown). After a second write of r
+-- the stores may belong to any of the locals: identifier keys still join the suffix keys (pinned and counted, v9 review
+-- B1), array stores still join events (v10, seeds 7107/7231/7400), as after the first write. Unknown: an inlined write
+-- of r or an inlined store with a non-constant-string key, a spent budget.
 function Printer.shapeSuffixEvents(self, p, flat, m, last, r, eventsAt, budget, arr, events, occ, shapeLoops)
 	local suffixKeys = {}
 	if #flat > last then
@@ -1222,6 +1223,13 @@ function Printer.shapeSuffixEvents(self, p, flat, m, last, r, eventsAt, budget, 
 	local suffixStores = nv and #nv.items == 0 and (nv.ntB or 0) == 0 and (nv.ntAux or 0) == 0 and {} or nil
 	local recStores = {} -- stores shapeNestedEvents reports before a second write (moved to suffixStores)
 	local keys, second = suffixKeys, false
+	-- v10: every literal written to r in the suffix predicts no array part: a suppressed store is exact for it too. An
+	-- empty literal with aux 0, or one with items (TableShape predicts only an empty literal)
+	local function arrSafe(x)
+		local v = x.t == "assign" and #x.targets == 1 and #x.values == 1 and Printer.shapeTableOf(x.values[1])
+		return v and (#v.items > 0 or (v.ntAux or 0) == 0) or false
+	end
+	local arrOk = arrSafe(flat[m])
 	local function onNew(kv)
 		if second then
 			suffixKeys[kv] = true -- v9 (review B1): a possible key of this table too (pinned, counted by the caller)
@@ -1231,10 +1239,6 @@ function Printer.shapeSuffixEvents(self, p, flat, m, last, r, eventsAt, budget, 
 		end
 	end
 	local function onArr(k, bound, tg)
-		if second then
-			second = "stored"
-			return
-		end
 		table.insert(events, { k = k, bound = bound, tg = tg, nested = true })
 		if k and k == arr + 1 then
 			arr += 1
@@ -1243,8 +1247,7 @@ function Printer.shapeSuffixEvents(self, p, flat, m, last, r, eventsAt, budget, 
 		end
 	end
 	-- the stores print into whichever local the printer keeps; a suppressed one is never counted for the table r holds
-	-- after the write either, which is exact only when that table predicts no array part itself (aux 0)
-	local arrOk = nv and #nv.items == 0 and (nv.ntAux or 0) == 0
+	-- after the write either, which is exact only when that table predicts no array part itself (arrOk)
 	local n0 = #events
 	local visited = {}
 	local function addStores(kv, recs)
@@ -1273,7 +1276,7 @@ function Printer.shapeSuffixEvents(self, p, flat, m, last, r, eventsAt, budget, 
 	for j = m + 1, #flat do
 		local x = flat[j]
 		local headerDone = x.t == "fornum" or x.t == "forin"
-		if headerDone and (nested(x, j) or second == "stored") then
+		if headerDone and nested(x, j) then
 			return true, arr, suffixKeys, suffixStores
 		end
 		if Printer.bindsReg(x, r) then
@@ -1281,9 +1284,8 @@ function Printer.shapeSuffixEvents(self, p, flat, m, last, r, eventsAt, budget, 
 		end
 		for ti, tg in x.targets or EMPTY_LIST do
 			if tg.t == "reg" and tg.r == r then
-				if not second then
-					second, keys, visited = true, {}, {}
-				end
+				second, keys, visited = true, {}, {}
+				arrOk = arrOk and arrSafe(x)
 			elseif tg.t == "index" and tg.obj.t == "reg" and tg.obj.r == r and not Printer.compoundStore(x, tg) then
 				local key = tg.key
 				if key.t == "k" and key.kind == "string" then
@@ -1295,14 +1297,12 @@ function Printer.shapeSuffixEvents(self, p, flat, m, last, r, eventsAt, budget, 
 							addStores(key.v, { { tg = tg, x = x, ti = ti } })
 						end
 					end
-				elseif second then
-					second = "stored" -- an array or dynamic store after a second write: whose it is, is unknown
 				elseif key.t == "k" or key.t == "reg" then
 					arr = Printer.shapeArrayStore(key, shapeLoops[x] or EMPTY_LIST, arr, tg, events)
 				end
 			end
 		end
-		if (not headerDone and nested(x, j)) or second == "stored" then
+		if not headerDone and nested(x, j) then
 			return true, arr, suffixKeys, suffixStores
 		end
 	end
