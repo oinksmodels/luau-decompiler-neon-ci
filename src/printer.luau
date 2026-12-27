@@ -928,17 +928,17 @@ function Printer:upvalStores(id)
 						end
 					elseif key.t == "k" and key.kind == "number" then
 						if key.v >= 1 and key.v % 1 == 0 then
-							add(i, { arrK = key.v })
+							add(i, { arrK = key.v, tg = tg })
 							res.hasArr[i] = true
 						end
 					elseif key.t == "reg" then
 						local bound = Printer.shapeLoopReg(loops, key.r)
 						if bound then
-							add(i, { arrLoop = bound })
+							add(i, { arrLoop = bound, tg = tg })
 							res.hasArr[i] = true
 						end
 					elseif key.t == "upval" then
-						add(i, { arrUp = key.i })
+						add(i, { arrUp = key.i, tg = tg })
 						res.hasArr[i] = true
 					end
 				end
@@ -946,6 +946,40 @@ function Printer:upvalStores(id)
 		end
 	end
 	return res
+end
+
+-- v17.1 D1 (v4, review S1/R3-F1): does upvalue i of function proto id lead to a store, directly or through
+-- recapturing closures? kind "arr": an array store; "any": any store (identifier or array). Memoized per chunk;
+-- a cycle (only possible in malformed input) answers true while open, which only fails closed.
+function Printer:upvalSummary(id, i, kind)
+	local memo = self.upvalSummaryCache
+	if not memo then
+		memo = { arr = {}, any = {} }
+		self.upvalSummaryCache = memo
+	end
+	local byId = memo[kind][id]
+	if not byId then
+		byId = {}
+		memo[kind][id] = byId
+	end
+	if byId[i] ~= nil then
+		return byId[i]
+	end
+	byId[i] = true
+	local res = self:upvalStores(id)
+	local found = false
+	for _, rec in res[i] or EMPTY_LIST do
+		if rec.edge then
+			found = self:upvalSummary(rec.proto, rec.up, kind)
+		else
+			found = kind == "any" or rec.arrK ~= nil or rec.arrLoop ~= nil or rec.arrUp ~= nil
+		end
+		if found then
+			break
+		end
+	end
+	byId[i] = found
+	return found
 end
 
 -- v17.1 D1: the bound of the innermost numeric loop (a { reg, bound, prev } list) whose index is register r: K for a
@@ -966,7 +1000,7 @@ end
 -- bound K: { k } / { bound }). env(u) is the bound of the loop whose index the occurrence's upvalue u holds (nil:
 -- none). Each (proto, upvalue) is resolved once (visited: a function reached again prints the same identifier
 -- stores, whose keys are already counted), so a DAG of shared functions costs its size, never its number of paths;
--- reaching one with array stores again returns true (unknown: its array events would repeat in another context).
+-- reaching one again replays it when it leads to array stores (Printer:upvalSummary), since those repeat in order.
 -- budget[1] counts the records left to expand; spent: true.
 function Printer:shapeUpvalResolve(c, up, env, visited, onStore, onArr, budget)
 	local unknown = false
@@ -978,10 +1012,11 @@ function Printer:shapeUpvalResolve(c, up, env, visited, onStore, onArr, budget)
 		end
 		local res = self:upvalStores(id)
 		if vk[i] then
-			if res.hasArr[i] then
-				unknown = true
+			-- v4 (review S1/R3-F1): a function reached again prints the same identifier stores (already counted);
+			-- its array stores (also through recaptures) happen again in visit order: replay them, within budget
+			if not self:upvalSummary(id, i, "arr") then
+				return nil
 			end
-			return nil
 		end
 		vk[i] = true
 		local recs = res[i] or EMPTY_LIST
@@ -1019,13 +1054,13 @@ function Printer:shapeUpvalResolve(c, up, env, visited, onStore, onArr, budget)
 				table.insert(stack, fr2)
 			end
 		elseif rec.arrK then
-			onArr(rec.arrK, nil)
+			onArr(rec.arrK, nil, rec.tg)
 		elseif rec.arrLoop then
-			onArr(nil, rec.arrLoop)
+			onArr(nil, rec.arrLoop, rec.tg)
 		elseif rec.arrUp then
 			local bound = fr.env(rec.arrUp)
 			if bound then
-				onArr(nil, bound)
+				onArr(nil, bound, rec.tg)
 			end
 		else
 			onStore(rec)
@@ -1151,12 +1186,56 @@ function Printer.childUpMarks(fctx, e)
 	return res
 end
 
--- v17.1 D1 (review B4): does the function being printed print store target e (through its upvalue) bracketed?
-function Printer.upMarked(fctx, e)
+-- v17.1 D1 (review B4): does the function being printed print store target e (through its upvalue) bracketed (kind
+-- nil) or with a parenthesized index (kind "paren", v4)?
+function Printer.upMarked(fctx, e, kind)
 	local sets = fctx.upMarks and e.obj.t == "upval" and fctx.upMarks[e.obj.i]
 	for _, set in sets or EMPTY_LIST do
-		if set[e] then
+		local mark = set[e]
+		if mark and (mark == "paren") == (kind == "paren") then
 			return true
+		end
+	end
+	return false
+end
+
+-- v17.1 D1 (v4, review B3): may flat entries m .. last (capped at the 400-statement window; beyond it: true) store into
+-- register r: a direct store, an inlined call's store, or a capture of r whose function (or a recapturing one)
+-- stores through it (Printer:upvalSummary). A read-only capture stores nothing.
+function Printer.shapeSuffixStores(self, flat, m, last, r, eventsAt, budget)
+	if #flat > last then
+		return true
+	end
+	for j = m, #flat do
+		local x = flat[j]
+		for _, tg in x.targets or EMPTY_LIST do
+			if tg.t == "index" and tg.obj.t == "reg" and tg.obj.r == r then
+				return true
+			end
+		end
+		local evs = eventsAt[j]
+		if not evs then
+			evs = Printer.shapeStmtEvents(x, {}, {}, false)
+			eventsAt[j] = evs
+		end
+		budget[1] -= #evs + 1
+		if budget[1] < 0 then
+			return true
+		end
+		for _, ev in evs do
+			if ev.k == "closure" then
+				for ci, cap in ev.c.caps do
+					if cap.kind == "reg" and cap.r == r and self:upvalSummary(ev.c.proto, ci - 1, "any") then
+						return true
+					end
+				end
+			elseif ev.k == "stmt" then
+				for _, tg in ev.st.targets or EMPTY_LIST do
+					if tg.t == "index" and tg.obj.t == "reg" and tg.obj.r == r then
+						return true
+					end
+				end
+			end
 		end
 	end
 	return false
@@ -1294,7 +1373,7 @@ end
 -- later store that would push the count past aux. The first choice whose kept stores reproduce aux
 -- exactly is applied; otherwise nothing changes and the literal is padded as before.
 -- Returns the array size Luau then predicts.
-function Printer.shapeArrayParens(events, natural, aux)
+function Printer.shapeArrayParens(events, natural, aux, occSet)
 	if natural == aux then
 		return natural
 	end
@@ -1319,10 +1398,23 @@ function Printer.shapeArrayParens(events, natural, aux)
 				if not ev.tg then
 					return nil
 				end
-				table.insert(marks, ev.tg)
+				table.insert(marks, ev)
 			end
 		end
-		return arr == aux and #marks > 0 and marks or nil
+		if arr ~= aux or #marks == 0 then
+			return nil
+		end
+		-- v4: a shared function's store reached twice is one printed node: it cannot be kept once and suppressed once
+		local off = {}
+		for _, ev in marks do
+			off[ev.tg] = true
+		end
+		for _, ev in events do
+			if ev.tg and off[ev.tg] and not table.find(marks, ev) then
+				return nil
+			end
+		end
+		return marks
 	end
 	-- A kept first store starts the count from zero: k == 1, or a loop bound within aux (with aux 0,
 	-- every predicting store is suppressed). The earliest event giving a start value dominates later
@@ -1341,8 +1433,12 @@ function Printer.shapeArrayParens(events, natural, aux)
 		seen[start] = true
 		local marks = replay(first)
 		if marks then
-			for _, tg in marks do
-				tg.shapeParen = true
+			for _, ev in marks do
+				if ev.nested then
+					occSet.marks[ev.tg] = "paren" -- v4: printed `[(k)]` by the capturing occurrences only
+				else
+					ev.tg.shapeParen = true
+				end
 			end
 			return aux
 		end
@@ -1875,7 +1971,7 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 		if key.t == "k" and key.kind == "string" and isIdent(key.v) and not e.shapeBracket and not Printer.upMarked(fctx, e) then
 			return obj .. "." .. key.v
 		end
-		if e.shapeParen then -- #272: not a loop variable for TableShape (shapeArrayParens)
+		if e.shapeParen or Printer.upMarked(fctx, e, "paren") then -- #272: not a loop variable for TableShape (shapeArrayParens)
 			return obj .. "[(" .. self:expr(key, fctx, 0) .. ")]"
 		end
 		return obj .. "[" .. self:expr(key, fctx, 0) .. "]"
@@ -2758,12 +2854,17 @@ function Printer:functionBody(p, fctx)
 					keyOrder = keyOrder or {}
 					table.insert(keyOrder, kv)
 				end
-				-- v3 (review B1/B2/R2-F1): a nested array store in visit order. TableShape counts constant k only as
-				-- the next slot (k == arr + 1) and a bounded loop index only while nothing is predicted: one that would
-				-- count makes the prediction unknown (nested stores keep their spelling); any other one counts nothing.
-				local function onArr(k, bound)
-					if (k and k == shapeArr + 1) or (bound and shapeArr == 0) then
-						unmodeled = true
+				-- v4 (review B1/B2/R3-F2): a nested array store joins the direct ones in visit order: TableShape counts
+				-- constant k as the next slot (k == arr + 1) and a bounded loop index while nothing is predicted.
+				-- Printer.shapeArrayParens may suppress it like a direct store, through the occurrence's marks.
+				local function onArr(k, bound, tg)
+					if events then
+						table.insert(events, { k = k, bound = bound, tg = tg, nested = true })
+					end
+					if k and k == shapeArr + 1 then
+						shapeArr += 1
+					elseif bound and shapeArr == 0 then
+						shapeArr = bound
 					end
 				end
 				local continued = false -- the walk went on past a write of r (a reassignment or a nested local)
@@ -2857,10 +2958,11 @@ function Printer:functionBody(p, fctx)
 						elseif lifetime == "nested" then
 							break
 						elseif lifetime ~= "next" then
-							-- v3 (review B3): an unknown lifetime hides every later event of r: the direct stores
-							-- (lastStore) and also a capture's or an inlined call's (not indexed there)
+							-- v3/v4 (review B3): an unknown lifetime hides every later event of r: the direct stores
+							-- (lastStore) and also a capture's or an inlined call's stores (Printer.shapeSuffixStores)
 							unmodeled = unmodeled or (lastStore[r] or 0) >= m
-								or (events ~= nil and (captured[r] or (p.bufferedStores and p.bufferedStores[r]))) or false
+								or (events ~= nil and (captured[r] or (p.bufferedStores and p.bufferedStores[r]))
+									and Printer.shapeSuffixStores(self, flat, m, n + 400, r, eventsAt, budget)) or false
 						end
 						break
 					end
@@ -2880,13 +2982,15 @@ function Printer:functionBody(p, fctx)
 				while ints[na + 1] do
 					na += 1
 				end
-				-- #272: suppress wrong loop predictions only where the empty literal can then stay exact.
+				-- #272: suppress wrong loop predictions only where the empty literal can then stay exact. A nested store's
+				-- marks go to the capturing occurrences (v4, review B1/B2), never to the shared nested AST.
+				local occSet = next(path) ~= nil and Printer.shapeOcc(occOf, path) or { marks = {} }
 				if events and #events > 0 and not unmodeled and encodedHashSize(namedHash) >= (tv.ntB or 0) then
-					shapeArr = Printer.shapeArrayParens(events, shapeArr, tv.ntAux or 0)
+					shapeArr = Printer.shapeArrayParens(events, shapeArr, tv.ntAux or 0, occSet)
 				end
 				-- #272: likewise bracket identifier stores that over-predict the hash part.
 				if keyOrder and not unmodeled and shapeArr == (tv.ntAux or 0) and encodedHashSize(namedHash) > (tv.ntB or 0) then
-					namedHash = self:shapeHashBrackets(keyOrder, keyStores, namedHash, tv.ntB or 0, Printer.shapeOcc(occOf, path))
+					namedHash = self:shapeHashBrackets(keyOrder, keyStores, namedHash, tv.ntB or 0, occSet)
 				end
 				if not shapeOnly then
 					tv.predHash, tv.predArr, tv.predExtra = nk, na, extra or maxArray > localArr

@@ -1228,3 +1228,252 @@ for d = 0, 3 do
  print(d, #t, table.concat(keys,","))
  f = nf
 end
+
+-- v17.1 D1 round 4: the PR #47 v3 review repros (Astra B1-B3, S1; Neon R3-F1 H4, R3-F2 H6 / H1 / H2).
+--== R272V_v4_A_B1_loop_then_nested_1
+local function make(flag)
+ local t={}
+ for i=1,2 do if flag then t[(i)]=true end end
+ local function put() t.name=1 t[(1)]=true end
+ t[2]=true
+ return t,put
+end
+local t,put=make(false) print(#t,rawlen(t),type(put))
+put() print(#t,rawlen(t))
+--== R272V_v4_A_B2_nested_paren1_type_kind_label
+-- Forced fails O1g1, O1g2, O2g1, O2g2 on v16j, bd67929 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local function make()
+ local t={}
+ local function put() t[(1)]=3 end
+ t.type=1 t.kind=2 t.label=3
+ return t,put
+end
+local t,put=make()
+local keys={} for k in pairs(t) do keys[#keys+1]=k end
+print(table.concat(keys,","), #t,rawlen(t),type(put))
+put() print(#t, rawlen(t))
+--== R272V_v4_A_B3_readonly_after_reassign
+-- Forced fails O1g0-O2g2 on v16j, bd67929 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={}
+ out[#out+1]=function() return t end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+--== R272V_v4_N_H4_inlined_twice_t10
+-- Forced fails O1g0-O2g2 on v16j and O2g0-O2g2 on bd67929 and this fix alike: register-reassigned table, no size
+-- prediction (#14).
+--@ modes: normal roblox
+local out = {}
+local function mk(x) return function() x[10] = 3 end end
+local function make()
+    local t = {}
+    out[#out + 1] = t
+    t.type = 1; t.kind = 2; t.level = 3
+    local f1 = mk(t)
+    local f2 = mk(t)
+    return t, f1, f2
+end
+local t, f1, f2 = make()
+local ks = {} for k in pairs(t) do ks[#ks+1] = k end
+print(table.concat(ks, ","))
+--== R272V_v4_N_H6_nested_t1_aux1
+-- Forced fails O1g0-O2g2 on v16j, bd67929 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out = {}
+local function make()
+    local t = {}
+    out[#out + 1] = t
+    t.type = 1; t.kind = 2; t.level = 3
+    local function put() t[1] = 1 end
+    return t, put
+end
+local t, put = make()
+local ks = {} for k in pairs(t) do ks[#ks+1] = k end
+print(#t, rawlen(t), table.concat(ks, ","))
+put() print(#t, rawlen(t))
+--== R272V_v4_N_H1_outer_paren_loop_nested_t3
+-- Forced fails O1g0-O2g2 on v16j, bd67929 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out = {}
+local function make(flag)
+    local t = {}
+    out[#out + 1] = t
+    for i = 1, 2 do if flag then t[(i)] = i end end
+    t.type = 1; t.kind = 2; t.level = 3
+    local function put() t[3] = 3 end
+    return t, put
+end
+local t, put = make(false)
+local ks = {} for k in pairs(t) do ks[#ks+1] = k end
+print(#t, rawlen(t), table.concat(ks, ","))
+--== R272V_v4_N_H2_nested_paren_t1
+-- Forced fails O1g0-O2g2 on v16j, bd67929 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out = {}
+local function make()
+    local t = {}
+    out[#out + 1] = t
+    t.type = 1; t.kind = 2; t.level = 3
+    local function put() t[(1)] = 1 end
+    return t, put
+end
+local t, put = make()
+local ks = {} for k in pairs(t) do ks[#ks+1] = k end
+print(#t, rawlen(t), table.concat(ks, ","))
+--== R272V_v4_S1_forward_then_direct
+local function make(flag)
+ local t={}
+ local function fwd() local function g() t[2]=true end return g end
+ local a = fwd
+ t[1]=true
+ local b = fwd
+ t.name=1
+ return t,a,b
+end
+local t=make() print(#t,rawlen(t))
+
+-- Forced-only sorted-key twins of the 9 normal/roblox-scoped #14 cases above: forced mode loses only pairs order
+-- there, so sorting the keys must make every other observable match.
+
+--== R272V_v3_A2_t10_type_kind_label_forced_sorted
+--@ modes: forced
+local function make()
+ local t={}
+ local function put() t[10]=3 end
+ t.type=1 t.kind=2 t.label=3
+ return t,put
+end
+local t,put=make()
+local keys={} for k in pairs(t) do keys[#keys+1]=k end table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+print(table.concat(keys,","), #t,rawlen(t),type(put))
+
+--== R272V_v3_R2_nested_t10_out_forced_sorted
+--@ modes: forced
+local out = {}
+local function make()
+    local t = {}
+    out[#out + 1] = t
+    t.type = "a"; t.kind = 1; t.level = true
+    local function put() t[10] = 3 end
+    return t, put
+end
+local t, put = make()
+local ks = {} for k in pairs(t) do ks[#ks+1] = k end table.sort(ks, function(a, b) return tostring(a) < tostring(b) end)
+print(#t, table.concat(ks, ","))
+
+--== R272V_v3_R2b_nested_dyn_fornum_forced_sorted
+--@ modes: forced
+local out = {}
+local function make(n)
+    local t = {}
+    out[#out + 1] = t
+    t.type = "a"; t.kind = 1; t.level = true
+    local function put() for i = 1, n do t[i] = i end end
+    return t, put
+end
+local t, put = make(5)
+local ks = {} for k in pairs(t) do ks[#ks+1] = k end table.sort(ks, function(a, b) return tostring(a) < tostring(b) end)
+print(#t, table.concat(ks, ","))
+put()
+print(#t, rawlen(t))
+
+--== R272V_v4_A_B2_nested_paren1_type_kind_label_forced_sorted
+--@ modes: forced
+local function make()
+ local t={}
+ local function put() t[(1)]=3 end
+ t.type=1 t.kind=2 t.label=3
+ return t,put
+end
+local t,put=make()
+local keys={} for k in pairs(t) do keys[#keys+1]=k end table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+print(table.concat(keys,","), #t,rawlen(t),type(put))
+put() print(#t, rawlen(t))
+
+--== R272V_v4_A_B3_readonly_after_reassign_forced_sorted
+--@ modes: forced
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={}
+ out[#out+1]=function() return t end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  print(table.concat(keys,","))
+ end
+end
+
+--== R272V_v4_N_H4_inlined_twice_t10_forced_sorted
+--@ modes: forced
+local out = {}
+local function mk(x) return function() x[10] = 3 end end
+local function make()
+    local t = {}
+    out[#out + 1] = t
+    t.type = 1; t.kind = 2; t.level = 3
+    local f1 = mk(t)
+    local f2 = mk(t)
+    return t, f1, f2
+end
+local t, f1, f2 = make()
+local ks = {} for k in pairs(t) do ks[#ks+1] = k end table.sort(ks, function(a, b) return tostring(a) < tostring(b) end)
+print(table.concat(ks, ","))
+
+--== R272V_v4_N_H6_nested_t1_aux1_forced_sorted
+--@ modes: forced
+local out = {}
+local function make()
+    local t = {}
+    out[#out + 1] = t
+    t.type = 1; t.kind = 2; t.level = 3
+    local function put() t[1] = 1 end
+    return t, put
+end
+local t, put = make()
+local ks = {} for k in pairs(t) do ks[#ks+1] = k end table.sort(ks, function(a, b) return tostring(a) < tostring(b) end)
+print(#t, rawlen(t), table.concat(ks, ","))
+put() print(#t, rawlen(t))
+
+--== R272V_v4_N_H1_outer_paren_loop_nested_t3_forced_sorted
+--@ modes: forced
+local out = {}
+local function make(flag)
+    local t = {}
+    out[#out + 1] = t
+    for i = 1, 2 do if flag then t[(i)] = i end end
+    t.type = 1; t.kind = 2; t.level = 3
+    local function put() t[3] = 3 end
+    return t, put
+end
+local t, put = make(false)
+local ks = {} for k in pairs(t) do ks[#ks+1] = k end table.sort(ks, function(a, b) return tostring(a) < tostring(b) end)
+print(#t, rawlen(t), table.concat(ks, ","))
+
+--== R272V_v4_N_H2_nested_paren_t1_forced_sorted
+--@ modes: forced
+local out = {}
+local function make()
+    local t = {}
+    out[#out + 1] = t
+    t.type = 1; t.kind = 2; t.level = 3
+    local function put() t[(1)] = 1 end
+    return t, put
+end
+local t, put = make()
+local ks = {} for k in pairs(t) do ks[#ks+1] = k end table.sort(ks, function(a, b) return tostring(a) < tostring(b) end)
+print(#t, rawlen(t), table.concat(ks, ","))

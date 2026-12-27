@@ -5817,30 +5817,32 @@ put()
 print(t.a, t.q)
 
 --== S272V_shared_cap_spellings
--- v17.1 D1 (review B4/S2): two tables with nested stores in one function: marks are per table and occurrence, so
--- the over-predicting store is bracketed and the counted one (u.q, input B 3) stays dotted.
---@ configs: O1g0 O1g1 O2g0 O2g1
---@ present: ["q"] = 3
---@ present: .q = 4
+-- v17.1 D1 (review B4/S2): one shared `cap(x)` prototype, inlined at O2 into two closure occurrences over two tables:
+-- only the occurrence capturing t (whose input B 2 excludes q) prints the store bracketed; u's (q counted) stays
+-- dotted. A mark on the shared store node would bracket both.
+--@ configs: O2g0 O2g1
+--@ present: tbl["q"] = 3
+--@ present: tbl2.q = 3
+--@ absent: tbl2["q"] = 3
+local function cap(x) return function() x.q=3 end end
 local function make(flag)
-	local t = {}
-	for i = 1, 4 do if flag then t[i] = i end end
-	t.c = 1
-	t.a = 2
-	local p = function() t["q"] = 3 end
-	local u = {}
-	for i = 1, 4 do if flag then u[i] = i end end
-	u.c = 1
-	u.a = 2
-	local q = function() u.q = 4 end
-	return t, p, u, q
+ local t={}
+ for i=1,4 do if flag then t[i]=i end end
+ t.c=1 t.a=2
+ local p=cap(t)
+ local u={}
+ for i=1,4 do if flag then u[i]=i end end
+ u.c=1 u.a=2 u.q=3
+ local q=cap(u)
+ return t,p,u,q
 end
-local t, p, u, q = make(false)
+local t,p,u,q=make(false)
 local function trace(x)
-	local keys = {}
-	for k in pairs(x) do keys[#keys + 1] = tostring(k) end
-	return table.concat(keys, ",")
+ local keys = {}
+ for k in pairs(x) do keys[#keys + 1] = tostring(k) end
+ return table.concat(keys, ",")
 end
 print(trace(t), trace(u))
 p() q()
 print(trace(t), trace(u))
+
