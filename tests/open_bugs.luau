@@ -10705,11 +10705,11 @@ run(true)
 run(false)
 
 --== CG_FORCED_register_reassigned_table_order
--- #14 (non-gating triage): zero nested stores, a table captured read-only, keys type/kind/label. normal 9/9 PASS,
--- roblox 9/9 PASS; forced 4/9 FAIL (O1g1, O1g2, O2g1, O2g2), identically on v16j, 5f9573b and PR #47: the forced
--- printer assigns the captured table to a register (`r0_2 = {_ = nil, _ = nil, _ = nil}`), a reassignment Luau never
--- size-predicts, so the hash part's insertion order differs. Gating cases R272V_v3_A2_t10_type_kind_label,
--- R272V_v3_R2_nested_t10_out and R272V_v3_R2b_nested_dyn_fornum exclude forced mode for this reason.
+-- #14 (PR #47 triage): a read-only captured table with keys type/kind/label and zero nested stores. Forced O1g1, O1g2,
+-- O2g1, O2g2 fail (normal and roblox pass 9/9); fails identically on v16j and 5f9573b. The forced printer assigns the
+-- table to a register (`r0_2 = {_ = nil, _ = nil, _ = nil}`), a reassignment Luau never size-predicts. The gating
+-- cases R272V_v3_A2_t10_type_kind_label, R272V_v3_R2_nested_t10_out and R272V_v3_R2b_nested_dyn_fornum exclude
+-- forced mode for this reason.
 --@ modes: forced
 local function make()
 	local t = {}
