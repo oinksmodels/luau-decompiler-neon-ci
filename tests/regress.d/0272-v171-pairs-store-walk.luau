@@ -512,7 +512,8 @@ make()
 -- v17.1 D1 (Shape 2): restored from c9332cc^. The parent's store walk now counts a nested function's identifier
 -- stores through the upvalue (as TableShape does) and brackets those over the input's hash size.
 -- #272 review: the nested `t["q"] = 3` is bracketed in the input, so TableShape did not count it (B 2, aux 4); the
--- printed `t.q = 3` would be counted. A table written through an upvalue in a nested function is not credited.
+-- printed `t.q = 3` would be counted. The old printer did not credit stores through an upvalue to `t` at all; Luau
+-- does credit them, except in the input's bracket spelling, so the printer keeps exactly that store bracketed.
 -- `put` is never called, so only the allocation decides the order. The second function reaches `t` through a
 -- copy (MOVE) and has an unrelated table in a sibling closure (failed O2 on main).
 local function make(flag)
@@ -677,6 +678,8 @@ print(#t, table.concat(keys, ","))
 --== R272V_needed_nested_dot
 -- v17.1 D1 (Shape 2): one nested key is needed for the input's hash size (B 2 = c, x): `t.x` stays dotted
 -- and only the excess `t["q"]` is bracketed.
+-- review S1: `put` runs, so the trace shows x and q in the order the allocation gives them, and the fill
+-- beyond the predicted hash size (a wrong B changes both the order and when q forces a rehash).
 local function make(flag)
 	local t = {}
 	for i = 1, 4 do if flag then t[i] = i end end
@@ -684,10 +687,17 @@ local function make(flag)
 	local function put() t.x = 1 t["q"] = 3 end
 	return t, put
 end
-local t = make(false)
-local keys = {}
-for k in pairs(t) do keys[#keys + 1] = tostring(k) end
-print(#t, table.concat(keys, ","))
+local t, put = make(false)
+local function trace()
+	local keys = {}
+	for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+	return table.concat(keys, ",")
+end
+print(#t, trace())
+put()
+print(#t, trace())
+t.z, t.y = 5, 6
+print(#t, trace())
 
 --== R272V_all_nested_dot
 -- v17.1 D1 (Shape 2): control: an input `t.q` that TableShape counted stays dotted (B 3).
@@ -721,7 +731,8 @@ for k in pairs(t) do keys[#keys + 1] = tostring(k) .. "=" .. tostring(t[k]) end
 print(#t, table.concat(keys, ","))
 
 --== R272V_nested_function_name
--- v17.1 D1 (Shape 2): control: `function t.f()` in a nested function keeps its debug name.
+-- v17.1 D1 (Shape 2): control: `function t.f()` in a nested function keeps its debug name (review B8: checked by
+-- debug.info, the upvalue path prints in the named form).
 local function make(flag)
 	local t = {}
 	for i = 1, 4 do if flag then t[i] = i end end
@@ -734,7 +745,7 @@ end
 local t = make(false)
 local keys = {}
 for k in pairs(t) do keys[#keys + 1] = tostring(k) end
-print(#t, table.concat(keys, ","), t.f())
+print(#t, table.concat(keys, ","), t.f(), debug.info(t.f, "n"))
 
 --== R272V_read_only_capture
 -- v17.1 D1 (Shape 2): control: a read-only capture (S016_RD7 shape).
@@ -752,6 +763,7 @@ print(#t, table.concat(keys, ","), get())
 
 --== R272V_bang_dynamic_numeric
 -- v17.1 D1 (Shape 2): control: nested `t["!"]`, `t[k]` and `t[10]` stores are never identifier keys.
+-- review S1: the traces are unsorted (order-sensitive), and an index 1 / 2 boundary checks the array part.
 local function make(flag, k)
 	local t = {}
 	t.c = 1
@@ -764,8 +776,11 @@ for _, f in {false, true} do
 	local t = make(f, "zz")
 	local keys = {}
 	for k in pairs(t) do keys[#keys + 1] = tostring(k) end
-	table.sort(keys)
-	print(#t, table.concat(keys, ","))
+	print(#t, rawlen(t), table.concat(keys, ","))
+	t[2] = true
+	print(#t, rawlen(t))
+	t[1] = true
+	print(#t, rawlen(t))
 end
 
 --== R272V_called_nested_bracket
@@ -792,10 +807,259 @@ local function make(flag)
 	t.c = 1
 	t.a = 2
 	local function put() t.a += 1 t["q"] = 3 end
+	-- review S1: a key no other store names, in a function never called: counting the compound store would
+	-- raise the predicted hash size (B 2 -> 3) and change the order of c, a
+	local function bump() t.n += 1 end
 	put()
-	return t
+	return t, bump
 end
 local t = make(false)
 local keys = {}
 for k in pairs(t) do keys[#keys + 1] = tostring(k) .. "=" .. tostring(t[k]) end
+print(#t, table.concat(keys, ","))
+
+-- v17.1 D1 round 2: the PR #47 review repros (Astra B1-B8, Neon F2-F6).
+--== R272V_review_B1_nested_numeric
+local function make()
+ local t={}
+ local function put() t.name=1 t[(1)]=true end
+ t[2]=true
+ return t,put
+end
+local t,put=make() print(#t,rawlen(t),type(put))
+--== R272V_review_B1b_nested_numeric_unparen
+local function make()
+ local t={}
+ local function put() t.name=1 t[1]=true t[2]=true end
+ t.x = 1
+ return t,put
+end
+local t,put=make()
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t,rawlen(t),type(put),table.concat(keys, ","))
+put()
+print(#t,rawlen(t))
+--== R272V_review_B1c_nested_fornum
+local function make()
+ local t={}
+ local function fill(f) for i = 1, 4 do if f then t[i]=i end end end
+ t.c = 1
+ t.a = 2
+ return t,fill
+end
+local t,fill=make()
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t,rawlen(t),table.concat(keys, ","))
+fill(true)
+print(#t,rawlen(t))
+--== R272V_review_B2_merged_type_kind_label
+local out = {}
+for i = 1, 3 do
+    do
+        local t = {}
+        out[#out + 1] = t
+        t.kind = "y"
+    end
+    local u = {}
+    out[#out + 1] = u
+    u.type = 1
+    u.kind = 2
+    u.label = 3
+end
+for _, v in out do
+    local o = {} for k in pairs(v) do o[#o+1] = k end
+    print(table.concat(o, " "), #v, rawlen(v))
+end
+--== R272V_review_B2_merged_w_name_x
+local out = {}
+for i = 1, 3 do
+    do
+        local t = {}
+        out[#out + 1] = t
+        t.kind = "y"
+    end
+    local u = {}
+    out[#out + 1] = u
+    u.w = 1
+    u.name = 2
+    u.x = 3
+end
+for _, v in out do
+    local o = {} for k in pairs(v) do o[#o+1] = k end
+    print(table.concat(o, " "), #v, rawlen(v))
+end
+--== R272V_review_F4_CE4_merged_same_keys
+local out = {}
+for i = 1, 2 do
+    do
+        local t = {}
+        out[#out + 1] = t
+        t.w = 1; t.name = 2; t.x = 3
+    end
+    local u = {}
+    out[#out + 1] = u
+    u.w = 1; u.name = 2; u.x = 3
+end
+for _, v in out do
+    local o = {} for k in pairs(v) do o[#o+1] = k end
+    print(table.concat(o, " "), #v, rawlen(v))
+end
+--== R272V_review_F4_C18_merged_captured
+local out, fns = {}, {}
+for i = 1, 2 do
+    do
+        local t = {}
+        out[#out + 1] = t
+        t.kind = "y"
+    end
+    local u = {}
+    out[#out + 1] = u
+    u.w = 1; u.name = 2; u.x = 3
+    fns[#fns + 1] = function() u["q"] = 3 end
+end
+for _, v in out do
+    local o = {} for k in pairs(v) do o[#o+1] = k end
+    print(table.concat(o, " "), #v, rawlen(v))
+end
+--== R272V_review_B3a_repeat_shadows_old
+local function make(test,flag)
+ local save
+ do
+  local old={}
+  for i=1,4 do if flag then old[i]=i end end
+  old.count=1 old.index=2 old.title=3 save=old
+ end
+ repeat
+  local t={}
+ until test(function() function t.f() end function t.g() end end)
+ return save
+end
+local t=make(type,false)
+t.size=true t.info=true
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","))
+--== R272V_review_B3b_repeat_body_local
+local function make(test, flag)
+ local save
+ repeat
+  local t = {}
+  for i=1,4 do if flag then t[i]=i end end
+  t.c=1 t.a=2
+  save=t
+ until test(function() t["q"]=3 end)
+ return save
+end
+local t=make(type,false)
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","))
+--== R272V_review_B4_shared_cap
+local function cap(x) return function() x.q=3 end end
+local function make(flag)
+ local t={}
+ for i=1,4 do if flag then t[i]=i end end
+ t.c=1 t.a=2
+ local p=cap(t)
+ local u={}
+ for i=1,4 do if flag then u[i]=i end end
+ u.c=1 u.a=2 u.q=3
+ local q=cap(u)
+ return t,p,u,q
+end
+local t=make(false)
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","))
+--== R272V_review_B4b_shared_cap_one_site
+local function cap(x) return function() x.q=3 end end
+local function make(flag)
+ local t={}
+ for i=1,4 do if flag then t[i]=i end end
+ t.c=1 t.a=2
+ local p=cap(t)
+ local u={}
+ for i=1,4 do if flag then u[i]=i end end
+ u.c=1 u.a=2 u.q=3
+ local q=type(u)
+ return t,p,u,q
+end
+local t=make(false)
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","))
+--== R272V_review_B5_buffered_iife
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.c = 1
+	t.a = 2
+	local function put() local function helper(x) x.q=1 return 7 end local u={id=missing,tag=helper(t),[2]=9} return u end
+	return t, put
+end
+local t = make(false)
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","))
+--== R272V_review_B8_named_debug_info
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.c = 1
+	t.a = 2
+	local function put() function t.f() return 1 end end
+	put()
+	return t, put
+end
+local t = make(false)
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","), t.f(), debug.info(t.f, "n"))
+--== R272V_review_F3_B7_do_then_if_fresh
+local out = {}
+for i = 1, 3 do
+    do
+        local t = {}
+        out[#out + 1] = t
+        t.type = "a"
+        t.kind = i
+        t.level = true
+    end
+    if i > 1 then
+        local u = {}
+        out[#out + 1] = u
+        u.name = "b"
+        u.size = i
+    end
+end
+for _, v in out do
+    local o = {} for k in pairs(v) do o[#o+1] = k end
+    print(table.concat(o, " "), #v, rawlen(v))
+end
+--== R272V_review_F6_anon_closure_bracket
+local function make()
+	local t = {}
+	function t.c() return 1 end
+	function t.a() return 2 end
+	local function put() t["q"] = function() return 3 end end
+	return t, put
+end
+local t = make()
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","))
+--== R272V_review_F6b_multi_target
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.c = 1
+	t.a = 2
+	local function put() t.c, t["q"] = function() end, 4 end
+	return t, put
+end
+local t = make(false)
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
 print(#t, table.concat(keys, ","))
