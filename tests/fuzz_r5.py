@@ -21,7 +21,9 @@ folding_env2, multret_observe (select("#") and table.pack().n through inlined ca
 (getmetatable, rawequal and rawlen), coroutine_observe (coroutine.running/isyieldable inside inlined helpers) and
 xpcall_observe (a message handler reading debug.info frames). From seed 2000000 the five tuned families that found
 nothing are replaced by frames_contexts, multret_inlined, closure_sharing, coroutine_frames and xpcall_inlined.
-Earlier seeds keep their programs.
+From seed 3000000 closure_sharing is replaced by closure_sharing_r23: self-recursive local functions passed to
+O2-inlined registration helpers and created repeatedly, so their debug-local name differs at -g2 while DUPCLOSURE
+shares them. Earlier seeds keep their programs.
 
 Observations are printed: debug.info frames (f, a, n, s), stack depth, traceback line counts, #t with holes,
 pairs/next order (deterministic for a given table layout), ipairs counts and environment-replaced builtin
@@ -832,6 +834,102 @@ def closure_sharing(r):
     return lines
 
 
+def closure_sharing_r23(r):
+    """A self-recursive local function registered through an O2-inlined helper, whose parameter then names its
+    register at -g2, and created repeatedly: DUPCLOSURE shares it unless the binding is assigned or captures a
+    changing local."""
+    fname = r.choice(("f", "tick", "walk", "step", "count"))
+    p, q = r.sample(("fn", "cb", "handler", "callback", "target"), 2)
+    tag = r.choice((fname, "main", "job"))
+    x = r.random()
+    kind = "pure" if x < 0.65 else "combo" if x < 0.85 else "fresh"
+    shape = r.choice(("loop", "factory"))
+
+    helper = r.choice(("direct", "keep", "nested", "method"))
+    lines = ["local handlers = {}"]
+    slot = f'handlers["{tag}"]'
+    if helper == "keep":
+        lines += [f"local function keep({p})", f"    handlers[#handlers + 1] = {p}", "end"]
+        call, slot = f"keep({fname})", "handlers[1]"
+    elif helper == "method":
+        lines += ["local reg = {}", f"function reg:add(name, {q})", f"    handlers[name] = {q}", "end",
+                  f"local function bridge(obj, name, {p})", f"    obj:add(name, {p})", "end"]
+        call = f'bridge({"obj" if shape == "factory" else "reg"}, "{tag}", {fname})'
+    else:
+        lines += [f"local function register(name, {p})", f"    handlers[name] = {p}", "end"]
+        if helper == "nested":
+            lines += [f"local function outer(name, {q})", f"    register(name, {q})", "end"]
+        call = f'{"outer" if helper == "nested" else "register"}("{tag}", {fname})'
+
+    mode, info, leaf, plus = None, None, "n", ""
+    if kind == "combo":
+        info = r.choice(("f", "a"))
+        leaf = f'debug.info(1, "{info}")'
+    else:
+        plus = r.choice(("", "", " + 1"))
+        if kind == "fresh":
+            mode = r.choice(("assigned", "reassigned", "index") if shape == "loop" else ("assigned", "reassigned"))
+        if mode == "index":
+            leaf = "n + i"
+        elif mode == "reassigned" or r.random() < 0.4:
+            lines.append(f"local base = {r.randint(1, 9)}")
+            if mode == "reassigned":
+                lines.append("base = base + 0")
+            leaf = "base + n"
+
+    body = ["    if n > 0 then", f"        return {fname}(n - 1){plus}", "    end", f"    return {leaf}", "end"]
+    if mode == "assigned":
+        work = [f"local {fname}", f"{fname} = function(n)", *body, call]
+    else:
+        work = [f"local function {fname}(n)", *body, call]
+    if helper == "method" and shape == "factory":
+        # An upvalue argument is loaded after the closure, so the parameter would no longer name its register.
+        work.insert(0, "local obj = reg")
+
+    def small():
+        return r.randint(0, 4)
+
+    value = None
+    if kind == "combo":
+        # O2 inlines this call one level; the observed frame is the real recursive call's.
+        work.append(f"local r1 = {fname}(1)")
+        value = f"r1 == {fname}" if info == "f" else "r1"
+    elif r.random() < 0.5:
+        value = f"{fname}({small()})"
+
+    if shape == "loop":
+        limit = r.choice((2, 3))
+        lines.append("local seen, got = {}, {}")
+        if r.random() < 0.5:
+            lines.append(f'local limit = tonumber("{limit}")')
+            limit = "limit"
+        if value:
+            work.append(f"got[i] = {value}")
+        work.append(f"seen[i] = {fname}")
+        lines += [f"for i = 1, {limit} do", *block(work, 4), "end"]
+        a, b = "seen[1]", "seen[2]"
+        results = ["got[1]", "got[2]"] if value else []
+    else:
+        lines += ["local M = {}", "function M.make()"]
+        lines += block([*work, f"return {fname}, {value}" if value else f"return {fname}"], 4) + ["end"]
+        if value:
+            lines += ["local a, ra = M.make()", "local b, rb = M.make()"]
+        else:
+            lines.append("local a, b = M.make(), M.make()")
+        a, b = "a", "b"
+        results = ["ra", "rb"] if value else []
+
+    first = [f"rawequal({a}, {b})", f"{a} == {b}"]
+    lines.append(f"print({', '.join(first + (results if kind == 'combo' else []))})")
+    calls = [f"{fn}({small()})" for fn in (a, b, slot)]
+    if info == "f":
+        calls = [f"{c} == {fn}" for c, fn in zip(calls, (a, b, slot))]
+    lines.append(f"print({', '.join(calls)})")
+    if kind != "combo" and results:
+        lines.append(f"print({', '.join(results)})")
+    return lines
+
+
 def coroutine_frames(r):
     lines = [*REPORT, *WHO, *OBSERVE2, *inlinable_helpers(r)]
     steps = r.sample(["v = h1(v)", "v = h2(v, 2)", "v = h3(v)", "v = h4(v, 1)", 'OBS("body")',
@@ -881,7 +979,15 @@ ROUND2 = (frames_contexts, tables_ctor2, tables_stores2, folding_env2, multret_i
           coroutine_frames, xpcall_inlined)
 
 
+# Round 3 is round 2 with closure sharing observed through O2-inlined registration helpers.
+ROUND3_START = 3_000_000
+ROUND3 = (frames_contexts, tables_ctor2, tables_stores2, folding_env2, multret_inlined, closure_sharing_r23,
+          coroutine_frames, xpcall_inlined)
+
+
 def family_for(seed):
+    if seed >= ROUND3_START:
+        return ROUND3[seed % len(ROUND3)]
     if seed >= ROUND2_START:
         return ROUND2[seed % len(ROUND2)]
     if seed >= TUNED_START:

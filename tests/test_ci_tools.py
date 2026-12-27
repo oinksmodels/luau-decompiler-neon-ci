@@ -212,6 +212,26 @@ print(rawequal(a, b), a == b, a(1))
                     shared += trace.startswith("true\t")
         self.assertGreater(shared, 1)
 
+    def test_r5_closure_sharing_r23(self):
+        self.assertIs(fuzz_r5.family_for(2_000_005), fuzz_r5.closure_sharing)
+        shared = {"loop": 0, "factory": 0}
+        fresh = 0
+        for seed in range(fuzz_r5.ROUND3_START + 5, fuzz_r5.ROUND3_START + 5 + 8 * 40, 8):
+            self.assertIs(fuzz_r5.family_for(seed), fuzz_r5.closure_sharing_r23)
+            src = fuzz_r5.gen(seed)
+            shape = "factory" if "function M.make()" in src else "loop"
+            for o, g in ((1, 1), (2, 2)):
+                with self.subTest(seed=seed, O=o, g=g):
+                    ok, trace, _ = H.run_program(src, o, g)
+                    self.assertTrue(ok, trace)
+                    self.assertTrue(trace.endswith("\n=> RET 0: "), trace)
+                    if o == 2:
+                        shared[shape] += trace.startswith("true\t")
+                        fresh += trace.startswith("false\t")
+        self.assertGreaterEqual(sum(shared.values()), 15, shared)
+        self.assertGreater(min(shared.values()), 0, shared)
+        self.assertGreaterEqual(fresh, 2)
+
     def test_global_mutation(self):
         src = """
 math.floor, math.abs, string.format, string.gsub, table.concat, table.pack = nil
@@ -488,7 +508,8 @@ class WorkflowTools(unittest.TestCase):
     def test_r5_reference(self):
         tuned = fuzz_r5.TUNED_START
         seeds = [*range(5 * len(fuzz_r5.FAMILIES)), *range(tuned, tuned + 8 * len(fuzz_r5.TUNED)),
-                 *range(fuzz_r5.ROUND2_START, fuzz_r5.ROUND2_START + 8 * len(fuzz_r5.ROUND2))]
+                 *range(fuzz_r5.ROUND2_START, fuzz_r5.ROUND2_START + 8 * len(fuzz_r5.ROUND2)),
+                 *range(fuzz_r5.ROUND3_START, fuzz_r5.ROUND3_START + 4 * len(fuzz_r5.ROUND3))]
         for seed in seeds:
             src = source_for("", "", "fuzz_r5", seed)
             self.assertEqual(src, fuzz_r5.gen(seed))
