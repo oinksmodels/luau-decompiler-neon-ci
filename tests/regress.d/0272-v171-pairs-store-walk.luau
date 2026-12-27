@@ -3699,3 +3699,226 @@ end
 for _,v in out do if type(v)=="table" then local keys={} for k in pairs(v) do keys[#keys+1]=tostring(k) end print(table.concat(keys,","),#v,rawlen(v)) end end
 for _,v in out do if type(v)=="function" then v() end end
 for _,v in out do if type(v)=="table" then local keys={} for k in pairs(v) do keys[#keys+1]=tostring(k) end print(table.concat(keys,","),#v,rawlen(v)) end end
+
+--== R272V_v15_A_B1_reassign_keeps_decl_direct
+-- v15 (v14 review): exact printed bindings (Printer.shapeDry).
+local t={} print(t)
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ if false then t[1]=1 t[2]=2 t[3]=3 t[4]=4 end
+ rawset(t,4,true)
+ end
+ local t2={}
+ out[#out+1]=function() return t2 end
+ t2[1]=1 t2[2]=2 t2[(3)]=3 t2[(4)]=4
+end
+print(#out[1],rawlen(out[1]))
+
+--== R272V_v15_A_B1_reassign_keeps_decl_nested
+-- v15 (v14 review): exact printed bindings (Printer.shapeDry).
+local t={} print(t)
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ if false then t[1]=1 t[2]=2 t[3]=3 t[4]=4 end
+ rawset(t,4,true)
+ end
+ local t2={}
+ out[#out+1]=function() t2[1]=1 t2[2]=2 t2[(3)]=3 t2[(4)]=4 end
+end
+print(#out[1],rawlen(out[1]))
+
+--== R272V_v15_A_B1_reassign_keeps_decl_transitive
+-- v15 (v14 review): exact printed bindings (Printer.shapeDry).
+local t={} print(t)
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ if false then t[1]=1 t[2]=2 t[3]=3 t[4]=4 end
+ rawset(t,4,true)
+ end
+ local t2={}
+ out[#out+1]=function() return function() t2[1]=1 t2[2]=2 t2[(3)]=3 t2[(4)]=4 end end
+end
+print(#out[1],rawlen(out[1]))
+
+--== R272V_v15_A_B1_reassign_keeps_decl_loop_arm
+-- v15 (v14 review): exact printed bindings (Printer.shapeDry).
+local t={} print(t)
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ if j==9 then t[(1)]=1 end
+ for i=1,4 do if j==9 then t[i]=i end end
+ rawset(t,4,true)
+ end
+ local t2={}
+ out[#out+1]=function() return t2 end
+ t2[1]=1 t2[2]=2 t2[(3)]=3 t2[(4)]=4
+end
+print(#out[1],rawlen(out[1]))
+
+--== R272V_v15_A_B2_recursive_local_function
+-- v15 (v14 review): exact printed bindings (Printer.shapeDry).
+local saved
+do local t={}
+ saved=t
+ if false then t[1]=1 t[2]=2 end
+ rawset(t,2,true)
+end
+local function x() x[1]=1 x[2]=2 end
+print(#saved,rawlen(saved),type(x))
+
+--== R272V_v15_A_B2_recursive_local_function_straight
+-- v15 (v14 review): exact printed bindings (Printer.shapeDry).
+local out={}
+local t={}
+out[1]=t
+if false then t[1]=1 t[2]=2 end
+rawset(t,2,true)
+local function x() x[1]=1 x[2]=2 end
+out[2]=x
+print(#out[1],rawlen(out[1]))
+
+--== R272V_v15_A_B2_recursive_local_function_transitive
+-- v15 (v14 review): exact printed bindings (Printer.shapeDry).
+local saved
+do local t={}
+ saved=t
+ if false then t[1]=1 t[2]=2 end
+ rawset(t,2,true)
+end
+local function x() return function() x[1]=1 x[2]=2 end end
+print(#saved,rawlen(saved),type(x))
+
+--== R272V_v15_A_B2_recursive_local_function_loop
+-- v15 (v14 review): exact printed bindings (Printer.shapeDry).
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ if false then t[1]=1 t[2]=2 end
+ rawset(t,2,true)
+ end
+ local function x() x[1]=1 x[2]=2 end
+ out[#out+1]=x
+end
+print(#out[1],rawlen(out[1]))
+
+--== R272V_v15_A_B3_self_alias_loop
+-- v15 (v14 review): exact printed bindings (Printer.shapeDry).
+local out={}
+for j=1,2 do
+ do local self={}
+ out[#out+1]=self
+ if false then self[1]=1 self[2]=2 end
+ rawset(self,2,true)
+ end
+ local self={}
+ local outer=self
+ local o={}
+ function o:put() outer[1]=1 outer[2]=2 end
+ out[#out+1]=o
+end
+print(#out[1],rawlen(out[1]))
+
+--== R272V_v15_A_B3_self_alias_straight
+-- v15 (v14 review): exact printed bindings (Printer.shapeDry).
+local self={}
+if false then self[1]=1 self[2]=2 end
+rawset(self,2,true)
+local outer=self
+local o={}
+function o:put() outer[1]=1 outer[2]=2 end
+print(#self,rawlen(self),type(o.put))
+
+--== R272V_v15_A_B3_self_alias_transitive
+-- v15 (v14 review): exact printed bindings (Printer.shapeDry).
+local self={}
+if false then self[1]=1 self[2]=2 end
+rawset(self,2,true)
+local outer=self
+local o={}
+function o:put() return function() outer[1]=1 outer[2]=2 end end
+print(#self,rawlen(self),type(o.put))
+
+--== R272V_v15_N_B2_self_capturing_g
+-- v15 (Neon v14 review): control, exact printed bindings (Printer.shapeDry).
+local out = {}
+local function run(x)
+	do
+		local t = {}
+		out[#out + 1] = t
+		t.type = 1; t.kind = 2; t.label = 3
+	end
+	local function g()
+		if x == 9 then
+			function g.e() end
+			function g.f() end
+		end
+		return g
+	end
+	out[#out + 1] = g
+end
+run(1)
+local ks = {} for k in pairs(out[1]) do ks[#ks+1] = tostring(k) end print(table.concat(ks, ","), #out[1], rawlen(out[1]))
+
+--== R272V_v15_N_B2_self_capturing_g_array
+-- v15 (Neon v14 review): control, exact printed bindings (Printer.shapeDry).
+local out = {}
+local function run(x)
+	do
+		local t = {}
+		out[#out + 1] = t
+		if x == 9 then t[1] = 1 t[2] = 2 end
+		rawset(t, 2, true)
+	end
+	local function g()
+		if x == 9 then g[1] = 1 g[2] = 2 end
+		return g
+	end
+	out[#out + 1] = g
+end
+run(1)
+print(#out[1], rawlen(out[1]))
+
+--== R272V_v15_N_B3_repeat_until_closure
+-- v15 (Neon v14 review): control, exact printed bindings (Printer.shapeDry).
+local out = {}
+local function sink(v) return v end
+local function keep(f) out[#out + 1] = f return true end
+local function run(x)
+	local t = {}
+	out[#out + 1] = t
+	if x == 9 then t[1] = 1; t[2] = 2 end
+	rawset(t, 3, true)
+	repeat
+		if x == 9 then t = sink(x + 2) end
+	until keep(function() t[3] = 3 end)
+end
+run(1)
+print(#out[1], rawlen(out[1]))
+
+--== R272V_v15_N_B3_elseif_closure
+-- v15 (Neon v14 review): control, exact printed bindings (Printer.shapeDry).
+local out = {}
+local function sink(v) return v end
+local function keep(f) out[#out + 1] = f return false end
+local function run(x)
+	local t = {}
+	out[#out + 1] = t
+	if x == 9 then t[1] = 1; t[2] = 2 end
+	rawset(t, 3, true)
+	if x == 9 then
+		t = sink(x + 2)
+	elseif keep(function() t[3] = 3 end) then
+		out[#out + 1] = 1
+	end
+end
+run(1)
+print(#out[1], rawlen(out[1]))
