@@ -14109,7 +14109,7 @@ local function protoMaxLine(chunk, q, endLine)
 	return last
 end
 
-local function ownerHasCall(idx, q)
+local function ownerCanEmitCall(idx, q, lo, hi)
 	local v = idx.hasCall[q]
 	if v ~= nil then
 		return v
@@ -14122,7 +14122,7 @@ local function ownerHasCall(idx, q)
 			break
 		end
 		local ln = q.lines and q.lines[pc]
-		if ln and ln ~= q.linedefined then
+		if ln and (ln < lo or ln > hi) then
 			v = true
 			break
 		end
@@ -14188,9 +14188,11 @@ local function ownerMatchesLine(idx, anc, p, line, args, argClosures, info)
 	if argClosures[owner.id] then
 		return false, argClosures
 	end
-	-- On a single-line owner sharing the caller's definition line (e.g. minified/one-line O1 chunks),
-	-- require the owner itself to contain a CALL or another line so non-inlined O1 leaf calls stay clean.
-	if info.lo == info.hi and line == p.linedefined and not ownerHasCall(idx, owner) then
+	-- An owner can emit a CALL inside an inlined copy only if its own bytecode contains a CALL
+	-- or an inlined line outside [lo, hi] (which can un-inline at the inline depth limit).
+	-- This prevents false wraps when a caller's own call shares a leaf function's line (e.g.
+	-- `local function f(...) ... end f(...)` on the closing line, or a single-line O1 script).
+	if not ownerCanEmitCall(idx, owner, info.lo, info.hi) then
 		return false, argClosures
 	end
 	return true, argClosures
