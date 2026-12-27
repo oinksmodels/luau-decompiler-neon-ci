@@ -1,4 +1,7 @@
-"""Captured-table shape generator. Use --dump SEED or BUILD START COUNT [normal forced roblox]."""
+"""Captured-table shape generator. Round 2 starts at seed 1000000.
+
+Use --dump SEED or BUILD START COUNT [normal forced roblox].
+"""
 import random
 
 from fuzz_r3a2 import run
@@ -200,17 +203,99 @@ class Gen:
 
 
 FAMILIES = ("none", "make", "make2", "for", "repeat", "do")
+ROUND2_START = 1_000_000
+ROUND2_FAMILIES = (*FAMILIES, "sibling")
+
+
+class Gen2(Gen):
+    def __init__(self, seed):
+        super().__init__(seed)
+        rest = [k for k in KEYS if k not in self.keys]
+        self.extra = self.r.sample(rest, self.r.randint(1, 3))
+        self.retvar = "t"
+
+    def key(self):
+        if self.r.random() < 0.25:
+            return self.r.choice(self.extra)
+        return super().key()
+
+    def readonly(self, ind, var="t"):
+        return [f"{ind}out[#out + 1] = function() return {var} end"]
+
+    def closure_stores(self, ind, var):
+        r = self.r
+        stores = " ".join(self.store(var, hashy=r.random() < 0.7) for _ in range(r.randint(1, 3)))
+        return [f"{ind}out[#out + 1] = function() {stores} end"]
+
+    def sibling(self, ind):
+        r = self.r
+        self.retvar = "u"
+        out = [f"{ind}do", f"{ind}\tlocal t = {{}}", f"{ind}\tout[#out + 1] = t"]
+        out += self.hash_run(ind + "\t")
+        for _ in range(r.randint(0, 2)):
+            out.append(ind + "\t" + self.store("t"))
+        out.append(f"{ind}end")
+        out.append(f"{ind}local u = {{}}")
+        if r.random() < 0.4:
+            out.append(f"{ind}out[#out + 1] = u")
+        for _ in range(r.randint(1, 3)):
+            out += self.closure_stores(ind, "u")
+        if r.random() < 0.3:
+            out.append(ind + self.store("u"))
+        return out
+
+    def body(self, ind):
+        r = self.r
+        if r.random() < 0.3:
+            return self.sibling(ind)
+        out = [f"{ind}local t = {{}}"]
+        if r.random() < 0.7:
+            out.append(f"{ind}out[#out + 1] = t")
+        if r.random() < 0.7:
+            out += self.hash_run(ind)
+        writes = 0
+        for _ in range(r.randint(2, 8)):
+            x = r.random()
+            if x < 0.3:
+                out.append(ind + self.store("t"))
+            elif x < 0.6:
+                out += self.nested(ind)
+            elif x < 0.7:
+                out += self.closure_stores(ind, "t")
+            elif writes < 3:
+                writes += 1
+                out.append(f"{ind}t = {{}}")
+                y = r.random()
+                if y < 0.4:
+                    out += self.readonly(ind)
+                elif y < 0.7:
+                    out.append(f"{ind}out[#out + 1] = t")
+        if r.random() < 0.5:
+            out.append(f"{ind}out[#out + 1] = t")
+        return out
+
+    def program(self):
+        src = super().program()
+        if self.retvar != "t":
+            src = src.replace("\treturn t\nend\n", f"\treturn {self.retvar}\nend\n")
+        return src
+
+
+def _make_gen(seed):
+    if seed >= ROUND2_START:
+        return Gen2(seed - ROUND2_START)
+    return Gen(seed)
 
 
 def family_for(seed):
-    """Return the wrapper shape that gen(seed) picks."""
-    g = Gen(seed)
+    """Return the wrapper or sibling shape that gen(seed) picks."""
+    g = _make_gen(seed)
     g.program()
-    return g.wrap
+    return "sibling" if getattr(g, "retvar", "t") == "u" else g.wrap
 
 
 def gen(seed):
-    return Gen(seed).program()
+    return _make_gen(seed).program()
 
 
 if __name__ == "__main__":
