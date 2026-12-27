@@ -14180,17 +14180,18 @@ end
 --    (e.g. a 1-level O2-inlined recursive call left in the caller), retiring DL R23 `protect`.
 -- `(nil or f)(args)` compiles to exact GETUPVAL/MOVE + CALL at O1/O2 with zero runtime cost and
 -- preserves DUPCLOSURE closure identity (`rawequal`).
-local function collectArgClosures(e, out)
-	if type(e) ~= "table" then
+local function collectArgClosures(e, out, seen)
+	if type(e) ~= "table" or seen[e] then
 		return
 	end
+	seen[e] = true
 	if e.t == "closure" and e.proto then
 		out[e.proto] = true
 		return
 	end
 	for k, v in e do
-		if type(v) == "table" and k ~= "caps" then
-			collectArgClosures(v, out)
+		if type(v) == "table" and k ~= "caps" and k ~= "scope" and k ~= "var" and k ~= "fctx" and k ~= "p" then
+			collectArgClosures(v, out, seen)
 		end
 	end
 end
@@ -14200,8 +14201,8 @@ local function protoMaxLine(chunk, q, endLine)
 	if last ~= nil then
 		return last
 	end
+	endLine[q] = false
 	if not q.lines then
-		endLine[q] = false
 		return false
 	end
 	last = q.linedefined
@@ -14295,7 +14296,7 @@ local function ownerMatchesLine(idx, anc, p, line, args, argClosures, info)
 	end
 	if not argClosures then
 		argClosures = {}
-		collectArgClosures(args, argClosures)
+		collectArgClosures(args, argClosures, {})
 	end
 	if argClosures[owner.id] then
 		return false, argClosures
