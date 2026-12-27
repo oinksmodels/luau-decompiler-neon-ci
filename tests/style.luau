@@ -5845,4 +5845,3 @@ end
 print(trace(t), trace(u))
 p() q()
 print(trace(t), trace(u))
-

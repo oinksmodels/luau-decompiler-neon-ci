@@ -1343,7 +1343,89 @@ local function make(flag)
 end
 local t=make() print(#t,rawlen(t))
 
--- Forced-only sorted-key twins of the 9 normal/roblox-scoped #14 cases above: forced mode loses only pairs order
+-- Round 5 (PR #47 v4 review): a shared function reached again whose first store predicted nothing (Astra B1),
+-- and stores after an unknown-lifetime reassignment that cannot change the prediction (Astra B2), with a live control.
+--== R272V_v5_A_B1_forward_revisit_pinned
+-- Forced fails O2g0-O2g2 on bd67929 and this fix alike (v16j: O1g0-O2g2): register-reassigned table, no size
+-- prediction (#14).
+--@ modes: normal roblox
+local function mk(x) return function() return function() x[2]=3 end end end
+local t={}
+A=mk(t)
+t[1]=true
+B=mk(t)
+t.type=1 t.kind=2 t.label=3
+local keys={} for k in pairs(t) do keys[#keys+1]=tostring(k) end
+print(#t,rawlen(t),table.concat(keys,","))
+
+--== R272V_v5_A_B1_direct_revisit
+-- Forced fails O2g0-O2g2 on bd67929 and this fix alike (v16j: O1g0-O2g2): register-reassigned table, no size
+-- prediction (#14).
+--@ modes: normal roblox
+local function mk(x) return function() x[2]=3 end end
+local t={}
+A=mk(t)
+t[1]=true
+B=mk(t)
+t.type=1 t.kind=2 t.label=3
+local keys={} for k in pairs(t) do keys[#keys+1]=tostring(k) end
+print(#t,rawlen(t),table.concat(keys,","))
+
+--== R272V_v5_A_B2_inert_suffix_t10
+-- Forced fails O1g0-O2g2 on v16j, bd67929 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={}
+ out[#out+1]=function() t[10]=3 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+
+--== R272V_v5_A_B2_inert_suffix_type4
+-- Forced fails O1g0-O2g2 on v16j, bd67929 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={}
+ out[#out+1]=function() t.type=4 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+
+--== R272V_v5_A_B2_live_suffix_q
+-- Forced fails O1g0-O2g2 on v16j, bd67929 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={}
+ out[#out+1]=function() t["q"]=3 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+
+-- Forced-only sorted-key twins of the 14 normal/roblox-scoped #14 cases above: forced mode loses only pairs order
 -- there, so sorting the keys must make every other observable match.
 
 --== R272V_v3_A2_t10_type_kind_label_forced_sorted
@@ -1477,3 +1559,76 @@ end
 local t, put = make()
 local ks = {} for k in pairs(t) do ks[#ks+1] = k end table.sort(ks, function(a, b) return tostring(a) < tostring(b) end)
 print(#t, rawlen(t), table.concat(ks, ","))
+
+--== R272V_v5_A_B1_forward_revisit_pinned_forced_sorted
+--@ modes: forced
+local function mk(x) return function() return function() x[2]=3 end end end
+local t={}
+A=mk(t)
+t[1]=true
+B=mk(t)
+t.type=1 t.kind=2 t.label=3
+local keys={} for k in pairs(t) do keys[#keys+1]=tostring(k) end table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+print(#t,rawlen(t),table.concat(keys,","))
+
+--== R272V_v5_A_B1_direct_revisit_forced_sorted
+--@ modes: forced
+local function mk(x) return function() x[2]=3 end end
+local t={}
+A=mk(t)
+t[1]=true
+B=mk(t)
+t.type=1 t.kind=2 t.label=3
+local keys={} for k in pairs(t) do keys[#keys+1]=tostring(k) end table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+print(#t,rawlen(t),table.concat(keys,","))
+
+--== R272V_v5_A_B2_inert_suffix_t10_forced_sorted
+--@ modes: forced
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={}
+ out[#out+1]=function() t[10]=3 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  print(table.concat(keys,","))
+ end
+end
+
+--== R272V_v5_A_B2_inert_suffix_type4_forced_sorted
+--@ modes: forced
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={}
+ out[#out+1]=function() t.type=4 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  print(table.concat(keys,","))
+ end
+end
+
+--== R272V_v5_A_B2_live_suffix_q_forced_sorted
+--@ modes: forced
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={}
+ out[#out+1]=function() t["q"]=3 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  print(table.concat(keys,","))
+ end
+end
