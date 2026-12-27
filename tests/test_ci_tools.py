@@ -360,13 +360,20 @@ class WorkflowTools(unittest.TestCase):
                 for i, build in enumerate(points[-1]["builds"]):
                     self.assertEqual(build["samples"], [initial] * 3 + [1] * 5 + [0.375 + i / 8])
                     self.assertEqual(build["cpu_ratio"], (0.75, 1)[i])
-        # Skip the six extra refinement rounds when a build's three-round minimum already exceeds 10 s.
-        slow = [Mock(run=Mock(side_effect=[(0, b"a"), (11, b"a"), (12, b"a"), (13, b"a")])),
-                Mock(run=Mock(side_effect=[(0, b"a"), (0.5, b"a"), (0.5, b"a"), (0.5, b"a")]))]
-        builds, final = scale_r3.measure(slow, b"", True, None)
+        # Slow builds (> 10 s after three rounds) skip extra refinement while fast builds still take all nine samples.
+        mixed_speed = [Mock(run=Mock(side_effect=[(0, b"a"), (11, b"a"), (12, b"a"), (13, b"a")])),
+                       Mock(run=Mock(side_effect=[(0, b"a"), *[(0.5, b"a")] * 8, (0.4, b"a")]))]
+        builds, final = scale_r3.measure(mixed_speed, b"", True, None)
+        self.assertTrue(final)
+        self.assertEqual([len(b["samples"]) for b in builds], [3, 9])
+        self.assertEqual([b["cpu"] for b in builds], [11, 0.4])
+        # When every build exceeds 10 s, skip extra refinement for all of them.
+        all_slow = [Mock(run=Mock(side_effect=[(0, b"a"), (11, b"a"), (12, b"a"), (13, b"a")])),
+                    Mock(run=Mock(side_effect=[(0, b"a"), (10.5, b"a"), (11, b"a"), (12, b"a")]))]
+        builds, final = scale_r3.measure(all_slow, b"", True, None)
         self.assertTrue(final)
         self.assertEqual([len(b["samples"]) for b in builds], [3, 3])
-        self.assertEqual([b["cpu"] for b in builds], [11, 0.5])
+        self.assertEqual([b["cpu"] for b in builds], [11, 10.5])
 
     def test_scaling_family_configs(self):
         args = ["scale_r3.py", "--base", "base", "--candidates", "copy", "--families", "straight,deinline_methods"]
@@ -376,19 +383,52 @@ class WorkflowTools(unittest.TestCase):
             runner.return_value.run.return_value = (2, b"output")
             scale_r3.main()
             shard = Path("scale-0.json")
-            rows = json.loads(shard.read_text())["rows"]
+            data = json.loads(shard.read_text())
+            rows = data["rows"]
             self.assertEqual([(r["family"], r["config"]) for r in rows],
                              [("straight", "O2g0"), ("straight", "O1g2"),
                               ("deinline_methods", "O2g1"), ("deinline_methods", "O2g2")])
             self.assertEqual(scale_r3.report([shard]), 0)
+            # Verify series() records distinct serialized bytecode length and instruction word count.
+            for row in rows:
+                fam = FAMILIES[row["family"]]
+                opt, dbg = int(row["config"][1]), int(row["config"][3])
+                last = row["points"][-1]
+                bc = H.compile_src(fam.source(last["n"]), opt, dbg)
+                self.assertEqual(last["bytecode"], len(bc))
+                self.assertEqual(last["code_words"], sum(p.sizecode for p in Chunk(bc).protos))
+                self.assertNotEqual(last["code_words"], last["bytecode"])
+            # Verify series() also counts code_words after backward_chain on du.
+            stub = [Mock(run=Mock(return_value=(2, b"out"))), Mock(run=Mock(return_value=(2, b"out")))]
+            du_pt = series("du", 2, 0, stub, screen=True)["points"][0]
+            du_bc = backward_chain(H.compile_src(FAMILIES["du"].source(du_pt["n"]), 2, 0), du_pt["n"])
+            self.assertEqual(du_pt["bytecode"], len(du_bc))
+            self.assertEqual(du_pt["code_words"], sum(p.sizecode for p in Chunk(du_bc).protos))
+            self.assertNotEqual(du_pt["code_words"], du_pt["bytecode"])
+            # Legacy shards without code_words must fail schema validation clearly instead of KeyError.
+            legacy = Path("legacy.json")
+            legacy_data = json.loads(shard.read_text())
+            del legacy_data["rows"][0]["points"][0]["code_words"]
+            legacy.write_text(json.dumps(legacy_data))
+            with self.assertRaisesRegex(ValueError, "code_words"):
+                scale_r3.report([legacy])
+            # Mixed shards (one valid, one legacy) must also fail clearly.
+            shard0 = Path("mix-0.json")
+            shard1 = Path("mix-1.json")
+            shard0.write_text(json.dumps({**data, "rows": data["rows"][:2]}))
+            mixed_rows = json.loads(shard.read_text())["rows"][2:]
+            del mixed_rows[0]["points"][-1]["code_words"]
+            shard1.write_text(json.dumps({**data, "rows": mixed_rows}))
+            with self.assertRaisesRegex(ValueError, "code_words"):
+                scale_r3.report([shard0, shard1])
 
     def test_scaling_verdict(self):
         def check(times, sizes=(1, 2, 4), name="straight", base_sizes=(1, 2, 4), source=(1, 2, 4),
-                  bytecode=(1, 2, 4)):
-            points = [{"source": text, "bytecode": bc,
+                  code_words=(1, 2, 4)):
+            points = [{"source": text, "code_words": words,
                        "builds": [{"cpu": base, "bytes": ref},
                                   {"cpu": cpu, "bytes": size, "equal": size == ref}]}
-                      for base, cpu, size, ref, text, bc in zip((1, 2, 4), times, sizes, base_sizes, source, bytecode)]
+                      for base, cpu, size, ref, text, words in zip((1, 2, 4), times, sizes, base_sizes, source, code_words)]
             return verdict(points, 1, FAMILIES[name])[:2]
 
         self.assertEqual(check((1, 2, 4.4)), ("PASS", []))
@@ -399,14 +439,22 @@ class WorkflowTools(unittest.TestCase):
         self.assertEqual(check((1, 2, 4), (1, 4, 16), "dn", (1, 4, 16)), ("XFAIL", ["bytes"]))
         self.assertEqual(check((1, 2, 4), name="dn"), ("XPASS", []))
         self.assertEqual(check((1, 4, 16), name="dn"), ("FAIL", ["slope", "time", "class"]))
-        # Crossing JUMPX raises bytecode p to ~1.30, raising the CPU limit to bc_p + 0.15 (~1.45).
-        bc_jumpx = (100, 200, 605)
+        # Crossing JUMPX raises code_words p to ~1.30, raising the CPU limit to code_words_p + 0.15 (~1.45).
+        cw_jumpx = (100, 200, 605)
         for last_cpu, reasons in ((7.3, []), (7.6, ["class"])):
             times = (1, 2.4, last_cpu)
-            points = [{"source": s, "bytecode": bc,
+            points = [{"source": s, "code_words": words,
                        "builds": [{"cpu": t, "bytes": s}, {"cpu": t, "bytes": s, "equal": True}]}
-                      for t, s, bc in zip(times, (1, 2, 4), bc_jumpx)]
+                      for t, s, words in zip(times, (1, 2, 4), cw_jumpx)]
             self.assertEqual(verdict(points, 1, FAMILIES["guards"], identical=True)[:2],
+                             ("FAIL" if reasons else "PASS", reasons))
+        # Debug-table bloat (large bytecode bytes, linear code_words) must NOT raise the CPU floor above 1.30.
+        for last_cpu, reasons in ((6.0, []), (6.2, ["class"])):
+            times = (1, 2.4, last_cpu)
+            points = [{"source": s, "bytecode": bc, "code_words": s,
+                       "builds": [{"cpu": t, "bytes": s}, {"cpu": t, "bytes": s, "equal": True}]}
+                      for t, s, bc in zip(times, (1, 2, 4), (100, 200, 700))]
+            self.assertEqual(verdict(points, 1, FAMILIES["many_captured"], identical=True)[:2],
                              ("FAIL" if reasons else "PASS", reasons))
         # A quadratic source (p 2.0) raises the output-byte limit to 2.05: p 2.04 passes, p 2.06 fails.
         for size, reasons in ((1690, []), (1740, ["bytes"])):
@@ -455,6 +503,264 @@ class WorkflowTools(unittest.TestCase):
             with self.subTest(config=config):
                 chunk = Chunk(H.compile_src(family.source(family.cap), *config))
                 self.assertIn(OP["JUMPX"], {op for proto in chunk.protos for _, op, *_ in proto.code})
+
+    def test_scaling_code_words_floor_tight(self):
+        import math
+
+        # Only guards@16000 (JUMPX) should raise the CPU class floor above 1.30 at cap.
+        for name, family in FAMILIES.items():
+            ns = []
+            n = family.start
+            while n <= family.cap:
+                ns.append(n)
+                n *= 2
+            if len(ns) < 3:
+                continue
+            for opt, dbg in family.configs:
+                with self.subTest(family=name, config=f"O{opt}g{dbg}"):
+                    def words(size):
+                        bc = H.compile_src(family.source(size), opt, dbg)
+                        if name == "du":
+                            bc = backward_chain(bc, size)
+                        return sum(proto.sizecode for proto in Chunk(bc).protos)
+
+                    p = math.log2(words(ns[-1]) / words(ns[-3])) / 2
+                    if name == "guards":
+                        self.assertGreater(p + 0.15, 1.30)
+                    else:
+                        self.assertLessEqual(p + 0.15, 1.30)
+
+    def test_scaling_xfail_tags_documented(self):
+        import ast
+
+        def assert_tags_documented(source):
+            lines = source.splitlines()
+            tree = ast.parse(source)
+            assigns = [node for node in tree.body
+                       if isinstance(node, ast.Assign)
+                       and any(isinstance(t, ast.Name) and t.id == "FAMILIES" for t in node.targets)]
+            self.assertEqual(len(assigns), 1, "Expected one top-level FAMILIES dict assignment")
+            families_assign = assigns[0]
+            families_dict = families_assign.value
+            self.assertIsInstance(families_dict, ast.Dict)
+
+            def extract_issue(call):
+                self.assertIsInstance(call, ast.Call, f"Expected Family(...) call at line {call.lineno}")
+                self.assertTrue(isinstance(call.func, ast.Name) and call.func.id == "Family",
+                                f"Unrecognized FAMILIES entry call at line {call.lineno}")
+                self.assertFalse(any(isinstance(a, ast.Starred) for a in call.args),
+                                 f"Unpacked *args not allowed on Family call at line {call.lineno}")
+                self.assertFalse(any(kw.arg is None for kw in call.keywords),
+                                 f"Unpacked **kwargs not allowed on Family call at line {call.lineno}")
+                kw_issues = [kw.value for kw in call.keywords if kw.arg == "issue"]
+                pos_issue = call.args[3] if len(call.args) >= 4 else None
+                self.assertLessEqual(len(kw_issues) + int(pos_issue is not None), 1,
+                                     f"Duplicate issue argument at line {call.lineno}")
+                arg = kw_issues[0] if kw_issues else pos_issue
+                if arg is None:
+                    return None
+                if isinstance(arg, ast.Constant) and (
+                        arg.value is None or (isinstance(arg.value, int) and not isinstance(arg.value, bool))):
+                    return arg.value
+                self.fail(f"Unrecognized dynamic issue expression at line {call.lineno}")
+
+            def check_comment(lineno, issue, label):
+                self.assertGreaterEqual(lineno, 2, f"{label} (#{issue}) missing preceding comment line")
+                prev = lines[lineno - 2].strip()
+                token = rf"(?<!\d)#{issue}(?!\d)"
+                self.assertTrue(prev.startswith("#") and re.search(token, prev),
+                                f"{label} (#{issue}) needs an explanatory comment with exact #{issue} immediately above it")
+                body = re.sub(r"^[#\s:-]+|[\s:-]+$", "", re.sub(token, "", prev))
+                self.assertGreater(len(body), 10,
+                                   f"{label} (#{issue}) comment must explain why the tag stays")
+
+            seen_issues = set()
+            visited_family_calls = set()
+            for key, value in zip(families_dict.keys, families_dict.values):
+                if key is not None:
+                    self.assertTrue(isinstance(key, ast.Constant) and isinstance(key.value, str),
+                                    f"Expected literal string family key at line {key.lineno}")
+                    issue = extract_issue(value)
+                    visited_family_calls.add(id(value))
+                    if issue is not None:
+                        check_comment(key.lineno, issue, key.value)
+                        seen_issues.add(issue)
+                else:
+                    self.assertIsInstance(value, ast.DictComp,
+                                          f"Unrecognized unpacked expression in FAMILIES at line {value.lineno}")
+                    issue = extract_issue(value.value)
+                    visited_family_calls.add(id(value.value))
+                    if issue is not None:
+                        check_comment(value.lineno, issue, f"dictcomp@{value.lineno}")
+                        seen_issues.add(issue)
+
+            # Enforce single-dictionary convention across the entire module: reject any Family(...)
+            # call outside FAMILIES, any reference to Family outside its class definition and those
+            # visited calls, and any mutation/rebinding of FAMILIES (subscript, .update(), |=, etc.).
+            visited_family_names = {id(node.func) for node in ast.walk(families_dict)
+                                    if isinstance(node, ast.Call) and id(node) in visited_family_calls}
+            assign_target_ids = {id(t) for t in families_assign.targets}
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Name) and node.id == "Family":
+                    self.assertIn(id(node), visited_family_names,
+                                  f"Unexpected Family reference outside FAMILIES dict at line {node.lineno}")
+                elif isinstance(node, ast.Name) and node.id == "FAMILIES":
+                    if not isinstance(node.ctx, ast.Load):
+                        self.assertIn(id(node), assign_target_ids,
+                                      f"Unexpected FAMILIES write/rebinding at line {node.lineno}")
+                elif isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id == "FAMILIES":
+                    self.assertIsInstance(node.ctx, ast.Load,
+                                          f"Unexpected FAMILIES subscript mutation at line {node.lineno}")
+                elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "FAMILIES":
+                    self.assertIn(node.attr, {"items", "keys", "values", "get"},
+                                  f"Unexpected FAMILIES attribute access '.{node.attr}' at line {node.lineno}")
+            return seen_issues
+
+        source = (TESTS / "scale_r3.py").read_text()
+        allowed = {
+            "de": 273,
+            "dn": 41,
+            "nested_functions": 95,
+            **{f"inline{seed}": 64 for seed in range(5)},
+            "deinline_methods": 192,
+        }
+        tagged = {name: family.issue for name, family in FAMILIES.items() if family.issue is not None}
+        # Pin the exact allowed XFAIL tag set locally (no network/GitHub state lookup).
+        self.assertEqual(tagged, allowed)
+        self.assertEqual(assert_tags_documented(source), set(allowed.values()))
+
+        # Boundary positive checks on self-contained fixtures: 11-char compact and spaced explanations pass.
+        for label, fixture in (
+            ("compact_11", 'FAMILIES = {\n    #95: 0123456789a\n    "a": Family(f, 1, 2, 95),\n}\n'),
+            ("spaced_11", 'FAMILIES = {\n    # #95: 0123456789a\n    "a": Family(f, 1, 2, 95),\n}\n'),
+        ):
+            with self.subTest(positive=label):
+                self.assertEqual(assert_tags_documented(fixture), {95})
+
+        # Negative checks on self-contained fixtures: bypasses via comprehensions, argument unpacking,
+        # keyword issues, issue-number prefixes, short comments, and dynamic/unrecognized forms must fail.
+        for label, fixture in (
+            ("split_comprehension", (
+                'FAMILIES = {\n'
+                '    # #64: documented explanation for first four seeds\n'
+                '    **{f"inline{s}": Family(f, 1, 2, 64) for s in range(4)},\n'
+                '    **{f"inline{k}": Family(f, 1, 2, 64) for k in [4]},\n'
+                '}\n'
+            )),
+            ("overwrite_key", (
+                'FAMILIES = {\n'
+                '    # #41: documented explanation for dn\n'
+                '    "dn": Family(f, 1, 2, 41),\n'
+                '    **{"dn": Family(f, 1, 2, 41) for _ in [0]},\n'
+                '}\n'
+            )),
+            ("starred_args_literal", (
+                'FAMILIES = {\n'
+                '    "dn": Family(*(f, 1, 2, 41)),\n'
+                '}\n'
+            )),
+            ("starred_args_comp", (
+                'FAMILIES = {\n'
+                '    # #41: documented explanation for dn\n'
+                '    "dn": Family(f, 1, 2, 41),\n'
+                '    **{"dn": Family(*(f, 1, 2, 41)) for _ in [0]},\n'
+                '}\n'
+            )),
+            ("double_star_kwargs_literal", (
+                'FAMILIES = {\n'
+                '    "dn": Family(f, 1, 2, **{"issue": 41}),\n'
+                '}\n'
+            )),
+            ("double_star_kwargs_comp", (
+                'FAMILIES = {\n'
+                '    # #41: documented explanation for dn\n'
+                '    "dn": Family(f, 1, 2, 41),\n'
+                '    **{"dn": Family(f, 1, 2, **{"issue": 41 if i else None}) for i in [1]},\n'
+                '}\n'
+            )),
+            ("keyword_issue_uncommented", (
+                'FAMILIES = {\n'
+                '    "cb": Family(f, 1, 2, issue=11),\n'
+                '}\n'
+            )),
+            ("wrong_issue_prefix", (
+                'FAMILIES = {\n'
+                '    # #410: wrong issue number prefix explanation\n'
+                '    "dn": Family(f, 1, 2, 41),\n'
+                '}\n'
+            )),
+            ("compact_too_short", (
+                'FAMILIES = {\n'
+                '    #95: too short\n'
+                '    "a": Family(f, 1, 2, 95),\n'
+                '}\n'
+            )),
+            ("compact_boundary_10", (
+                'FAMILIES = {\n'
+                '    #95: 0123456789\n'
+                '    "a": Family(f, 1, 2, 95),\n'
+                '}\n'
+            )),
+            ("spaced_boundary_10", (
+                'FAMILIES = {\n'
+                '    # #95: 0123456789\n'
+                '    "a": Family(f, 1, 2, 95),\n'
+                '}\n'
+            )),
+            ("tab_boundary_10", (
+                'FAMILIES = {\n'
+                '    #95:\t0123456789\n'
+                '    "a": Family(f, 1, 2, 95),\n'
+                '}\n'
+            )),
+            ("post_dict_subscript", (
+                'FAMILIES = {\n'
+                '    # #64: documented explanation for first four seeds\n'
+                '    **{f"inline{s}": Family(f, 1, 2, 64) for s in range(4)},\n'
+                '}\n'
+                'FAMILIES["inline4"] = Family(f, 1, 2, issue=64)\n'
+            )),
+            ("post_dict_update", (
+                'FAMILIES = {\n'
+                '    # #41: documented explanation for dn\n'
+                '    "dn": Family(f, 1, 2, 41),\n'
+                '}\n'
+                'FAMILIES.update({"dn": Family(f, 1, 2, 41)})\n'
+            )),
+            ("post_dict_ior", (
+                'FAMILIES = {\n'
+                '    # #41: documented explanation for dn\n'
+                '    "dn": Family(f, 1, 2, 41),\n'
+                '}\n'
+                'FAMILIES |= {"dn": Family(f, 1, 2, 41)}\n'
+            )),
+            ("family_alias_helper", (
+                'def make(): return Family(f, 1, 2, 41)\n'
+                'FAMILIES = {\n'
+                '    # #41: documented explanation for dn\n'
+                '    "dn": Family(f, 1, 2, 41),\n'
+                '}\n'
+            )),
+            ("terse_comment", (
+                'FAMILIES = {\n'
+                '    # #41\n'
+                '    "dn": Family(f, 1, 2, 41),\n'
+                '}\n'
+            )),
+            ("dynamic_issue", (
+                'FAMILIES = {\n'
+                '    **{k: Family(f, 1, 2, 97 if k == "x" else None) for k in ("x",)},\n'
+                '}\n'
+            )),
+            ("unrecognized_unpack", (
+                'FAMILIES = {\n'
+                '    **extra_families,\n'
+                '}\n'
+            )),
+        ):
+            with self.subTest(negative=label):
+                with self.assertRaises(AssertionError):
+                    assert_tags_documented(fixture)
 
     def test_suite_stats(self):
         report = subprocess.check_output([sys.executable, TESTS / "suite_stats.py"], text=True)

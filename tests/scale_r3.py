@@ -174,21 +174,24 @@ class Family:
 # Size limits, not timeouts. Some compiler limits are much lower than the
 # size needed for seconds of CPU (registers, active locals, parser depth).
 FAMILIES = {
-    "cb": Family(cb, 250, 4000, 11),
-    "db": Family(lambda n: folded(n, "if c then"), 250, 8000, 29),
-    "de": Family(de, 125, 2000, 32),
+    "cb": Family(cb, 250, 4000),
+    "db": Family(lambda n: folded(n, "if c then"), 250, 8000),
+    # #273: residual slope straddles 1.30, A/A fails on both builds, v17 is ~6x faster than v16j; follows #32.
+    "de": Family(de, 125, 2000, 273),
     "du": Family(lambda n: "print(#{function() end})", 2048, 32768),
+    # #41: O2g0 nested function chain still tracks a known de-inline/nesting scaling issue.
     "dn": Family(dn, 4, 32, 41),
     "dq": Family(lambda n: 'local s = "' + "ab" * (n // 2) + '"\nprint(#s, string.sub(s, 1, 3))', 4000, 64000),
     "ds": Family(lambda n: folded(n, "do"), 250, 32000),
     "dv": Family(dv, 32, 512),
     "straight": Family(lambda n: "local function f(t)\n" + "t.x += 1\n" * n + "end\nreturn f", 256, 32768),
-    "locals": Family(stress.do_blocks, 128, 4096, 108),
+    "locals": Family(stress.do_blocks, 128, 4096),
     "nested_if": Family(stress.source_nesting_locals, 12, 192),
     "elseif": Family(stress.elseif_chain, 50, 800),
     "logic": Family(stress.and_chain, 32, 512),
     "concat": Family(lambda n: "local x = ...\nreturn " + " .. ".join(["x"] * n), 15, 240),
     "closures": Family(stress.many_closures, 64, 2048),
+    # #95 (accepted limitation, closed not planned): nested function indentation grows output bytes super-linearly (p ~ 1.73, shared with stable).
     "nested_functions": Family(lambda n: "return function()\n" * n + "return 1\n" + "end\n" * n, 8, 128, 95),
     # Crosses the 16-bit jump range at the cap, so the compiler inserts JUMPX trampolines (#58).
     "guards": Family(lambda n: stress.guards_plain("while", n), 125, 16000),
@@ -197,8 +200,8 @@ FAMILIES = {
         f"function t.f{i}(x) return x + {i} end\n" for i in range(n)) + "return t", 128, 4096),
     "constants": Family(lambda n: "".join(f"print('constant{i}')\n" for i in range(n)), 256, 65536),
     "expression": Family(lambda n: "return " + "f(" * n + "x" + ")" * n, 12, 192),
-    **{kind: Family(lambda n, k=kind: table(n, k), 256, 65536, 97 if kind == "mixed" else None)
-       for kind in ("array", "hash", "mixed")},
+    **{kind: Family(lambda n, k=kind: table(n, k), 256, 65536) for kind in ("array", "hash", "mixed")},
+    # #64: inline0..4 O1g2 p ~ 1.27-1.34 (A/A gate 51998467024 inline0 1.328/1.330, ratios 2.01 -> 2.47 -> 2.56).
     **{f"inline{seed}": Family(lambda n, s=seed: inline(n, s), 16, 128, 64) for seed in range(5)},
     "concat_calls": Family(lambda n: "local f = ...\nreturn " + " .. ".join(f"f({i})" for i in range(n)), 12, 192),
     "upvalues": Family(upvalues, 12, 192),
@@ -217,6 +220,7 @@ FAMILIES = {
         f"if x == {i} then return {i} end\n" for i in range(n)) + "return -1", 64, 1024),
     "nested_captures": Family(nested_captures, 64, 1024),
     "many_captured": Family(many_captured, 12, 192),
+    # #192: whole-chunk de-inlining retry tracking for O2g1/O2g2 method modules.
     "deinline_methods": Family(deinline_methods, 32, 512, 192, configs=((2, 1), (2, 2))),
     "split_setlist": Family(split_setlist, 250, 1000, configs=((1, 1), (2, 1))),
     "split_setlist_tail": Family(split_setlist_tail, 5000, 20000, configs=((1, 1), (2, 1))),
@@ -270,22 +274,25 @@ def measure(runners, bc, at_cap, previous_cpu):
     samples = [[] for _ in runners]
     outputs = [runner.run(bc)[1] for runner in runners]  # Warm-up, excluded from minima.
 
-    def run_round():
-        for i in order:
+    def run_round(active):
+        for i in active:
             cpu, output = runners[i].run(bc)
             samples[i].append(cpu)
             if outputs[i] != output:
                 raise ValueError("Unstable decompiler output")
-        order.append(order.pop(0))
+        active.append(active.pop(0))
 
     for _ in range(3):
-        run_round()
+        run_round(order)
     # Freeze the stopping decision before refining the final minima.
     cpu = min(samples[0])
     final = at_cap or (previous_cpu is not None and (cpu >= 2 or cpu * (cpu / previous_cpu) > 4))
-    if final and max(min(times) for times in samples) <= 10:
-        for _ in range(6):
-            run_round()
+    if final:
+        # Keep refining fast builds even when a slow base (> 10 s) skips extra rounds.
+        fast = [i for i in order if min(samples[i]) <= 10]
+        if fast:
+            for _ in range(6):
+                run_round(fast)
     builds = [{"cpu": min(times), "samples": times, "bytes": len(text), "equal": text == outputs[0],
                "sha256": hashlib.sha256(text).hexdigest()} for times, text in zip(samples, outputs)]
     return builds, final
@@ -310,7 +317,9 @@ def series(name, opt, debug, runners, screen):
             for current, previous in zip(builds, points[-1]["builds"]):
                 for key in ("cpu", "bytes"):
                     current[key + "_ratio"] = current[key] / previous[key]
-        points.append({"n": n, "bytecode": len(bc), "source": len(source.encode()), "builds": builds})
+        code_words = sum(proto.sizecode for proto in Chunk(bc).protos)
+        points.append({"n": n, "bytecode": len(bc), "code_words": code_words,
+                       "source": len(source.encode()), "builds": builds})
         if final:
             break
         n *= 2
@@ -336,9 +345,10 @@ def verdict(points, index, family, identical=False):
     if not last[index]["equal"] and delta > 0.15 and (inc > 1.05 * base_inc or delta > 0.5):
         failures.append("bytes-slope")
     relative = bool(failures)
-    # CPU may grow like the compiled bytecode itself (crossing Luau's JUMPX threshold adds trampolines to each guard).
-    bytecode = math.log2(points[-1]["bytecode"] / points[-3]["bytecode"]) / 2
-    if candidate > max(LIMIT[family.expected], bytecode + 0.15):
+    # CPU may grow like the compiled instruction stream (crossing Luau's JUMPX threshold adds JUMPX trampolines for
+    # long jumps; exclude g2 debug info so debug-table encoding steps do not inflate the floor).
+    code_words = math.log2(points[-1]["code_words"] / points[-3]["code_words"]) / 2
+    if candidate > max(LIMIT[family.expected], code_words + 0.15):
         failures.append("class")
     # Output may grow like the source text itself (nested_if indents one tab per level, so its source is quadratic).
     source = math.log2(points[-1]["source"] / points[-3]["source"]) / 2
@@ -359,6 +369,11 @@ def report(files):
     if (any(s["builds"] != builds or s["names"] != shards[0]["names"] for s in shards)
             or len(rows) != len(expected) or {(r["family"], r["config"]) for r in rows} != expected):
         raise ValueError("Missing, duplicate or incompatible scaling results")
+    if any("code_words" not in point or isinstance(point["code_words"], bool)
+           or not isinstance(point["code_words"], int) or point["code_words"] <= 0
+           for row in rows for point in row["points"]):
+        raise ValueError("Incompatible or legacy scaling shard missing positive 'code_words'; "
+                         "remeasure or report with its matching revision")
     failed = False
     lines = []
     for index in range(1, len(builds)):
