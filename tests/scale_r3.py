@@ -176,9 +176,10 @@ class Family:
 FAMILIES = {
     "cb": Family(cb, 250, 4000),
     "db": Family(lambda n: folded(n, "if c then"), 250, 8000),
-    "de": Family(de, 125, 2000),
+    # #273: residual slope straddles 1.30, A/A fails on both builds, v17 is ~6x faster than v16j; follows #32.
+    "de": Family(de, 125, 2000, 273),
     "du": Family(lambda n: "print(#{function() end})", 2048, 32768),
-    # #41: O2g0 nested tail-call chain still tracks a known de-inline/nesting scaling issue.
+    # #41: O2g0 nested function chain still tracks a known de-inline/nesting scaling issue.
     "dn": Family(dn, 4, 32, 41),
     "dq": Family(lambda n: 'local s = "' + "ab" * (n // 2) + '"\nprint(#s, string.sub(s, 1, 3))', 4000, 64000),
     "ds": Family(lambda n: folded(n, "do"), 250, 32000),
@@ -200,7 +201,7 @@ FAMILIES = {
     "constants": Family(lambda n: "".join(f"print('constant{i}')\n" for i in range(n)), 256, 65536),
     "expression": Family(lambda n: "return " + "f(" * n + "x" + ")" * n, 12, 192),
     **{kind: Family(lambda n, k=kind: table(n, k), 256, 65536) for kind in ("array", "hash", "mixed")},
-    # #64 (reopen pending): inline0..4 O1g2 p ~ 1.27-1.34 (A/A gate 51998467024 inline0 1.328/1.330, ratios 2.01 -> 2.47 -> 2.56).
+    # #64: inline0..4 O1g2 p ~ 1.27-1.34 (A/A gate 51998467024 inline0 1.328/1.330, ratios 2.01 -> 2.47 -> 2.56).
     **{f"inline{seed}": Family(lambda n, s=seed: inline(n, s), 16, 128, 64) for seed in range(5)},
     "concat_calls": Family(lambda n: "local f = ...\nreturn " + " .. ".join(f"f({i})" for i in range(n)), 12, 192),
     "upvalues": Family(upvalues, 12, 192),

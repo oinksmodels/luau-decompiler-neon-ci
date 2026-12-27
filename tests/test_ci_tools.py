@@ -457,6 +457,10 @@ class WorkflowTools(unittest.TestCase):
                 self.assertIsInstance(call, ast.Call, f"Expected Family(...) call at line {call.lineno}")
                 self.assertTrue(isinstance(call.func, ast.Name) and call.func.id == "Family",
                                 f"Unrecognized FAMILIES entry call at line {call.lineno}")
+                self.assertFalse(any(isinstance(a, ast.Starred) for a in call.args),
+                                 f"Unpacked *args not allowed on Family call at line {call.lineno}")
+                self.assertFalse(any(kw.arg is None for kw in call.keywords),
+                                 f"Unpacked **kwargs not allowed on Family call at line {call.lineno}")
                 kw_issues = [kw.value for kw in call.keywords if kw.arg == "issue"]
                 pos_issue = call.args[3] if len(call.args) >= 4 else None
                 self.assertLessEqual(len(kw_issues) + int(pos_issue is not None), 1,
@@ -475,7 +479,7 @@ class WorkflowTools(unittest.TestCase):
                 token = rf"(?<!\d)#{issue}(?!\d)"
                 self.assertTrue(prev.startswith("#") and re.search(token, prev),
                                 f"{label} (#{issue}) needs an explanatory comment with exact #{issue} immediately above it")
-                body = re.sub(token, "", prev[1:]).strip(" :-")
+                body = re.sub(token, "", prev).lstrip("# :-").rstrip(" :-")
                 self.assertGreater(len(body), 10,
                                    f"{label} (#{issue}) comment must explain why the tag stays")
 
@@ -499,6 +503,7 @@ class WorkflowTools(unittest.TestCase):
 
         source = (TESTS / "scale_r3.py").read_text()
         allowed = {
+            "de": 273,
             "dn": 41,
             "nested_functions": 95,
             **{f"inline{seed}": 64 for seed in range(5)},
@@ -509,40 +514,104 @@ class WorkflowTools(unittest.TestCase):
         self.assertEqual(tagged, allowed)
         self.assertEqual(assert_tags_documented(source), set(allowed.values()))
 
-        # Negative checks: split uncommented comprehension, overwritten key, keyword issue without comment,
-        # wrong issue prefix, terse comment without explanation, and dynamic/unrecognized tagged forms must all fail.
-        inline_line = '**{f"inline{seed}": Family(lambda n, s=seed: inline(n, s), 16, 128, 64) for seed in range(5)},'
-        for label, mutated in (
-            ("split_comprehension", source.replace(
-                inline_line,
-                inline_line.replace("range(5)", "range(4)") + "\n"
-                '    **{f"inline{k}": Family(lambda n, s=k: inline(n, s), 16, 128, 64) for k in [4]},',
+        # Boundary positive checks on self-contained fixtures: 11-char compact and spaced explanations pass.
+        for label, fixture in (
+            ("compact_11", 'FAMILIES = {\n    #95: 0123456789a\n    "a": Family(f, 1, 2, 95),\n}\n'),
+            ("spaced_11", 'FAMILIES = {\n    # #95: 0123456789a\n    "a": Family(f, 1, 2, 95),\n}\n'),
+        ):
+            with self.subTest(positive=label):
+                self.assertEqual(assert_tags_documented(fixture), {95})
+
+        # Negative checks on self-contained fixtures: bypasses via comprehensions, argument unpacking,
+        # keyword issues, issue-number prefixes, short comments, and dynamic/unrecognized forms must fail.
+        for label, fixture in (
+            ("split_comprehension", (
+                'FAMILIES = {\n'
+                '    # #64: documented explanation for first four seeds\n'
+                '    **{f"inline{s}": Family(f, 1, 2, 64) for s in range(4)},\n'
+                '    **{f"inline{k}": Family(f, 1, 2, 64) for k in [4]},\n'
+                '}\n'
             )),
-            ("overwrite_key", source.replace(
-                '"dn": Family(dn, 4, 32, 41),',
-                '"dn": Family(dn, 4, 32, 41),\n    **{"dn": Family(dn, 4, 32, 41) for _ in [0]},',
+            ("overwrite_key", (
+                'FAMILIES = {\n'
+                '    # #41: documented explanation for dn\n'
+                '    "dn": Family(f, 1, 2, 41),\n'
+                '    **{"dn": Family(f, 1, 2, 41) for _ in [0]},\n'
+                '}\n'
             )),
-            ("keyword_issue", source.replace(
-                '"cb": Family(cb, 250, 4000),',
-                '"cb": Family(cb, 250, 4000, issue=11),',
+            ("starred_args_literal", (
+                'FAMILIES = {\n'
+                '    "dn": Family(*(f, 1, 2, 41)),\n'
+                '}\n'
             )),
-            ("wrong_issue_prefix", source.replace("# #41:", "# #410:")),
-            ("terse_comment", re.sub(r"# #41:.*", "# #41", source, count=1)),
-            ("dynamic_issue", source.replace(
-                'for kind in ("array", "hash", "mixed")},',
-                'for kind in ("array", "hash", "mixed")},\n'
-                '    **{k: Family(cb, 250, 4000, 97 if k == "x" else None) for k in ("x",)},',
+            ("starred_args_comp", (
+                'FAMILIES = {\n'
+                '    # #41: documented explanation for dn\n'
+                '    "dn": Family(f, 1, 2, 41),\n'
+                '    **{"dn": Family(*(f, 1, 2, 41)) for _ in [0]},\n'
+                '}\n'
             )),
-            ("unrecognized_unpack", source.replace(
-                'for kind in ("array", "hash", "mixed")},',
-                'for kind in ("array", "hash", "mixed")},\n'
-                '    **extra_families,',
+            ("double_star_kwargs_literal", (
+                'FAMILIES = {\n'
+                '    "dn": Family(f, 1, 2, **{"issue": 41}),\n'
+                '}\n'
+            )),
+            ("double_star_kwargs_comp", (
+                'FAMILIES = {\n'
+                '    # #41: documented explanation for dn\n'
+                '    "dn": Family(f, 1, 2, 41),\n'
+                '    **{"dn": Family(f, 1, 2, **{"issue": 41 if i else None}) for i in [1]},\n'
+                '}\n'
+            )),
+            ("keyword_issue_uncommented", (
+                'FAMILIES = {\n'
+                '    "cb": Family(f, 1, 2, issue=11),\n'
+                '}\n'
+            )),
+            ("wrong_issue_prefix", (
+                'FAMILIES = {\n'
+                '    # #410: wrong issue number prefix explanation\n'
+                '    "dn": Family(f, 1, 2, 41),\n'
+                '}\n'
+            )),
+            ("compact_too_short", (
+                'FAMILIES = {\n'
+                '    #95: too short\n'
+                '    "a": Family(f, 1, 2, 95),\n'
+                '}\n'
+            )),
+            ("compact_boundary_10", (
+                'FAMILIES = {\n'
+                '    #95: 0123456789\n'
+                '    "a": Family(f, 1, 2, 95),\n'
+                '}\n'
+            )),
+            ("spaced_boundary_10", (
+                'FAMILIES = {\n'
+                '    # #95: 0123456789\n'
+                '    "a": Family(f, 1, 2, 95),\n'
+                '}\n'
+            )),
+            ("terse_comment", (
+                'FAMILIES = {\n'
+                '    # #41\n'
+                '    "dn": Family(f, 1, 2, 41),\n'
+                '}\n'
+            )),
+            ("dynamic_issue", (
+                'FAMILIES = {\n'
+                '    **{k: Family(f, 1, 2, 97 if k == "x" else None) for k in ("x",)},\n'
+                '}\n'
+            )),
+            ("unrecognized_unpack", (
+                'FAMILIES = {\n'
+                '    **extra_families,\n'
+                '}\n'
             )),
         ):
-            with self.subTest(mutation=label):
-                self.assertNotEqual(mutated, source)
+            with self.subTest(negative=label):
                 with self.assertRaises(AssertionError):
-                    assert_tags_documented(mutated)
+                    assert_tags_documented(fixture)
 
     def test_suite_stats(self):
         report = subprocess.check_output([sys.executable, TESTS / "suite_stats.py"], text=True)

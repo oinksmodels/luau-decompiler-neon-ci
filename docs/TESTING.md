@@ -699,10 +699,10 @@ source text's own byte exponent plus 0.05 is higher, that becomes the
 output-byte limit: `nested_if` indents its source one tab per level, as the
 output does, so faithful output grows quadratically. The margin is small
 because byte counts are deterministic. Known class or byte exceptions are
-marked XFAIL with an issue (#41, #64, #95 and #192), each with an
+marked XFAIL with an issue (#41, #64, #95, #192 and #273), each with an
 explanatory comment immediately above its entry in `tests/scale_r3.py`.
-Scaling XFAIL tags must name an open issue; the only exceptions are #64
-(reopen pending) and #95 (accepted limitation, closed not planned). They do
+Scaling XFAIL tags must name an open issue; the only exception is #95
+(accepted limitation, closed not planned). They do
 not excuse new relative regressions. XPASS means the limits now hold. Check
 both configurations before closing the issue and removing the exception. A
 relative regression doesn't block promotion automatically. The lead weighs it
