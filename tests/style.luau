@@ -5887,8 +5887,9 @@ for _,v in out do
 end
 
 --== S272V_v13_suffix_path_order_qj
--- v17.1 D1 (v12 review S1): on the suffix path (an outer `t` makes the `t2` local's split unknown, Printer.mayBeTaken),
--- the suffix-only keys of a closure are visited in store order and the latest is bracketed.
+-- v17.1 D1 (v12 review S1; v14): the outer `t` makes the printer name the loop table `t2`, and it reassigns that local
+-- for the second table (Printer.shapeDry records the exact binding): one printed local, its closure's keys visited in
+-- store order and the latest bracketed.
 --@ configs: O1g2 O2g2
 --@ present: t2["j"] = 4
 --@ present: t2.q = 3

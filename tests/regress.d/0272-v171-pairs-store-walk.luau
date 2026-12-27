@@ -3663,3 +3663,39 @@ for j = 1, 2 do
  out[#out + 1] = t
 end
 print(#out[1],rawlen(out[1]))
+
+--== R272V_v14_NB1_c_tmp_capture_closure_stores
+-- v14 (Opus v13_verify): a nested local capture in an if arm, exact printed bindings (Printer.shapeDry).
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ end
+ if j==9 then local tmp=j+1 out[#out+1]=function() return tmp end end
+ local x={a=1}
+ out[#out+1]=function() x.q=3 x.j=4 end
+end
+for _,v in out do if type(v)=="table" then local keys={} for k in pairs(v) do keys[#keys+1]=tostring(k) end print(table.concat(keys,","),#v,rawlen(v)) end end
+for _,v in out do if type(v)=="function" then v() end end
+for _,v in out do if type(v)=="table" then local keys={} for k in pairs(v) do keys[#keys+1]=tostring(k) end print(table.concat(keys,","),#v,rawlen(v)) end end
+
+--== R272V_v14_NB1_d_tmp_capture_lengths
+-- v14 (Opus v13_verify): a nested local capture in an if arm, exact printed bindings (Printer.shapeDry).
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ if j==9 then t[(1)]=1 end
+ for i=1,2 do if j==9 then t[i]=i end end
+ rawset(t,2,true)
+ end
+ if j==9 then local tmp=j+1 out[#out+1]=function() return tmp end end
+ local x={a=1}
+ x[1]=1 x[2]=2
+ out[#out+1]=x
+end
+for _,v in out do if type(v)=="table" then local keys={} for k in pairs(v) do keys[#keys+1]=tostring(k) end print(table.concat(keys,","),#v,rawlen(v)) end end
+for _,v in out do if type(v)=="function" then v() end end
+for _,v in out do if type(v)=="table" then local keys={} for k in pairs(v) do keys[#keys+1]=tostring(k) end print(table.concat(keys,","),#v,rawlen(v)) end end
