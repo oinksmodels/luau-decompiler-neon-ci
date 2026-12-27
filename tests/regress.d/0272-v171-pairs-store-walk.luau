@@ -1700,7 +1700,30 @@ for _,v in out do
  end
 end
 
--- Forced-only sorted-key twins of the 22 normal/roblox-scoped #14 cases above: forced mode loses only pairs order
+-- Round 8 (PR #47 v7 review): prefix bracketing leaves room for the suffix's new key (Astra: two prefix keys
+-- bracketed, three plus the suffix key still encode as B = 3).
+--== R272V_v8_A_B1_three_keys_two_prefix_brackets
+-- Forced fails O1g0-O2g2 on v16j, bd6f5f5 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ out[#out+1]=function() t["z"]=5 end
+ out[#out+1]=function() t["w"]=6 end
+ t={}
+ out[#out+1]=function() return t end
+ t["q"]=3
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+
+-- Forced-only sorted-key twins of the 23 normal/roblox-scoped #14 cases above: forced mode loses only pairs order
 -- there, so sorting the keys must make every other observable match.
 
 --== R272V_v3_A2_t10_type_kind_label_forced_sorted
@@ -2089,6 +2112,26 @@ for i=1,2 do
  t={}
  out[#out+1]=function() return t end
  t={}
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  print(table.concat(keys,","))
+ end
+end
+
+--== R272V_v8_A_B1_three_keys_two_prefix_brackets_forced_sorted
+--@ modes: forced
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ out[#out+1]=function() t["z"]=5 end
+ out[#out+1]=function() t["w"]=6 end
+ t={}
+ out[#out+1]=function() return t end
+ t["q"]=3
 end
 for _,v in out do
  if type(v)=="table" then

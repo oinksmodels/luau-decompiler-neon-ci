@@ -14756,7 +14756,7 @@ end
 -- closures capturing r (their nested stores through the upvalue, Printer:shapeUpvalResolve) and an inlined call's
 -- statements storing into r, in visit order. New identifier keys go to onNew, array stores to onArr. loops: the
 -- numeric loops around x ({ reg, bound }, innermost last). Returns true when the prediction is unknown: another
--- write or a non-identifier store of r in an inlined call, or the work budget is spent. occ(c, u) registers closure
+-- write or a store of r with a non-constant-string key in an inlined call, or the work budget is spent. occ(c, u) registers closure
 -- occurrence c's upvalue u (its marks: Printer.shapeOcc).
 function Printer.shapeNestedEvents(self, p, x, m, r, eventsAt, keyStores, namedKeys, visited, occ, budget, onNew,
 	onArr, loops)
@@ -14928,12 +14928,12 @@ function Printer.shapeSuffixEvents(self, p, flat, m, last, r, eventsAt, budget, 
 	-- flat[m] itself (its targets and nested events) was walked before the write was classified
 	for j = m + 1, #flat do
 		local x = flat[j]
+		local headerDone = x.t == "fornum" or x.t == "forin"
+		if headerDone and (nested(x, j) or second == "stored") then
+			return true, arr, suffixKeys
+		end
 		if Printer.bindsReg(x, r) then
 			break -- r is dead from here on (as in the walk): no later store is this table's
-		end
-		local headerDone = x.t == "fornum" or x.t == "forin"
-		if headerDone and nested(x, j) then
-			return true, arr, suffixKeys
 		end
 		for _, tg in x.targets or EMPTY_LIST do
 			if tg.t == "reg" and tg.r == r then
@@ -14984,7 +14984,7 @@ function Printer:shapeHashBrackets(keyOrder, keyStores, named, ntB, marks, pinne
 	end
 	local picked = {}
 	for n = #keyOrder, 1, -1 do
-		if named - #picked <= fits then
+		if named - #picked + extra <= fits then -- v8 (review): room for the suffix's new keys too
 			break
 		end
 		local key = keyOrder[n]
@@ -16738,10 +16738,13 @@ function Printer:functionBody(p, fctx)
 				end
 				-- #272: likewise bracket identifier stores that over-predict the hash part. A suffix key stays printed
 				-- (pinned): the hash size must hold both with it (one printed local) and without it (two).
-				if keyOrder and not unmodeled and shapeArr == (tv.ntAux or 0) and encodedHashSize(namedHash) > (tv.ntB or 0) then
+				if keyOrder and not unmodeled and shapeArr == (tv.ntAux or 0) and (encodedHashSize(namedHash) > (tv.ntB or 0)
+					or (suffixNew > 0 and encodedHashSize(namedHash + suffixNew) ~= (tv.ntB or 0))) then
 					namedHash = self:shapeHashBrackets(keyOrder, keyStores, namedHash, tv.ntB or 0, occSet, suffixKeys,
 						suffixNew)
-				elseif suffixNew > 0 and encodedHashSize(namedHash + suffixNew) ~= encodedHashSize(namedHash) then
+				end
+				-- v7/v8: whichever local the printer keeps, the suffix's new keys must not change the encoded size
+				if suffixNew > 0 and encodedHashSize(namedHash + suffixNew) ~= encodedHashSize(namedHash) then
 					unmodeled = true
 				end
 				if not shapeOnly then
