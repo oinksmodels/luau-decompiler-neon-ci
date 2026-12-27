@@ -1425,7 +1425,190 @@ for _,v in out do
  end
 end
 
--- Forced-only sorted-key twins of the 14 normal/roblox-scoped #14 cases above: forced mode loses only pairs order
+-- Round 6 (auditor shape_hunt on PR #47 v4/v5): a register-reassigned local whose later (nested) array stores are
+-- this local's in TableShape: modeled in visit order and parenthesized, never padded.
+--== AUD_S4434m_reassign_nested_array_fill
+-- auditor shape_hunt seed 4434 (minimal): value/x/y/level on the first table, then the local is reassigned to a fresh {}
+-- that a nested function fills (x, a numeric loop and a numeric store) and calls. PR #47 v4/v5 reserve
+-- `{_ = nil, _ = nil, _ = nil}` for the FIRST table at O1g0-O2g2; v16j passes everything, main fails only O2 (#272 class).
+-- Forced fails O1g0-O2g2 on v16j, bd67929 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out = {}
+local flag = false
+local n = 2
+for j = 1, 2 do
+	local t = {}
+	out[#out + 1] = t
+	t.value = true t.x = 2 t.y = 2 t.level = flag
+	t = {}
+	local function put() t.x = n for i = 1, 1 do t[(i)] = i end t[(2)] = 1 end
+	put()
+end
+for _, v in out do local o = {} for k in pairs(v) do o[#o + 1] = tostring(k) end print(table.concat(o, ","), #v, rawlen(v)) end
+
+--== AUD_SH_1307
+-- Forced fails O1g0-O2g2 on v16j, bd67929 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out = {}
+local flag = false
+local n = 3
+local function mk(x) return function() x[(4)] = 1 end end
+local function show(tag, v)
+	local o = {}
+	for k in pairs(v) do o[#o + 1] = tostring(k) end
+	print(tag, table.concat(o, ","), #v, rawlen(v))
+end
+local j = 0
+repeat
+	j += 1
+	local t = {}
+	out[#out + 1] = t
+	t.value = 1 t.kind = 1 t.h = flag
+	t.kind = true
+	t[11] = 1
+	t = {}
+	out[#out + 1] = function() t.value = "s" end
+	out[#out + 1] = t
+until j >= 2
+for i, v in out do if type(v) == "table" then show(i, v) end end
+for _, v in out do if type(v) == "function" then v() end end
+for i, v in out do if type(v) == "table" then show(i, v) end end
+
+--== AUD_SH_2831
+-- Forced fails O1g0-O2g2 on v16j, bd67929 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out = {}
+local flag = true
+local n = 2
+local function mk(x) return function() for i = 1, n do x[i] = i end end end
+local function show(tag, v)
+	local o = {}
+	for k in pairs(v) do o[#o + 1] = tostring(k) end
+	print(tag, table.concat(o, ","), #v, rawlen(v))
+end
+local j = 0
+repeat
+	j += 1
+	local t = {}
+	out[#out + 1] = t
+	t.parent = flag t.y = 1 t.flag = 2 t.type = true
+	if flag then t.y = 1 end
+	out[#out + 1] = function() return t end
+	t = {}
+	out[#out + 1] = t
+	local function put() t.parent, t.y = 2, true t.y = 1 end
+	put()
+	out[#out + 1] = t
+until j >= 2
+for i, v in out do if type(v) == "table" then show(i, v) end end
+for _, v in out do if type(v) == "function" then v() end end
+for i, v in out do if type(v) == "table" then show(i, v) end end
+
+--== AUD_SH_4434
+-- Forced fails O1g0-O2g2 on v16j, bd67929 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out = {}
+local flag = false
+local n = 2
+local function show(tag, v)
+	local o = {}
+	for k in pairs(v) do o[#o + 1] = tostring(k) end
+	print(tag, table.concat(o, ","), #v, rawlen(v))
+end
+for j = 1, 2 do
+	local t = {}
+	out[#out + 1] = t
+	t.value = true t.x = 2 t.y = 2 t.level = flag
+	t["value"] = n
+	t = {}
+	out[#out + 1] = t
+	local function put() t.x = n for i = 1, 1 do t[(i)] = i end t[(2)] = 1 end
+	put()
+	out[#out + 1] = t
+end
+for i, v in out do if type(v) == "table" then show(i, v) end end
+for _, v in out do if type(v) == "function" then v() end end
+for i, v in out do if type(v) == "table" then show(i, v) end end
+
+--== AUD_SH_7162
+-- Forced fails O1g0-O2g2 on v16j, bd67929 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out = {}
+local flag = false
+local n = 4
+local function show(tag, v)
+	local o = {}
+	for k in pairs(v) do o[#o + 1] = tostring(k) end
+	print(tag, table.concat(o, ","), #v, rawlen(v))
+end
+for j = 1, 2 do
+	local t = {}
+	out[#out + 1] = t
+	t.state = "s" t.count = flag t.level = 1 t.title = 2 t.kind = "s"
+	out[#out + 1] = function() if flag then t.state = true end t.state = flag end
+	t = {}
+	out[#out + 1] = t
+	out[#out + 1] = function() t[(2)] = 2 end
+end
+for i, v in out do if type(v) == "table" then show(i, v) end end
+for _, v in out do if type(v) == "function" then v() end end
+for i, v in out do if type(v) == "table" then show(i, v) end end
+
+--== AUD_SH_5189
+-- Forced fails O1g0-O2g2 on v16j, bd67929 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out = {}
+local flag = false
+local n = 3
+local function show(tag, v)
+	local o = {}
+	for k in pairs(v) do o[#o + 1] = tostring(k) end
+	print(tag, table.concat(o, ","), #v, rawlen(v))
+end
+local j = 0
+repeat
+	j += 1
+	local t = {}
+	out[#out + 1] = t
+	t.level = 2 t.kind = 1 t.x = 2
+	t.level, t.kind = true, 2
+	for i = 1, n do t[i] = i end
+	t = {}
+	out[#out + 1] = t
+	local function put() t.x, t.level = n, "s" t["kind"] = flag t["kind"] = 1 end
+	out[#out + 1] = put
+	out[#out + 1] = function() t[1] = true t.kind, t.kind = 3, n t[(3)] = 1 end
+until j >= 2
+for i, v in out do if type(v) == "table" then show(i, v) end end
+for _, v in out do if type(v) == "function" then v() end end
+for i, v in out do if type(v) == "table" then show(i, v) end end
+
+--== AUD_SH_7626
+-- Forced fails O1g0-O2g2 on v16j, bd67929 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out = {}
+local flag = false
+local n = 5
+local function show(tag, v)
+	local o = {}
+	for k in pairs(v) do o[#o + 1] = tostring(k) end
+	print(tag, table.concat(o, ","), #v, rawlen(v))
+end
+for j = 1, 2 do
+	local t = {}
+	out[#out + 1] = t
+	t.state = true t.x = flag t.h = 1
+	t[6] = n
+	for i = 1, 4 do t[(i)] = i end
+	out[#out + 1] = function() for i = 1, 1 do t[(i)] = i end t[2] = n end
+	t = {}
+	out[#out + 1] = function() if flag then t.state = "s" end t["state"] = flag end
+end
+for i, v in out do if type(v) == "table" then show(i, v) end end
+for _, v in out do if type(v) == "function" then v() end end
+for i, v in out do if type(v) == "table" then show(i, v) end end
+
+-- Forced-only sorted-key twins of the 21 normal/roblox-scoped #14 cases above: forced mode loses only pairs order
 -- there, so sorting the keys must make every other observable match.
 
 --== R272V_v3_A2_t10_type_kind_label_forced_sorted
@@ -1632,3 +1815,174 @@ for _,v in out do
   print(table.concat(keys,","))
  end
 end
+
+--== AUD_S4434m_reassign_nested_array_fill_forced_sorted
+--@ modes: forced
+local out = {}
+local flag = false
+local n = 2
+for j = 1, 2 do
+	local t = {}
+	out[#out + 1] = t
+	t.value = true t.x = 2 t.y = 2 t.level = flag
+	t = {}
+	local function put() t.x = n for i = 1, 1 do t[(i)] = i end t[(2)] = 1 end
+	put()
+end
+for _, v in out do local o = {} for k in pairs(v) do o[#o + 1] = tostring(k) end table.sort(o, function(a, b) return tostring(a) < tostring(b) end) print(table.concat(o, ","), #v, rawlen(v)) end
+
+--== AUD_SH_1307_forced_sorted
+--@ modes: forced
+local out = {}
+local flag = false
+local n = 3
+local function mk(x) return function() x[(4)] = 1 end end
+local function show(tag, v)
+	local o = {}
+	for k in pairs(v) do o[#o + 1] = tostring(k) end table.sort(o, function(a, b) return tostring(a) < tostring(b) end)
+	print(tag, table.concat(o, ","), #v, rawlen(v))
+end
+local j = 0
+repeat
+	j += 1
+	local t = {}
+	out[#out + 1] = t
+	t.value = 1 t.kind = 1 t.h = flag
+	t.kind = true
+	t[11] = 1
+	t = {}
+	out[#out + 1] = function() t.value = "s" end
+	out[#out + 1] = t
+until j >= 2
+for i, v in out do if type(v) == "table" then show(i, v) end end
+for _, v in out do if type(v) == "function" then v() end end
+for i, v in out do if type(v) == "table" then show(i, v) end end
+
+--== AUD_SH_2831_forced_sorted
+--@ modes: forced
+local out = {}
+local flag = true
+local n = 2
+local function mk(x) return function() for i = 1, n do x[i] = i end end end
+local function show(tag, v)
+	local o = {}
+	for k in pairs(v) do o[#o + 1] = tostring(k) end table.sort(o, function(a, b) return tostring(a) < tostring(b) end)
+	print(tag, table.concat(o, ","), #v, rawlen(v))
+end
+local j = 0
+repeat
+	j += 1
+	local t = {}
+	out[#out + 1] = t
+	t.parent = flag t.y = 1 t.flag = 2 t.type = true
+	if flag then t.y = 1 end
+	out[#out + 1] = function() return t end
+	t = {}
+	out[#out + 1] = t
+	local function put() t.parent, t.y = 2, true t.y = 1 end
+	put()
+	out[#out + 1] = t
+until j >= 2
+for i, v in out do if type(v) == "table" then show(i, v) end end
+for _, v in out do if type(v) == "function" then v() end end
+for i, v in out do if type(v) == "table" then show(i, v) end end
+
+--== AUD_SH_4434_forced_sorted
+--@ modes: forced
+local out = {}
+local flag = false
+local n = 2
+local function show(tag, v)
+	local o = {}
+	for k in pairs(v) do o[#o + 1] = tostring(k) end table.sort(o, function(a, b) return tostring(a) < tostring(b) end)
+	print(tag, table.concat(o, ","), #v, rawlen(v))
+end
+for j = 1, 2 do
+	local t = {}
+	out[#out + 1] = t
+	t.value = true t.x = 2 t.y = 2 t.level = flag
+	t["value"] = n
+	t = {}
+	out[#out + 1] = t
+	local function put() t.x = n for i = 1, 1 do t[(i)] = i end t[(2)] = 1 end
+	put()
+	out[#out + 1] = t
+end
+for i, v in out do if type(v) == "table" then show(i, v) end end
+for _, v in out do if type(v) == "function" then v() end end
+for i, v in out do if type(v) == "table" then show(i, v) end end
+
+--== AUD_SH_7162_forced_sorted
+--@ modes: forced
+local out = {}
+local flag = false
+local n = 4
+local function show(tag, v)
+	local o = {}
+	for k in pairs(v) do o[#o + 1] = tostring(k) end table.sort(o, function(a, b) return tostring(a) < tostring(b) end)
+	print(tag, table.concat(o, ","), #v, rawlen(v))
+end
+for j = 1, 2 do
+	local t = {}
+	out[#out + 1] = t
+	t.state = "s" t.count = flag t.level = 1 t.title = 2 t.kind = "s"
+	out[#out + 1] = function() if flag then t.state = true end t.state = flag end
+	t = {}
+	out[#out + 1] = t
+	out[#out + 1] = function() t[(2)] = 2 end
+end
+for i, v in out do if type(v) == "table" then show(i, v) end end
+for _, v in out do if type(v) == "function" then v() end end
+for i, v in out do if type(v) == "table" then show(i, v) end end
+
+--== AUD_SH_5189_forced_sorted
+--@ modes: forced
+local out = {}
+local flag = false
+local n = 3
+local function show(tag, v)
+	local o = {}
+	for k in pairs(v) do o[#o + 1] = tostring(k) end table.sort(o, function(a, b) return tostring(a) < tostring(b) end)
+	print(tag, table.concat(o, ","), #v, rawlen(v))
+end
+local j = 0
+repeat
+	j += 1
+	local t = {}
+	out[#out + 1] = t
+	t.level = 2 t.kind = 1 t.x = 2
+	t.level, t.kind = true, 2
+	for i = 1, n do t[i] = i end
+	t = {}
+	out[#out + 1] = t
+	local function put() t.x, t.level = n, "s" t["kind"] = flag t["kind"] = 1 end
+	out[#out + 1] = put
+	out[#out + 1] = function() t[1] = true t.kind, t.kind = 3, n t[(3)] = 1 end
+until j >= 2
+for i, v in out do if type(v) == "table" then show(i, v) end end
+for _, v in out do if type(v) == "function" then v() end end
+for i, v in out do if type(v) == "table" then show(i, v) end end
+
+--== AUD_SH_7626_forced_sorted
+--@ modes: forced
+local out = {}
+local flag = false
+local n = 5
+local function show(tag, v)
+	local o = {}
+	for k in pairs(v) do o[#o + 1] = tostring(k) end table.sort(o, function(a, b) return tostring(a) < tostring(b) end)
+	print(tag, table.concat(o, ","), #v, rawlen(v))
+end
+for j = 1, 2 do
+	local t = {}
+	out[#out + 1] = t
+	t.state = true t.x = flag t.h = 1
+	t[6] = n
+	for i = 1, 4 do t[(i)] = i end
+	out[#out + 1] = function() for i = 1, 1 do t[(i)] = i end t[2] = n end
+	t = {}
+	out[#out + 1] = function() if flag then t.state = "s" end t["state"] = flag end
+end
+for i, v in out do if type(v) == "table" then show(i, v) end end
+for _, v in out do if type(v) == "function" then v() end end
+for i, v in out do if type(v) == "table" then show(i, v) end end

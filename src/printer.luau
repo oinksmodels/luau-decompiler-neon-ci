@@ -1196,79 +1196,71 @@ function Printer.upMarked(fctx, e, kind)
 	return false
 end
 
--- v17.1 D1 (v4/v5, review B3): may flat entries m .. last (capped at the 400-statement window; beyond it: true) change
--- the prediction of the table in register r (namedKeys / namedHash: its counted identifier keys; arr: its array
--- count): a direct store, or an inlined call's or a capture's store (through recapturing closures,
--- Printer:shapeUpvalResolve), of new identifier keys that change the encoded hash size, or of an array slot TableShape
--- would count next. A read-only capture, an identifier key already counted, new keys within the same hash size and a
--- constant index that is not the next slot change nothing. A spent budget: true.
-function Printer.shapeSuffixStores(self, flat, m, last, r, eventsAt, budget, namedKeys, namedHash, arr)
+-- v17.1 D1 (v4-v6, review B3, seed 4434): flat entries m .. last (r's write at m whose lifetime is unknown, through the
+-- 400-statement window; beyond it: unknown) may still store into the printed local of the table in register r. Model
+-- them as this table's, as TableShape would if the printer keeps one local: new identifier keys (namedKeys / namedHash:
+-- the counted ones) that change the encoded hash size make the prediction unknown (true); array stores (direct, inlined
+-- or nested, in visit order) join events, so Printer.shapeArrayParens suppresses them like any other, returning the
+-- array count they reach. A suppressed store of another local predicts nothing it did not in the input either. Another
+-- write of r with stores after it, an inlined write or non-identifier store, and a spent budget: unknown.
+function Printer.shapeSuffixEvents(self, p, flat, m, last, r, eventsAt, budget, namedKeys, namedHash, arr, events, occ,
+	shapeLoops)
 	if #flat > last then
-		return true
+		return true, arr
 	end
-	local changes, fresh, size = false, {}, encodedHashSize(namedHash)
-	local function newKey(kv)
-		if not namedKeys[kv] and not fresh[kv] then
-			fresh[kv] = true
-			namedHash += 1
-			changes = changes or encodedHashSize(namedHash) ~= size
-		end
+	local changes, keys, size = false, table.clone(namedKeys), encodedHashSize(namedHash)
+	local function onNew(kv)
+		namedHash += 1
+		changes = changes or encodedHashSize(namedHash) ~= size
 	end
-	local function onStore(rec)
-		newKey(rec.tg.key.v)
-	end
-	local function onArr(k, bound)
+	local function onArr(k, bound, tg)
+		table.insert(events, { k = k, bound = bound, tg = tg, nested = true })
 		if k and k == arr + 1 then
-			changes = true
+			arr += 1
 		elseif bound and arr == 0 then
-			changes = true
+			arr = bound
 		end
 	end
-	local function anyLoop() -- an upvalue index may be a loop index of the capturing function: assume it predicts
-		return 1
+	-- the stores print into whichever local the printer keeps; a suppressed one is never counted for the table r holds
+	-- after the write either, which is exact only when that table predicts no array part itself (aux 0)
+	local w = flat[m]
+	local nv = w.t == "assign" and #w.targets == 1 and #w.values == 1 and Printer.shapeTableOf(w.values[1])
+	local arrOk = nv and #nv.items == 0 and (nv.ntAux or 0) == 0
+	local n0 = #events
+	local visited = {}
+	local function nested(x, j)
+		return Printer.shapeNestedEvents(self, p, x, j, r, eventsAt, {}, keys, visited, occ, budget, onNew, onArr,
+			shapeLoops[x])
 	end
 	for j = m, #flat do
 		local x = flat[j]
+		if j > m and Printer.bindsReg(x, r) then
+			break -- r is dead from here on (as in the walk): no later store is this table's
+		end
+		local headerDone = x.t == "fornum" or x.t == "forin"
+		if headerDone and nested(x, j) then
+			return true, arr
+		end
 		for _, tg in x.targets or EMPTY_LIST do
-			if tg.t == "index" and tg.obj.t == "reg" and tg.obj.r == r then
-				return true
-			end
-		end
-		local evs = eventsAt[j]
-		if not evs then
-			evs = Printer.shapeStmtEvents(x, {}, {}, false)
-			eventsAt[j] = evs
-		end
-		budget[1] -= #evs + 1
-		if budget[1] < 0 then
-			return true
-		end
-		for _, ev in evs do
-			if ev.k == "closure" then
-				for ci, cap in ev.c.caps do
-					if cap.kind == "reg" and cap.r == r and self:upvalSummary(ev.c.proto, ci - 1, "any")
-						and (self:shapeUpvalResolve(ev.c, ci - 1, anyLoop, {}, onStore, onArr, budget) or changes) then
-						return true
+			if tg.t == "reg" and tg.r == r and j > m then
+				return true, arr
+			elseif tg.t == "index" and tg.obj.t == "reg" and tg.obj.r == r and not Printer.compoundStore(x, tg) then
+				local key = tg.key
+				if key.t == "k" and key.kind == "string" then
+					if isIdent(key.v) and not keys[key.v] then
+						keys[key.v] = true
+						onNew(key.v)
 					end
-				end
-			elseif ev.k == "stmt" then
-				for _, tg in ev.st.targets or EMPTY_LIST do
-					if tg.t == "index" and tg.obj.t == "reg" and tg.obj.r == r then
-						local key = tg.key
-						if key.t == "k" and key.kind == "string" and isIdent(key.v) then
-							newKey(key.v)
-							if changes then
-								return true
-							end
-						elseif not (key.t == "k" and key.kind == "number" and key.v ~= arr + 1) then
-							return true
-						end
-					end
+				elseif key.t == "k" or key.t == "reg" then
+					arr = Printer.shapeArrayStore(key, shapeLoops[x] or EMPTY_LIST, arr, tg, events)
 				end
 			end
+		end
+		if (not headerDone and nested(x, j)) or changes then
+			return true, arr
 		end
 	end
-	return false
+	return not arrOk and #events > n0, arr
 end
 
 -- #272: `t.k op= v` / `t[k] op= v`, printed as a compound assignment (as in Printer:assign),
@@ -2998,12 +2990,18 @@ function Printer:functionBody(p, fctx)
 						elseif lifetime == "nested" then
 							break
 						elseif lifetime ~= "next" then
-							-- v3/v4 (review B3): an unknown lifetime hides every later event of r: the direct stores
-							-- (lastStore) and also a capture's or an inlined call's stores (Printer.shapeSuffixStores)
-							unmodeled = unmodeled or (lastStore[r] or 0) >= m
-								or (events ~= nil and (captured[r] or (p.bufferedStores and p.bufferedStores[r]))
-									and Printer.shapeSuffixStores(self, flat, m, n + 400, r, eventsAt, budget, namedKeys,
-										namedHash, shapeArr)) or false
+							-- v3-v6 (review B3, seed 4434): an unknown lifetime hides every later event of r: the direct
+							-- stores (lastStore) and a capture's or an inlined call's stores. For an empty sized literal they
+							-- are modeled as this local's (Printer.shapeSuffixEvents); otherwise any of them is unknown.
+							local later = (lastStore[r] or 0) >= m
+							if events and (later or captured[r] or (p.bufferedStores and p.bufferedStores[r])) then
+								local unknown
+								unknown, shapeArr = Printer.shapeSuffixEvents(self, p, flat, m, n + 400, r, eventsAt, budget,
+									namedKeys, namedHash, shapeArr, events, occ, shapeLoops)
+								unmodeled = unmodeled or unknown
+							else
+								unmodeled = unmodeled or later
+							end
 						end
 						break
 					end
