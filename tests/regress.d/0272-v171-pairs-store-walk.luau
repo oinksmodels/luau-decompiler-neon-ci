@@ -4591,6 +4591,205 @@ end
 mid(99)
 print(#t, rawlen(t), #out)
 
+--== R272V_v19_N18_B2_W1_rnp_root_self_cb
+-- v19 (v18 reviews): exact printed bindings (Printer.shapeDry).
+local t = {}
+rawset(t, 2, true)
+local out = {}
+local self = {}
+self.cb = function()
+    for self = 1, 2 do
+        print(self)
+        local idx = self
+        local o = {}
+        function o:put()
+            t.a = 1
+            t[idx] = 1
+        end
+        out[#out + 1] = o
+    end
+end
+if missing then
+    self.b = 1
+    self.c = 2
+end
+self.cb()
+print(#t, rawlen(t), #out, self.b, self.c)
+
+--== R272V_v19_N18_B2_W2_rnp_childDry_mid_self_cb
+-- v19 (v18 reviews): exact printed bindings (Printer.shapeDry).
+local out = {}
+local t = {}
+rawset(t, 2, true)
+local function mid()
+    local self = {}
+    self.cb = function()
+        for self = 1, 2 do
+            print(self)
+            local idx = self
+            local o = {}
+            function o:put()
+                t.a = 1
+                t[idx] = 1
+            end
+            out[#out + 1] = o
+        end
+    end
+    if missing then
+        self.b = 1
+        self.c = 2
+    end
+    self.cb()
+end
+mid()
+print(#t, rawlen(t), #out)
+
+--== R272V_v19_A18_B2_w1_inherited_loop_split
+-- v19 (v18 reviews): exact printed bindings (Printer.shapeDry).
+for i=1,2 do
+ local function mid(...)
+  for j=1,2 do
+   do local t={} print(#t) end
+   local t={}
+   rawset(t,2,true)
+   t.a=1
+   if missing then t[(i)]=1 end
+   print(#t,rawlen(t))
+   if missing then break end
+  end
+ end
+ mid()
+ if missing then break end
+end
+
+--== R272V_v19_A18_B2_w2_inherited_loop_buffered
+-- v19 (v18 reviews): exact printed bindings (Printer.shapeDry).
+for i=1,2 do
+ local function mid(...)
+  local t={}
+  rawset(t,2,true)
+  local function put() t.a=1 end
+  if missing then
+   local function helper(x,k) x[k]=1 return 7 end
+   local u={id=missing,tag=helper(t,i),[2]=9}
+   print(u.tag)
+  end
+  print(#t,rawlen(t),type(put))
+ end
+ mid()
+ if missing then break end
+end
+
+--== R272V_v19_A18_B2_w2_live
+-- v19 (v18 reviews): exact printed bindings (Printer.shapeDry).
+for i=1,2 do
+ local function mid(...)
+  local t={}
+  rawset(t,2,true)
+  local function put() t.a=1 end
+  do
+   local function helper(x,k) x[k]=1 return 7 end
+   local u={id=missing,tag=helper(t,i),[2]=9}
+   print(u.tag)
+  end
+  print(#t,rawlen(t),type(put))
+ end
+ if i == 2 then mid() end
+ if missing then break end
+end
+
+--== R272V_v19_A18_B3_inherited_loop_nested
+-- v19 (v18 reviews): exact printed bindings (Printer.shapeDry).
+for i=1,2 do
+ local function mid()
+  local t={}
+  rawset(t,2,true)
+  local function put()
+   t.a=1
+   t[(i)]=1
+  end
+  print(#t,rawlen(t),type(put))
+ end
+ mid()
+ if missing then break end
+end
+
+--== R272V_v19_A18_B3_inherited_loop_inner
+-- v19 (v18 reviews): exact printed bindings (Printer.shapeDry).
+for i=1,2 do
+ local function mid()
+  local t={}
+  rawset(t,2,true)
+  local function put()
+   t.a=1
+   local function inner() t[(i)]=1 end
+   return inner
+  end
+  print(#t,rawlen(t),type(put))
+ end
+ mid()
+ if missing then break end
+end
+
+--== R272V_v19_A18_N1_claimed_nested_arm
+-- v19 (v18 reviews): exact printed bindings (Printer.shapeDry).
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ if false then t[1]=1 t[2]=2 end
+ rawset(t,2,true)
+ end
+ if j >= 1 then
+  local t={}
+  out[#out+1]=t
+  t.type=1 t.kind=2 t.label=3
+  if j==9 then
+   local function helper(x) x[10]=1 return 7 end
+   local u={id=missing,tag=helper(t),[2]=9} print(u.tag)
+  end
+ end
+end
+print(#out[1],rawlen(out[1]))
+for k in pairs(out[2]) do print(k) end
+
+--== R272V_v19_A18_B3_outer_self_loop_alias_control
+-- v19 (v18 reviews): exact printed bindings (Printer.shapeDry).
+local out={}
+for self=1,2 do
+ print(self)
+ local function mid()
+  local t={}
+  rawset(t,2,true)
+  local idx=self
+  local o={}
+  function o:put() t.a=1 t[idx]=1 end
+  out[#out+1]=o
+  print(#t,rawlen(t))
+ end
+ mid()
+ if missing then break end
+end
+print(#out)
+
+--== R272V_v19_A18_B2_w2_16
+-- v19 (v18 reviews): exact printed bindings (Printer.shapeDry).
+for i=1,16 do
+ local function mid(...)
+  local t={}
+  rawset(t,16,true)
+  local function put() t.a=1 end
+  do
+   local function helper(x,k) x[k]=nil return 7 end
+   local u={id=missing,tag=helper(t,i),[2]=9}
+   print(u.tag)
+  end
+  print(#t,rawlen(t),type(put))
+ end
+ if i == 16 then mid() end
+ if missing then break end
+end
+
 --== R272V_v18_AV13_B3a_popped_if_scope
 -- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
 --@ modes: normal roblox
