@@ -3922,3 +3922,108 @@ local function run(x)
 end
 run(1)
 print(#out[1], rawlen(out[1]))
+
+--== R272V_v16_A_B2_self_alias_mid_method
+-- v16 (v15 reviews): exact printed bindings (Printer.shapeDry).
+local self={}
+if false then self[1]=1 self[2]=2 end
+rawset(self,2,true)
+local outer=self
+local function mid()
+    local o={}
+    function o:put() outer[1]=1 outer[2]=2 end
+    return o
+end
+print(#self,rawlen(self),type(mid))
+
+--== R272V_v16_A_B2_self_alias_mid_method_if
+-- v16 (v15 reviews): exact printed bindings (Printer.shapeDry).
+local self={}
+if false then self[1]=1 self[2]=2 end
+rawset(self,2,true)
+local outer=self
+if missing then print(1) end
+local function mid()
+    local o={}
+    function o:put() outer[1]=1 outer[2]=2 end
+    return o
+end
+print(#self,rawlen(self),type(mid))
+
+--== R272V_v16_A_B2_self_alias_mid_transitive
+-- v16 (v15 reviews): exact printed bindings (Printer.shapeDry).
+local self={}
+if false then self[1]=1 self[2]=2 end
+rawset(self,2,true)
+local outer=self
+local function mid()
+    return function()
+        local o={}
+        function o:put() outer[1]=1 outer[2]=2 end
+        return o
+    end
+end
+print(#self,rawlen(self),type(mid))
+
+--== R272V_v16_N_ADV5_3level_self_alias
+-- v16 (v15 reviews): exact printed bindings (Printer.shapeDry).
+local self={}
+if false then self[1]=1 self[2]=2 end
+rawset(self,2,true)
+local outer=self
+local function mid()
+    local function inner()
+        local o={}
+        function o:put() outer[1]=1 outer[2]=2 end
+        return o
+    end
+    return inner
+end
+print(#self,rawlen(self),type(mid))
+
+--== R272V_v16_N_ADV6_self_alias_in_call
+-- v16 (v15 reviews): exact printed bindings (Printer.shapeDry).
+local self={}
+if false then self[1]=1 self[2]=2 end
+rawset(self,2,true)
+local outer=self
+local function wrap(f) return f end
+local mid=wrap(function()
+    local o={}
+    function o:put() outer[1]=1 outer[2]=2 end
+    return o
+end)
+print(#self,rawlen(self),type(mid))
+
+--== R272V_v16_N_ADV8_self_alias_loop_multilevel
+-- v16 (v15 reviews): exact printed bindings (Printer.shapeDry).
+local out={}
+for j=1,2 do
+ do local self={}
+ out[#out+1]=self
+ if false then self[1]=1 self[2]=2 end
+ rawset(self,2,true)
+ end
+ local self={}
+ local outer=self
+ local function mid()
+  local o={}
+  function o:put() outer[1]=1 outer[2]=2 end
+  return o
+ end
+ out[#out+1]=mid
+end
+print(#out[1],rawlen(out[1]))
+
+--== R272V_v16_A_B2_control_alias_inside_mid
+-- v16 (v15 reviews): exact printed bindings (Printer.shapeDry).
+local self={}
+if false then self[1]=1 self[2]=2 end
+rawset(self,2,true)
+local function mid()
+    local outer=self
+    local o={}
+    function o:put() outer[1]=1 outer[2]=2 end
+    return o
+end
+print(#self,rawlen(self),type(mid))
