@@ -4027,3 +4027,225 @@ local function mid()
     return o
 end
 print(#self,rawlen(self),type(mid))
+
+--== R272V_v17_A_B1_owner_brackets_claimed_count
+-- v17 (v16 reviews): exact printed bindings (Printer.shapeDry).
+local out={}
+for j=1,2 do
+ do local t={} out[#out+1]=t t.a=1 end
+ local t={} out[#out+1]=t t.type=1 t.kind=2 t.label=3
+end
+print(out[1].a)
+for k in pairs(out[2]) do print(k) end
+
+--== R272V_v17_N_W1_bare_arr_then_hash
+-- v17 (v16 reviews): exact printed bindings (Printer.shapeDry).
+local out = {}
+for j = 1, 2 do
+    do
+        local t = {}
+        out[#out + 1] = t
+        t[1] = 1
+        t[2] = 2
+    end
+    if j >= 1 then
+        local t = {}
+        out[#out + 1] = t
+        t.type = 1
+        t.kind = 2
+        t.label = 3
+    end
+end
+print(#out[1], rawlen(out[1]))
+for k in pairs(out[2]) do print(k) end
+
+--== R272V_v17_N_W2_hash2_then_hash3
+-- v17 (v16 reviews): exact printed bindings (Printer.shapeDry).
+local out = {}
+for j = 1, 2 do
+    do
+        local t = {}
+        out[#out + 1] = t
+        t.a = 1
+        t.b = 2
+    end
+    if j >= 1 then
+        local t = {}
+        out[#out + 1] = t
+        t.type = 1
+        t.kind = 2
+        t.label = 3
+    end
+end
+for k in pairs(out[1]) do print("1", k) end
+for k in pairs(out[2]) do print("2", k) end
+
+--== R272V_v17_A_B3_alias_veto_underscore
+-- v17 (v16 reviews): exact printed bindings (Printer.shapeDry).
+local self={}
+if false then self.a=1 end
+rawset(self,2,true)
+local outer=self local _=self
+local function mid()
+ local o={}
+ function o:put() _.a=1 outer[1]=1 outer[2]=2 end
+ return o
+end
+print(#self,rawlen(self),type(mid))
+
+--== R272V_v17_A_B3_alias_veto_reversed
+-- v17 (v16 reviews): exact printed bindings (Printer.shapeDry).
+local self={}
+if false then self.a=1 end
+rawset(self,2,true)
+local _=self local outer=self
+local function mid()
+ local o={}
+ function o:put() outer[1]=1 outer[2]=2 _.a=1 end
+ return o
+end
+print(#self,rawlen(self),type(mid))
+
+--== R272V_v17_A_B4_self_loop_key
+-- v17 (v16 reviews): exact printed bindings (Printer.shapeDry).
+local t={}
+if false then t[1]=1 t[2]=2 end
+rawset(t,2,true)
+local out={}
+for self=1,2 do
+ print(self)
+ local idx=self
+ local o={}
+ function o:put() t[idx]=1 end
+ out[#out+1]=o
+end
+print(#t,rawlen(t),#out)
+
+--== R272V_v17_A_B4_self_loop_key_mid
+-- v17 (v16 reviews): exact printed bindings (Printer.shapeDry).
+local t={}
+if false then t[1]=1 t[2]=2 end
+rawset(t,2,true)
+local out={}
+for self=1,2 do
+ print(self)
+ local idx=self
+ local function mid()
+  local o={}
+  function o:put() t[idx]=1 end
+  return o
+ end
+ out[#out+1]=mid
+end
+print(#t,rawlen(t),#out)
+
+--== R272V_v17_A_B4_loop_key_control
+-- v17 (v16 reviews): exact printed bindings (Printer.shapeDry).
+local t={}
+if false then t[1]=1 t[2]=2 end
+rawset(t,2,true)
+local out={}
+for i=1,2 do
+ print(i)
+ local idx=i
+ local o={}
+ function o:put() t[idx]=1 end
+ out[#out+1]=o
+end
+print(#t,rawlen(t),#out)
+
+--== R272V_v17_A_B5_repcond_loop_index
+-- v17 (v16 reviews): exact printed bindings (Printer.shapeDry).
+local t={}
+rawset(t,2,true)
+for i=1,2 do
+ repeat print(i) until type(function() t.name=1 t[(i)]=true end)
+end
+print(#t,rawlen(t))
+
+--== R272V_v17_A_B5_repcond_loop_index_nested
+-- v17 (v16 reviews): exact printed bindings (Printer.shapeDry).
+local t={}
+rawset(t,2,true)
+for i=1,2 do
+ repeat print(i) until type(function() return function() t.name=1 t[(i)]=true end end)
+end
+print(#t,rawlen(t))
+
+--== R272V_v17_A_B6_two_upvalues_order
+-- v17 (v16 reviews): exact printed bindings (Printer.shapeDry).
+local t={}
+if false then t[1]=1 end
+rawset(t,2,true)
+local a=t local b=t
+local function f() a[2]=1 b[1]=2 a[2]=3 end
+print(#t,rawlen(t),type(f))
+
+--== R272V_v17_A_B6_two_upvalues_nested
+-- v17 (v16 reviews): exact printed bindings (Printer.shapeDry).
+local t={}
+if false then t[1]=1 end
+rawset(t,2,true)
+local a=t local b=t
+local function f() return function() a[2]=1 b[1]=2 a[2]=3 end end
+print(#t,rawlen(t),type(f))
+
+--== R272V_v17_A_B6_three_slots
+-- v17 (v16 reviews): exact printed bindings (Printer.shapeDry).
+local t={}
+if false then t[1]=1 t[2]=2 end
+rawset(t,3,true)
+local a=t local b=t
+local function f() a[1]=1 b[2]=2 a[3]=3 end
+print(#t,rawlen(t),type(f))
+
+--== R272V_v17_S_mid_two_recaptures_veto
+-- v17: recapture grouping, target order and printed loop-key names (control).
+local self={}
+if false then self.a=1 end
+rawset(self,2,true)
+local function mid()
+ local a=self local _=self
+ local o={}
+ function o:put() _.a=1 a[1]=1 a[2]=2 end
+ return o
+end
+print(#self,rawlen(self),type(mid))
+
+--== R272V_v17_S_mid_two_recaptures_aliased
+-- v17: recapture grouping, target order and printed loop-key names (control).
+local self={}
+if false then self[1]=1 self[2]=2 end
+rawset(self,2,true)
+local function mid()
+ local a=self local b=self
+ local o={}
+ function o:put() a[1]=1 b[2]=2 end
+ return o
+end
+print(#self,rawlen(self),type(mid))
+
+--== R272V_v17_S_multitarget_upvalue_order
+-- v17: recapture grouping, target order and printed loop-key names (control).
+local t={}
+if false then t[1]=1 end
+rawset(t,2,true)
+local a=t local b=t
+local function f() a[2], b[1] = 1, 2 a[2]=3 end
+print(#t,rawlen(t),type(f))
+
+--== R272V_v17_S_loop_key_self2
+-- v17: recapture grouping, target order and printed loop-key names (control).
+local self={} print(self)
+local t={}
+if false then t[1]=1 t[2]=2 end
+rawset(t,2,true)
+local out={}
+for self=1,2 do
+ print(self)
+ local idx=self
+ local o={}
+ function o:put() t[idx]=1 end
+ out[#out+1]=o
+end
+print(#t,rawlen(t),#out)
