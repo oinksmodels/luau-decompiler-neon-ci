@@ -5845,3 +5845,43 @@ end
 print(trace(t), trace(u))
 p() q()
 print(trace(t), trace(u))
+
+--== S272V_v12_suffix_only_order_qj
+-- v17.1 D1 (v11 review S1): suffix-only keys are bracketed latest first in store order, also for a closure's stores.
+--@ configs: O1g0 O1g1
+--@ present: tbl2["j"] = 4
+--@ absent: tbl2["q"] = 3
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={}
+ out[#out+1]=function() t["q"]=3 t["j"]=4 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+
+--== S272V_v12_suffix_only_order_jq
+-- v17.1 D1 (v11 review S1): suffix-only keys are bracketed latest first in store order, also for a closure's stores.
+--@ configs: O1g0 O1g1
+--@ present: tbl2["q"] = 3
+--@ absent: tbl2["j"] = 4
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={}
+ out[#out+1]=function() t["j"]=4 t["q"]=3 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
