@@ -7159,3 +7159,28 @@ A/A: identical build bytes; relative timing differences are noise.
 | split_setlist | O2g1 | 1000 | 2.147 | 2.197 | 1.999 | 1.999 |
 
 </details>
+
+## [Run 52058002751 · attempt 1](https://github.com/oinksmodels/luau-decompiler-neon-ci/actions/runs/52058002751/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `7c097224ef189351423dda428183d7cbe2ce552e` (sha256 `9f81ae725d84`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `7c097224ef189351423dda428183d7cbe2ce552e` (sha256 `32bc6fbdb7f4`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| deinline_methods #192 | O2g1 | 512 | 1.135 | 1.156 | 1.281 | 1.004 | 1.004 | same | FAIL time |
+| deinline_methods #192 | O2g2 | 512 | 1.139 | 1.114 | 1.209 | 1.004 | 1.004 | same | FAIL time |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| deinline_methods | O2g1 | 64 | 1.998 | 2.064 | 1.972 | 1.972 |
+| deinline_methods | O2g1 | 128 | 2.086 | 2.105 | 1.994 | 1.994 |
+| deinline_methods | O2g1 | 256 | 2.297 | 2.271 | 2.008 | 2.008 |
+| deinline_methods | O2g1 | 512 | 2.100 | 2.186 | 2.004 | 2.004 |
+| deinline_methods | O2g2 | 64 | 1.965 | 2.038 | 1.968 | 1.968 |
+| deinline_methods | O2g2 | 128 | 2.078 | 2.112 | 1.993 | 1.993 |
+| deinline_methods | O2g2 | 256 | 2.234 | 2.140 | 2.008 | 2.008 |
+| deinline_methods | O2g2 | 512 | 2.172 | 2.189 | 2.004 | 2.004 |
+
+</details>
