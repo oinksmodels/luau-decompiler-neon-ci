@@ -1539,9 +1539,9 @@ local function bqConsumes(p, F, j, held)
 		end
 	elseif j.op == OP.RETURN and j.b >= 2 then
 		-- Returning the just-created closure directly (e.g. `local function noop(...) ... end return noop`) cannot be
-		-- a foldJumps copy of F's early return unless followed immediately by another RETURN on the same line.
+		-- a foldJumps copy of F's early return unless followed immediately by an identical RETURN on the same line.
 		local nx = p.origCode[j.pc + j.size]
-		if nx and nx.op == OP.RETURN and p.lines[nx.pc] == p.lines[j.pc] then
+		if nx and nx.op == OP.RETURN and p.lines[nx.pc] == p.lines[j.pc] and nx.a == j.a and nx.b == j.b then
 			return false
 		end
 		for r in held do
@@ -1783,7 +1783,8 @@ local function bqMayBeLocalClosure(F, parents)
 		end
 		local st = par.origCode[q]
 		if not st or par.lines[q] ~= F.linedefined or st.a ~= reg or bqJumpsInto(par, q, cpc, q)
-			or not (st.op == OP.SETGLOBAL or st.op == OP.SETTABLEKS or st.op == OP.SETTABLE or st.op == OP.SETTABLEN) then
+			or not (st.op == OP.SETGLOBAL or st.op == OP.SETTABLEKS or st.op == OP.SETTABLE or st.op == OP.SETTABLEN)
+			or bqMayStore(F, BQ_STORE[st.op]) then
 			return true
 		end
 		local nxPc = q + st.size
@@ -1793,8 +1794,9 @@ local function bqMayBeLocalClosure(F, parents)
 		end
 		if nx.op == OP.RETURN then
 			local nx2 = par.origCode[nxPc + nx.size]
-			if nx2 and nx2.op == OP.RETURN and par.lines[nx2.pc] == par.lines[nxPc] then
-				return true -- back-to-back same-line RETURNs can come from foldJumps of an inlined copy
+			if nx2 and nx2.op == OP.RETURN and par.lines[nx2.pc] == par.lines[nxPc]
+				and nx2.a == nx.a and nx2.b == nx.b then
+				return true -- identical back-to-back same-line RETURNs can come from foldJumps of an inlined copy
 			end
 			if nx.b == 0 and reg >= nx.a then
 				return true
@@ -2181,15 +2183,19 @@ end
 -- True iff refusing restored site [site.pc, site.endpc) in p would expose such a call (e.g. `apply(weight, x)`
 -- calling parameter `g` bound to `weight`), where printing `weight(x)` directly lets O2 re-inline `weight` and
 -- strictly lose the real O2 call frame (7 -> 6).
-local function bqSiteCallsLocalClosure(chunk, p, site, mayBeLocal)
+local function bqSiteCallsLocalClosure(chunk, p, site, mayBeLocal, ancestors)
 	local pcs = chunk.mustLocalCallPcs and chunk.mustLocalCallPcs(p, mayBeLocal) or EMPTY_LIST
 	if pcs == EMPTY_LIST then
 		return false
 	end
 	local pc = site.pc
 	while pc < site.endpc do
-		if pcs[pc] then
-			return true
+		local targetPid = pcs[pc]
+		if targetPid then
+			local target = chunk.protos[targetPid]
+			if target and not ancestors[target] then
+				return true
+			end
 		end
 		local j = p.origCode[pc]
 		if not j then
@@ -2554,7 +2560,7 @@ local function installInlineCoverage(chunk)
 								end
 								local lv = if siteLive == true then true else siteLive[site.pc]
 								if lv == true or lv == cid or (type(lv) == "table" and lv[cid]) then
-									if not bqSiteCallsLocalClosure(chunk, p, site, mayBeLocal) then
+									if not bqSiteCallsLocalClosure(chunk, p, site, mayBeLocal, ancestors) then
 										chunk.inlineGap = { caller = id, pc = site.pc, line = p.lines[site.pc] or 0, owner = wid, pass = 2 }
 										return false
 									end
@@ -2564,7 +2570,7 @@ local function installInlineCoverage(chunk)
 					end
 					if calDesc and calDesc[cid] and not (seenDirect and seenDirect[cid]) then
 						local wid = visibleWrapper(p, ancestors, callee, calDesc[cid], calSibs[cid])
-						if wid and not bqSiteCallsLocalClosure(chunk, p, site, mayBeLocal) then
+						if wid and not bqSiteCallsLocalClosure(chunk, p, site, mayBeLocal, ancestors) then
 							chunk.inlineGap = { caller = id, pc = site.pc, line = p.lines[site.pc] or 0, owner = wid, pass = 2 }
 							return false
 						end
@@ -2757,7 +2763,7 @@ local function installUpFunc(chunk, creators, wcount, closuresOf, idOf)
 		local maxStack, xNups = X.maxstack, X.nups
 		local instPcs, nInst = {}, 0
 		local insStart, closureNext, closureNups, closurePid = {}, {}, {}, {}
-		local refRegs, fastCalls = {}, bqFastcallCalls(X)
+		local fastCalls = bqFastcallCalls(X)
 		local pc = 0
 		while pc < X.sizecode do
 			local j = X.origCode[pc]
@@ -2784,9 +2790,6 @@ local function installUpFunc(chunk, creators, wcount, closuresOf, idOf)
 					if cap.a == 0 or cap.a == 1 then
 						if cap.b < 0 or cap.b >= maxStack then
 							return fail()
-						end
-						if cap.a == 1 then
-							refRegs[cap.b] = true -- REF-captured cell may be mutated by any callback/SETUPVAL
 						end
 					elseif cap.a == 2 then
 						if cap.b < 0 or cap.b >= xNups then
@@ -2945,10 +2948,17 @@ local function installUpFunc(chunk, creators, wcount, closuresOf, idOf)
 				dn -= 1
 			end
 		end
-		-- Track only registers that can receive or read a closure value (never REF-captured registers).
+		-- Track only registers that can receive or read a closure value.
+		-- Each syntactic definition site (NEWCLOSURE / DUPCLOSURE / GETUPVAL at `cur`) gets its own `defPc` token
+		-- (with `pidOfDef[cur] = pid`), so equal-proto joins of TWO distinct assignments (`if x then g = weight else
+		-- g = weight end`, `for ... do g = weight end`) disagree on `defPc` and degrade to TOP (`false`), whereas
+		-- joins that preserve a single immutable binding keep the same `defPc`.
+		-- Open REF-captured cells (`CAPTURE REF r`) are tracked flow-sensitively in `inRef` (may-be-open-REF, OR-joined
+		-- across predecessors and cleared by `CLOSEUPVALS A` for `r >= A`), so an unrelated earlier/later REF-captured
+		-- lifetime on the same physical register never conflates with an uncaptured closure binding.
 		local tracked, nTracked, hasSeed = {}, 0, false
 		local function markTracked(r)
-			if not refRegs[r] and not tracked[r] then
+			if not tracked[r] then
 				tracked[r] = true
 				nTracked += 1
 			end
@@ -3032,17 +3042,210 @@ local function installUpFunc(chunk, creators, wcount, closuresOf, idOf)
 			mustFlowCache[X] = res
 			return res
 		end
+		-- Precompute mutable-local closure definitions (`mutDefPc[cur] = true`) in O(sizecode + #locvars log #locvars):
+		-- A closure definition at `cur` writing register `r` cannot produce a re-inlinable immutable local on
+		-- no-inline retry when the printer emits it as an assignment to a mutable local (`local g; ... g = weight`
+		-- or `local g = weight; ... g = nil`):
+		--   - With debug locals (`X.locvars` non-empty, g2): `cur` writes inside an already-open local's live range
+		--     (`lv.startpc < cur and cur < lv.endpc`) OR another write to `r` occurs later inside the live range
+		--     `[lv.startpc, lv.endpc)` of the local declared right after `cur` (`lv.startpc == nx`).
+		--   - Without debug locals (g1): `r` was previously initialized by `LOADNIL` (at a pc < cur) AND `cur`'s
+		--     value in `r` has >= 2 distinct reading instructions in `X.origCode` (so the printer materializes the
+		--     shared `v = weight` assignment instead of folding `weight` inline into a single call site).
+		local mutDefPc = {}
+		local hasLocvars = X.locvars ~= nil and #X.locvars > 0
+		if hasLocvars then
+			local writesByReg, defsByReg = {}, {}
+			local function addWrite(r, wpc)
+				local arr = writesByReg[r]
+				if not arr then
+					arr = {}
+					writesByReg[r] = arr
+				end
+				arr[#arr + 1] = wpc
+			end
+			for idx = 1, nInst do
+				local ipc = instPcs[idx]
+				local j = X.origCode[ipc]
+				local op = j.op
+				if op == OP.NEWCLOSURE or op == OP.DUPCLOSURE or op == OP.GETUPVAL then
+					local dArr = defsByReg[j.a]
+					if not dArr then
+						dArr = {}
+						defsByReg[j.a] = dArr
+					end
+					dArr[#dArr + 1] = ipc
+				end
+				if op == OP.FORNPREP or op == OP.FORNLOOP
+					or op == OP.FORGPREP or op == OP.FORGPREP_INEXT or op == OP.FORGPREP_NEXT then
+					addWrite(j.a, ipc)
+					addWrite(j.a + 1, ipc)
+					addWrite(j.a + 2, ipc)
+				elseif op == OP.FORGLOOP then
+					local nvars = bit32.band(j.aux or 0, 0xff)
+					addWrite(j.a + 2, ipc)
+					for r = j.a + 3, j.a + 2 + nvars do
+						addWrite(r, ipc)
+					end
+				elseif op == OP.CALL or (op == OP.GETVARARGS and j.b == 0) then
+					addWrite(j.a, ipc)
+				else
+					local lo, hi = writeRange(j)
+					if lo and hi >= lo then
+						for r = lo, hi do
+							addWrite(r, ipc)
+						end
+					end
+				end
+			end
+			local function hasWriteIn(arr, loPc, hiPc)
+				if not arr or loPc >= hiPc then
+					return false
+				end
+				local lo, hi, first = 1, #arr, #arr + 1
+				while lo <= hi do
+					local mid = (lo + hi) // 2
+					if arr[mid] >= loPc then
+						first, hi = mid, mid - 1
+					else
+						lo = mid + 1
+					end
+				end
+				return first <= #arr and arr[first] < hiPc
+			end
+			local locsByReg = {}
+			for _, lv in X.locvars do
+				if defsByReg[lv.reg] then
+					local arr = locsByReg[lv.reg]
+					if not arr then
+						arr = {}
+						locsByReg[lv.reg] = arr
+					end
+					arr[#arr + 1] = lv
+				end
+			end
+			for r, lvs in locsByReg do
+				table.sort(lvs, function(a, b)
+					if a.startpc ~= b.startpc then
+						return a.startpc < b.startpc
+					end
+					return a.endpc < b.endpc
+				end)
+				local dArr, wArr = defsByReg[r], writesByReg[r]
+				local k1, maxEnd, k2, nLvs = 1, -1, 1, #lvs
+				for _, ipc in dArr do
+					while k1 <= nLvs and lvs[k1].startpc <= ipc do
+						if lvs[k1].endpc > maxEnd then
+							maxEnd = lvs[k1].endpc
+						end
+						k1 += 1
+					end
+					if ipc < maxEnd then
+						mutDefPc[ipc] = true
+					else
+						local j = X.origCode[ipc]
+						local nx = closureNext[ipc] or (ipc + j.size)
+						while k2 <= nLvs and lvs[k2].startpc < nx do
+							k2 += 1
+						end
+						local hiEnd = -1
+						local k3 = k2
+						while k3 <= nLvs and lvs[k3].startpc == nx do
+							if lvs[k3].endpc > hiEnd then
+								hiEnd = lvs[k3].endpc
+							end
+							k3 += 1
+						end
+						if hiEnd > nx and hasWriteIn(wArr, nx, hiEnd) then
+							mutDefPc[ipc] = true
+						end
+					end
+				end
+			end
+		else
+			local lastWriteIsNil, prevNilAt = {}, {}
+			for idx = 1, nInst do
+				local ipc = instPcs[idx]
+				local j = X.origCode[ipc]
+				local op = j.op
+				if (op == OP.NEWCLOSURE or op == OP.DUPCLOSURE or op == OP.GETUPVAL) and lastWriteIsNil[j.a] then
+					prevNilAt[ipc] = true
+				end
+				if op == OP.LOADNIL then
+					lastWriteIsNil[j.a] = true
+				elseif op == OP.CALL or (op == OP.GETVARARGS and j.b == 0) then
+					for r in lastWriteIsNil do
+						if r >= j.a then
+							lastWriteIsNil[r] = nil
+						end
+					end
+				elseif op == OP.FORNPREP or op == OP.FORNLOOP
+					or op == OP.FORGPREP or op == OP.FORGPREP_INEXT or op == OP.FORGPREP_NEXT then
+					lastWriteIsNil[j.a], lastWriteIsNil[j.a + 1], lastWriteIsNil[j.a + 2] = nil, nil, nil
+				elseif op == OP.FORGLOOP then
+					local nvars = bit32.band(j.aux or 0, 0xff)
+					lastWriteIsNil[j.a + 2] = nil
+					for r = j.a + 3, j.a + 2 + nvars do
+						lastWriteIsNil[r] = nil
+					end
+				else
+					local lo, hi = writeRange(j)
+					if lo and hi >= lo then
+						for r = lo, hi do
+							lastWriteIsNil[r] = nil
+						end
+					end
+				end
+			end
+			if next(prevNilAt) ~= nil then
+				-- Count reads of r occurring strictly after `cur` before r is overwritten (when `prevNilAt[cur]`).
+				local nilRegs = {}
+				for ipc in prevNilAt do
+					nilRegs[X.origCode[ipc].a] = true
+				end
+				local readsAfter = {}
+				for idx = nInst, 1, -1 do
+					local ipc = instPcs[idx]
+					local j = X.origCode[ipc]
+					local op = j.op
+					if prevNilAt[ipc] and (readsAfter[j.a] or 0) >= 2 then
+						mutDefPc[ipc] = true
+					end
+					if op == OP.CALL or (op == OP.GETVARARGS and j.b == 0) then
+						for r in readsAfter do
+							if r >= j.a then
+								readsAfter[r] = nil
+							end
+						end
+					else
+						local lo, hi = writeRange(j)
+						if lo and hi >= lo then
+							for r = lo, hi do
+								readsAfter[r] = nil
+							end
+						end
+					end
+					local rds = readsWrites(j)
+					for _, r in rds do
+						if nilRegs[r] then
+							readsAfter[r] = (readsAfter[r] or 0) + 1
+						end
+					end
+				end
+			end
+		end
 		-- Forward must-hold propagation over SCCs in topological order (height <= 2 per register:
-		-- unvisited -> pid -> false, so every cyclic SCC converges in O(|SCC| * nTracked) steps).
-		local inState = { [1] = {} }
+		-- unvisited -> defPc -> false, and openRef: nil -> true).
+		local inState, inRef, pidOfDef = { [1] = {} }, { [1] = {} }, {}
 		local curCi, curQ, curQTail, curInQ, curBudget
-		local function feedSucc(target, st, intraOnly)
+		local function feedSucc(target, st, rf, intraOnly)
 			if not target or (intraOnly and sccOf[target] ~= curCi) then
 				return true
 			end
 			local dst = inState[target]
+			local dstRef = inRef[target]
 			if not dst then
-				dst = {}
+				dst, dstRef = {}, {}
 				for r, v in st do
 					if curBudget then
 						curBudget -= 1
@@ -3052,7 +3255,16 @@ local function installUpFunc(chunk, creators, wcount, closuresOf, idOf)
 					end
 					dst[r] = v
 				end
-				inState[target] = dst
+				for r in rf do
+					if curBudget then
+						curBudget -= 1
+						if curBudget < 0 then
+							return false
+						end
+					end
+					dstRef[r] = true
+				end
+				inState[target], inRef[target] = dst, dstRef
 				if curQ and sccOf[target] == curCi and not curInQ[target] then
 					curQTail += 1
 					curQ[curQTail] = target
@@ -3061,7 +3273,8 @@ local function installUpFunc(chunk, creators, wcount, closuresOf, idOf)
 				return true
 			end
 			local changed = false
-			-- Any tracked register absent from st (i.e. TOP on this incoming edge) degrades dst[r] to false (TOP).
+			-- Any tracked register absent from st (i.e. TOP on this incoming edge) or carrying a different defPc
+			-- degrades dst[r] to false (TOP).
 			for r, dv in dst do
 				if curBudget then
 					curBudget -= 1
@@ -3077,6 +3290,22 @@ local function installUpFunc(chunk, creators, wcount, closuresOf, idOf)
 					end
 				end
 			end
+			-- May-be-open-REF joins by OR; any newly open REF cell also invalidates dst[r].
+			for r in rf do
+				if curBudget then
+					curBudget -= 1
+					if curBudget < 0 then
+						return false
+					end
+				end
+				if not dstRef[r] then
+					dstRef[r] = true
+					if dst[r] and dst[r] ~= false then
+						dst[r] = false
+					end
+					changed = true
+				end
+			end
 			if changed and curQ and sccOf[target] == curCi and not curInQ[target] then
 				curQTail += 1
 				curQ[curQTail] = target
@@ -3084,8 +3313,20 @@ local function installUpFunc(chunk, creators, wcount, closuresOf, idOf)
 			end
 			return true
 		end
-		local function stepBlock(bi, record)
-			local st = {}
+		local function stepBlock(bi, record, killCyclic)
+			local st, rf = {}, {}
+			local srcRef = inRef[bi]
+			if srcRef then
+				for r in srcRef do
+					if curBudget then
+						curBudget -= 1
+						if curBudget < 0 then
+							return false
+						end
+					end
+					rf[r] = true
+				end
+			end
 			for r, v in inState[bi] do
 				if curBudget then
 					curBudget -= 1
@@ -3093,7 +3334,7 @@ local function installUpFunc(chunk, creators, wcount, closuresOf, idOf)
 						return false
 					end
 				end
-				if v then
+				if v and not rf[r] then
 					st[r] = v
 				end
 			end
@@ -3108,31 +3349,55 @@ local function installUpFunc(chunk, creators, wcount, closuresOf, idOf)
 				local j = X.origCode[cur]
 				local op = j.op
 				if op == OP.NEWCLOSURE or op == OP.DUPCLOSURE then
+					-- Update destination register BEFORE recording captures so recursive self-captures
+					-- (`cap.b == j.a`) observe the newly created closure, never a stale prior register occupant.
+					-- Do NOT suppress `st[j.a]` on `mutDefPc[cur]`: a CAPTURE VAL copies the closure value into
+					-- an immutable upvalue slot in the child; `mutDefPc` applies only at OP.CALL in X itself.
+					if tracked[j.a] then
+						if not rf[j.a] then
+							local pid = inlinablePid(closurePid[cur])
+							if pid then
+								pidOfDef[cur] = pid
+								st[j.a] = cur
+							else
+								st[j.a] = nil
+							end
+						else
+							st[j.a] = nil
+						end
+					end
 					local nups = closureNups[cur]
-					if record and nups > 0 then
+					if nups > 0 then
 						local row = nil
 						local base = cur + j.size
 						for k = 1, nups do
 							local cap = X.origCode[base + k - 1]
-							local cv = if cap.a == 2 then upOfX(cap.b)
-								elseif cap.a == 0 and not refRegs[cap.b] then st[cap.b]
-								else false
-							if cv then
-								row = row or {}
-								row[k] = cv
+							if cap.a == 1 then
+								rf[cap.b] = true
+								st[cap.b] = nil
+							elseif record then
+								local cv = if cap.a == 2 then upOfX(cap.b)
+									elseif cap.a == 0 and not rf[cap.b] then (st[cap.b] and pidOfDef[st[cap.b]] or false)
+									else false
+								if cv then
+									row = row or {}
+									row[k] = cv
+								end
 							end
 						end
-						if row then
+						if record and row then
 							caps[cur] = row
 						end
 					end
-					if tracked[j.a] then
-						local pid = inlinablePid(closurePid[cur])
-						st[j.a] = if pid then pid else nil
+				elseif op == OP.CLOSEUPVALS then
+					for r in rf do
+						if r >= j.a then
+							rf[r] = nil
+						end
 					end
 				elseif op == OP.CALL then
-					if record and not fastCalls[cur] and st[j.a] then
-						calls[cur] = true
+					if record and not fastCalls[cur] and st[j.a] and not rf[j.a] and not mutDefPc[st[j.a]] then
+						calls[cur] = pidOfDef[st[j.a]]
 					end
 					for r in st do
 						if r >= j.a then
@@ -3141,12 +3406,21 @@ local function installUpFunc(chunk, creators, wcount, closuresOf, idOf)
 					end
 				elseif op == OP.MOVE then
 					if tracked[j.a] then
-						st[j.a] = if not refRegs[j.b] then st[j.b] else nil
+						st[j.a] = if not rf[j.a] and not rf[j.b] then st[j.b] else nil
 					end
 				elseif op == OP.GETUPVAL then
 					if tracked[j.a] then
-						local uv = upOfX(j.b)
-						st[j.a] = if uv then uv else nil
+						if not rf[j.a] then
+							local uv = upOfX(j.b)
+							if uv then
+								pidOfDef[cur] = uv
+								st[j.a] = cur
+							else
+								st[j.a] = nil
+							end
+						else
+							st[j.a] = nil
+						end
 					end
 				elseif op == OP.GETVARARGS and j.b == 0 then
 					for r in st do
@@ -3174,10 +3448,37 @@ local function installUpFunc(chunk, creators, wcount, closuresOf, idOf)
 				end
 			end
 			local intraOnly = not record
-			if not feedSucc(bSucc1[bi], st, intraOnly) then
+			local s1, s2 = bSucc1[bi], bSucc2[bi]
+			if killCyclic then
+				-- Inside a cyclic SCC, a register assigned inside the loop body (e.g. `repeat g = weight until x`)
+				-- is printed as a mutable loop-assigned local (`v3 = weight`), so Luau O2 will not re-inline `v3(...)`
+				-- after loop exit. Kill any defPc originating inside `killCyclic` before leaving the SCC.
+				local outSt = nil
+				for _, succ in { s1, s2 } do
+					if succ and sccOf[succ] ~= curCi then
+						if not outSt then
+							outSt = {}
+							for r, defPc in st do
+								if not killCyclic[defPc] then
+									outSt[r] = defPc
+								end
+							end
+						end
+						if not feedSucc(succ, outSt, rf, false) then
+							return false
+						end
+					elseif succ then
+						if not feedSucc(succ, st, rf, intraOnly) then
+							return false
+						end
+					end
+				end
+				return true
+			end
+			if not feedSucc(s1, st, rf, intraOnly) then
 				return false
 			end
-			return feedSucc(bSucc2[bi], st, intraOnly)
+			return feedSucc(s2, st, rf, intraOnly)
 		end
 		local budgetScale = math.max(32, nTracked * 4)
 		for ci = nScc, 1, -1 do
@@ -3187,12 +3488,42 @@ local function installUpFunc(chunk, creators, wcount, closuresOf, idOf)
 				local bi = comp[1]
 				if inState[bi] then
 					curBudget, curCi, curQ, curQTail, curInQ = nil, ci, nil, 0, nil
-					stepBlock(bi, true)
+					stepBlock(bi, true, nil)
 				end
 			else
-				local sccInsts = 0
+				local sccInsts, sccDefs = 0, {}
 				for _, bi in comp do
 					sccInsts += bLast[bi] - bFirst[bi] + 1
+					for idx = bFirst[bi], bLast[bi] do
+						sccDefs[instPcs[idx]] = true
+					end
+				end
+				-- Snapshot entry states before running the cyclic SCC so budget exhaustion can preserve
+				-- provably loop-invariant registers (unwritten and un-REF-captured anywhere in `comp`).
+				local entrySt, entryRef, anyEntry = nil, {}, false
+				for _, bi in comp do
+					local st0 = inState[bi]
+					if st0 then
+						if not anyEntry then
+							anyEntry = true
+							entrySt = {}
+							for r, v in st0 do
+								entrySt[r] = v
+							end
+						else
+							for r, dv in entrySt do
+								if dv ~= false and st0[r] ~= dv then
+									entrySt[r] = false
+								end
+							end
+						end
+						local rf0 = inRef[bi]
+						if rf0 then
+							for r in rf0 do
+								entryRef[r] = true
+							end
+						end
+					end
 				end
 				local q, qHead, inQueue = {}, 1, {}
 				curBudget, curCi, curQ, curQTail, curInQ = math.max(256, sccInsts * budgetScale), ci, q, 0, inQueue
@@ -3211,29 +3542,84 @@ local function installUpFunc(chunk, creators, wcount, closuresOf, idOf)
 					qHead += 1
 					inQueue[bi] = nil
 					curBudget -= 1
-					if curBudget < 0 or not stepBlock(bi, false) then
+					if curBudget < 0 or not stepBlock(bi, false, nil) then
 						exhausted = true
 						break
 					end
 				end
 				curBudget, curQ, curQTail, curInQ = nil, nil, 0, nil
 				if exhausted then
-					-- Conservative must-analysis fallback: clear SCC inStates and feed TOP to downstream SCCs.
+					-- Preserve provably loop-invariant facts (registers never written, CALL-clobbered, or
+					-- REF-captured inside `comp`) while degrading all loop-modified registers to TOP.
+					local sccWritten, minCallA, sccRef = {}, math.huge, {}
+					for r in entryRef do
+						sccRef[r] = true
+					end
 					for _, bi in comp do
-						inState[bi] = {}
+						for idx = bFirst[bi], bLast[bi] do
+							local cur = instPcs[idx]
+							local j = X.origCode[cur]
+							local op = j.op
+							if op == OP.CALL or (op == OP.GETVARARGS and j.b == 0) then
+								if j.a < minCallA then
+									minCallA = j.a
+								end
+							elseif op == OP.NEWCLOSURE or op == OP.DUPCLOSURE then
+								sccWritten[j.a] = true
+								local nups = closureNups[cur]
+								if nups > 0 then
+									local base = cur + j.size
+									for k = 1, nups do
+										local cap = X.origCode[base + k - 1]
+										if cap.a == 1 then
+											sccRef[cap.b] = true
+											sccWritten[cap.b] = true
+										end
+									end
+								end
+							elseif op == OP.FORNPREP or op == OP.FORNLOOP
+								or op == OP.FORGPREP or op == OP.FORGPREP_INEXT or op == OP.FORGPREP_NEXT then
+								sccWritten[j.a], sccWritten[j.a + 1], sccWritten[j.a + 2] = true, true, true
+							elseif op == OP.FORGLOOP then
+								local nvars = bit32.band(j.aux or 0, 0xff)
+								sccWritten[j.a + 2] = true
+								for r = j.a + 3, j.a + 2 + nvars do
+									sccWritten[r] = true
+								end
+							else
+								local lo, hi = writeRange(j)
+								if lo and hi >= lo then
+									for r = lo, hi do
+										sccWritten[r] = true
+									end
+								end
+							end
+						end
+					end
+					local invSt = {}
+					if entrySt then
+						for r, v in entrySt do
+							if v and not sccWritten[r] and r < minCallA and not sccRef[r] then
+								invSt[r] = v
+							end
+						end
+					end
+					for _, bi in comp do
+						inState[bi], inRef[bi] = invSt, sccRef
 						local s1, s2 = bSucc1[bi], bSucc2[bi]
 						if s1 and sccOf[s1] ~= ci then
-							feedSucc(s1, EMPTY_LIST, false)
+							feedSucc(s1, invSt, sccRef, false)
 						end
 						if s2 and sccOf[s2] ~= ci then
-							feedSucc(s2, EMPTY_LIST, false)
+							feedSucc(s2, invSt, sccRef, false)
 						end
 					end
 				else
-					-- Record final converged capture/call facts once and propagate converged state to downstream SCCs.
+					-- Record final converged capture/call facts once and propagate converged state to downstream SCCs
+					-- (killing defPcs written inside the loop body on SCC-exit edges).
 					for _, bi in comp do
 						if inState[bi] then
-							stepBlock(bi, true)
+							stepBlock(bi, true, sccDefs)
 						end
 					end
 				end

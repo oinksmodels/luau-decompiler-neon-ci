@@ -891,15 +891,302 @@ print(pcall(use, setmetatable({}, { __mul = note })))
 print(table.concat(log, ","))
 return use
 """),
-]
-
-# Pass-2 REF-mutated local-closure negative checks: the REF-captured `g` is mutated to vararg `other` by
-# `replace`, so `bqSiteCallsLocalClosure` MUST NOT bypass Pass 2 refusal; all 5 must refuse in Pass 2
-# (2 attempts, exact owner) and produce the exact O2 endpoint (7/7/7) across O0/O1/O2.
-_REF_MUT_TEMPLATE = """
+    ("BQ192_MUST_REF_CLOSED_BEFORE", """
 local function unrelated(fn, a, b)
 	return fn(a, b)
 end
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local w2 = setmetatable({}, { __mul = note })
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local use
+do
+	local dummy = 1
+	local function replace() dummy += 1 end
+	pcall(replace)
+end
+do
+	local function weight(v)
+		local w = v * 2
+		return w - 6
+	end
+	function use(x)
+		local a = apply
+		local q = apply(weight, x)
+		return q
+	end
+end
+print(pcall(use, w2))
+print(table.concat(log, ","))
+return unrelated
+"""),
+    ("BQ192_MUST_REF_AFTER_USE", """
+local function unrelated(fn, a, b)
+	return fn(a, b)
+end
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local w2 = setmetatable({}, { __mul = note })
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local use
+do
+	local function weight(v)
+		local w = v * 2
+		return w - 6
+	end
+	function use(x)
+		local a = apply
+		local q = apply(weight, x)
+		return q
+	end
+end
+do
+	local dummy = 1
+	local function replace() dummy += 1 end
+	pcall(replace)
+end
+print(pcall(use, w2))
+print(table.concat(log, ","))
+return unrelated
+"""),
+    ("BQ192_MUST_REF_CLOSED_IN_USE", """
+local function unrelated(fn, a, b)
+	return fn(a, b)
+end
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local w2 = setmetatable({}, { __mul = note })
+local function weight(v)
+	local w = v * 2
+	return w - 6
+end
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local function use(x)
+	local a = apply
+	do
+		local pad, dummy = 1, 2
+		local function replace() dummy += 1 end
+		pcall(replace)
+	end
+	local q = apply(weight, x)
+	return q
+end
+print(pcall(use, w2))
+print(table.concat(log, ","))
+return unrelated
+"""),
+    ("BQ192_MUST_SCC_EXHAUST_INVARIANT_12", (
+        """
+local function unrelated(fn, a, b)
+	return fn(a, b)
+end
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local w2 = setmetatable({}, { __mul = note })
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local function weight(v)
+	local w = v * 2
+	return w - 6
+end
+local """ + ", ".join(f"g{i}" for i in range(12)) + " = " + ", ".join(["weight"] * 12) + "\n"
+        + "while _G.unset do\n"
+        + "".join(f"\tg{i} = g{i + 1}\n" for i in range(11))
+        + "\tg11 = nil\n\tif g0 then print(g0) end\nend\n"
+        + """local function use(x)
+	local a = apply
+	local q = apply(weight, x)
+	return q
+end
+print(pcall(use, w2))
+print(table.concat(log, ","))
+return unrelated
+"""
+    )),
+    ("BQ192_MUST_SCC_EXHAUST_INVARIANT_24", (
+        """
+local function unrelated(fn, a, b)
+	return fn(a, b)
+end
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local w2 = setmetatable({}, { __mul = note })
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local function weight(v)
+	local w = v * 2
+	return w - 6
+end
+local """ + ", ".join(f"g{i}" for i in range(24)) + " = " + ", ".join(["weight"] * 24) + "\n"
+        + "while _G.unset do\n"
+        + "".join(f"\tg{i} = g{i + 1}\n" for i in range(23))
+        + "\tg23 = nil\nend\n"
+        + """local function use(x)
+	local a = apply
+	local q = apply(weight, x)
+	return q
+end
+print(pcall(use, w2))
+print(table.concat(log, ","))
+return unrelated
+"""
+    )),
+    ("BQ192_NOOP_FIELD_EARLY_RET_DISTINCT_NEXT", """
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local function weight(v)
+	local w = v * 2
+	return w - 6
+end
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local function use(x)
+	print("check")
+	local M = {}
+	local q = apply(weight, x)
+	if q then
+		function M.noop(a,b) if a then return 1 end return 2 end return end return x
+end
+print(pcall(use, setmetatable({}, { __mul = note })))
+print(table.concat(log, ","))
+return use
+"""),
+    ("BQ192_NOOP_LOCAL_EARLY_RET_DISTINCT_NEXT", """
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local function weight(v)
+	local w = v * 2
+	return w - 6
+end
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local function use(x)
+	print("check")
+	local q = apply(weight, x)
+	if q then
+		local function noop(a,b) if a then return 1 end return 2 end return noop end return x
+end
+print(pcall(use, setmetatable({}, { __mul = note })))
+print(table.concat(log, ","))
+return use
+"""),
+    ("BQ192_MUST_LOADNIL_REUSE", """
+local function unrelated(fn, a, b)
+	return fn(a, b)
+end
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local w2 = setmetatable({}, { __mul = note })
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local box = {}
+local use
+do
+	do
+		local dummy = nil
+		if _G.unset then dummy = 1 end
+		box[1] = dummy
+	end
+	local function weight(v)
+		local w = v * 2
+		return w - 6
+	end
+	box[2] = weight
+	box[3] = weight
+	function use(x)
+		local a = apply
+		local q = apply(weight, x)
+		return q
+	end
+end
+print(pcall(use, w2))
+print(table.concat(log, ","))
+return unrelated, box
+"""),
+]
+
+# Non-vararg Pass-1 & Pass-2 refusal controls: each entry is (name, src, needle, exp_pass, exp_owner).
+# Every entry MUST refuse on attempt 1 (2 attempts, exact pass & owner debugname, needle count == 1) and
+# reproduce the exact O2 endpoint (`expected`) across ALL target optimization levels (O0, O1, O2).
+_REF_MUT_PARAM_TEMPLATE = """
+local function unrelated(fn, a, b)
+	return fn(a, b)
+end
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local w2 = setmetatable({}, { __mul = note })
+local function weight(v)
+	local w = v * 2
+	return w - 6
+end
+local function other(v, ...)
+	local w = v * 2
+	return w + 8
+end
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local function use(x)
+	local a = apply
+	local g = weight
+	local function replace() g = other end
+	__STMT__
+	local q = unrelated(a, g, x)
+	return q
+end
+print(pcall(use, w2))
+print(table.concat(log, ","))
+return unrelated
+"""
+
+_REF_MUT_DIRECT_WRAP_SRC = """
 local log = {}
 local function note()
 	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
@@ -922,24 +1209,143 @@ local function wrap(g, x)
 	return apply(g, x)
 end
 local function use(x)
-	local a = apply
 	local g = weight
 	local function replace() g = other end
-	__STMT__
-	local q = __CALL__
+	pcall(replace)
+	local q = wrap(g, x)
 	return q
 end
 print(pcall(use, w2))
 print(table.concat(log, ","))
-return unrelated, wrap
+return wrap
 """
 
-BQ192_NONVARARG_REF_MUTATION_NEGATIVES = [
-    ("BQ192_NEG_REF_MUT_COND_IF", _REF_MUT_TEMPLATE.replace("__STMT__", "if x then pcall(replace) end").replace("__CALL__", "unrelated(a, g, x)"), "unrelated"),
-    ("BQ192_NEG_REF_MUT_UNCOND", _REF_MUT_TEMPLATE.replace("__STMT__", "pcall(replace)").replace("__CALL__", "unrelated(a, g, x)"), "unrelated"),
-    ("BQ192_NEG_REF_MUT_WHILE", _REF_MUT_TEMPLATE.replace("__STMT__", "local i = 1; while i > 0 do pcall(replace); i -= 1 end").replace("__CALL__", "unrelated(a, g, x)"), "unrelated"),
-    ("BQ192_NEG_REF_MUT_IPAIRS", _REF_MUT_TEMPLATE.replace("__STMT__", "for _, i in ipairs({1}) do pcall(replace) end").replace("__CALL__", "unrelated(a, g, x)"), "unrelated"),
-    ("BQ192_NEG_REF_MUT_DIRECT_WRAP", _REF_MUT_TEMPLATE.replace("__STMT__", "pcall(replace)").replace("__CALL__", "wrap(g, x)"), "unrelated"),
+_SELF_STORE_TEMPLATE = """
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local function keep(v)
+	local w = v * 2
+	return w + 1
+end
+local function use(x, M)
+	local p = keep(x)
+	local q = keep(x)
+	__STMT__
+end
+print(pcall(use, setmetatable({}, {__mul=note}), setmetatable({}, {__newindex=note})))
+print(table.concat(log, ","))
+return use
+"""
+
+_EQUAL_PROTO_JOIN_TEMPLATE = """
+local function unrelated(fn, a, b)
+	return fn(a, b)
+end
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local w2 = setmetatable({}, { __mul = note })
+local function weight(v)
+	local w = v * 2
+	return w - 6
+end
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local function use(x)
+	local a = apply
+	__BODY__
+	local q = unrelated(a, g, x)
+	return q
+end
+print(pcall(use, w2))
+print(table.concat(log, ","))
+return unrelated
+"""
+
+BQ192_NONVARARG_REFUSAL_NEGATIVES = [
+    ("BQ192_NEG_REF_MUT_COND_IF", _REF_MUT_PARAM_TEMPLATE.replace("__STMT__", "if x then pcall(replace) end"), "apply(", 2, "unrelated"),
+    ("BQ192_NEG_REF_MUT_UNCOND", _REF_MUT_PARAM_TEMPLATE.replace("__STMT__", "pcall(replace)"), "apply(", 2, "unrelated"),
+    ("BQ192_NEG_REF_MUT_WHILE", _REF_MUT_PARAM_TEMPLATE.replace("__STMT__", "local i = 1; while i > 0 do pcall(replace); i -= 1 end"), "apply(", 2, "unrelated"),
+    ("BQ192_NEG_REF_MUT_IPAIRS", _REF_MUT_PARAM_TEMPLATE.replace("__STMT__", "for _, i in ipairs({1}) do pcall(replace) end"), "apply(", 2, "unrelated"),
+    ("BQ192_NEG_REF_MUT_DIRECT_WRAP", _REF_MUT_DIRECT_WRAP_SRC, "apply(", 2, "wrap"),
+    ("BQ192_NEG_SELF_STORE_KS", _SELF_STORE_TEMPLATE.replace("__STMT__", "local function f(t,v) t.k = v end f(M, f)\n\treturn p"), "keep(", 1, "f"),
+    ("BQ192_NEG_SELF_STORE_N", _SELF_STORE_TEMPLATE.replace("__STMT__", "local function f(t,v) t[1] = v end f(M, f)\n\treturn p"), "keep(", 1, "f"),
+    ("BQ192_NEG_SELF_STORE_IDX", _SELF_STORE_TEMPLATE.replace("__STMT__", "local function f(t,v,k) t[k] = v end f(M, f, x)\n\treturn p"), "keep(", 1, "f"),
+    ("BQ192_NEG_REC_STALE_VARARG", """
+local function unrelated(fn, a, b)
+	return fn(a, b)
+end
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local w2 = setmetatable({}, { __mul = note })
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local preserve = {}
+do
+	local function stale(v) return v end
+	preserve[1] = stale
+end
+if w2 then preserve[2] = w2 end
+local function use(x, ...)
+	if x == true then
+		local a = apply
+		local q = unrelated(a, use, w2)
+		return q
+	end
+	local w = x * 2
+	return w - 6
+end
+print(pcall(use, true))
+print(table.concat(log, ","))
+return unrelated, preserve
+""", "apply(", 2, "unrelated"),
+    ("BQ192_NEG_REC_SELF_NONVARARG", """
+local function unrelated(fn, a, b)
+	return fn(a, b)
+end
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local w2 = setmetatable({}, { __mul = note })
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local function use(x)
+	if x == true then
+		local a = apply
+		local q = unrelated(a, use, w2)
+		return q
+	end
+	local w = x * 2
+	return w - 6
+end
+print(pcall(use, true))
+print(table.concat(log, ","))
+return unrelated
+""", "apply(", 2, "unrelated"),
+    ("BQ192_NEG_EQUAL_PROTO_IF_ELSE", _EQUAL_PROTO_JOIN_TEMPLATE.replace("__BODY__", "local g\n\tif x then g = weight else g = weight end"), "apply(", 2, "unrelated"),
+    ("BQ192_NEG_EQUAL_PROTO_IF_MAYBE", _EQUAL_PROTO_JOIN_TEMPLATE.replace("__BODY__", "local g = weight\n\tif _G.unset then g = weight end"), "apply(", 2, "unrelated"),
+    ("BQ192_NEG_EQUAL_PROTO_IPAIRS", _EQUAL_PROTO_JOIN_TEMPLATE.replace("__BODY__", "local g = weight\n\tfor _, v in ipairs({}) do g = weight end"), "apply(", 2, "unrelated"),
+    ("BQ192_NEG_EQUAL_PROTO_REPEAT", _EQUAL_PROTO_JOIN_TEMPLATE.replace("__BODY__", "local g = weight\n\trepeat g = weight until x"), "apply(", 2, "unrelated"),
+    ("BQ192_NEG_STRAIGHT_REASSIGN_G", _EQUAL_PROTO_JOIN_TEMPLATE.replace("__BODY__\n\tlocal q = unrelated(a, g, x)\n\treturn q", "local g = nil\n\tif x == 99 then print(g) end\n\tg = weight\n\tlocal q = unrelated(a, g, x)\n\treturn q, g"), "apply(", 2, "unrelated"),
+    ("BQ192_NEG_LOOP_ASSIGN_IPAIRS_RET_G", _EQUAL_PROTO_JOIN_TEMPLATE.replace("__BODY__\n\tlocal q = unrelated(a, g, x)\n\treturn q", "local g, q\n\tfor _, v in ipairs({x}) do g = weight; q = unrelated(a, g, v) end\n\treturn q, g"), "apply(", 2, "unrelated"),
+    ("BQ192_NEG_LOOP_ASSIGN_FORN_G2", _EQUAL_PROTO_JOIN_TEMPLATE.replace("__BODY__\n\tlocal q = unrelated(a, g, x)\n\treturn q", "local g, q\n\tfor i = 1, 1 do g = weight; q = unrelated(a, g, x) end\n\treturn q"), "apply(", 2, "unrelated", (2,)),
+    ("BQ192_NEG_POST_REASSIGN_G2", _EQUAL_PROTO_JOIN_TEMPLATE.replace("__BODY__\n\tlocal q = unrelated(a, g, x)\n\treturn q", "local g = weight\n\tlocal q = unrelated(a, g, x)\n\tg = nil\n\treturn q, g"), "apply(", 2, "unrelated", (2,)),
 ]
 
 
@@ -1068,7 +1474,7 @@ def attempt_counter(build):
         + "\tlocal _dead_must_skip = function(p, mayBeLocal)\n",
         1,
     )
-    mf_step_anchor = "\t\tlocal function stepBlock(bi, record)\n"
+    mf_step_anchor = "\t\tlocal function stepBlock(bi, record, killCyclic)\n"
     assert probe.count(mf_step_anchor) == 1, "mustFlowOf stepBlock anchor not unique in build"
     probe = probe.replace(
         mf_step_anchor,
@@ -1261,31 +1667,33 @@ def compare(build):
                             print(key, source, "->", target, "expected", repr(alternate), "got", repr(got))
                         failures[key] += 1
         print(name, "mismatches:", failures.total() - before, flush=True)
-    for name, src, exp_owner in BQ192_NONVARARG_REF_MUTATION_NEGATIVES:
+    for entry in BQ192_NONVARARG_REFUSAL_NEGATIVES:
+        name, src, needle, exp_pass, exp_owner = entry[:5]
+        dbg_levels = entry[5] if len(entry) >= 6 else (1, 2)
         before = failures.total()
-        originals = {(o, g): run_program(src, o, g) for o in (0, 1, 2) for g in (1, 2)}
+        originals = {(o, g): run_program(src, o, g) for o in (0, 1, 2) for g in dbg_levels}
         assert all(ok for ok, _, _ in originals.values()), name
-        for g in (1, 2):
+        for g in dbg_levels:
             source = (2, g)
             _, expected, bc = originals[source]
             for mode, dec, data in (("normal", plain, bc), ("roblox", plain, roblox_encode(bc, offsets(bc)))):
                 ok, text, errors = dec.decompile(data)
                 assert ok and not errors, (name, mode, source, text)
-                assert text.count("apply(") == 1, (name, mode, source, text)
+                assert text.count(needle) == 1, (name, mode, source, needle, text)
                 if mode == "normal":
                     _, again, _, attempts, _, _, has_gap, gap_pass, gap_owner_name = counted(data)[:9]
-                    assert again == text and attempts == 2 and has_gap and gap_pass == 2 and gap_owner_name == exp_owner, (
-                        name, source, attempts, has_gap, gap_pass, gap_owner_name, exp_owner
-                    )
+                    assert (
+                        again == text and attempts == 2 and has_gap
+                        and gap_pass == exp_pass and gap_owner_name == exp_owner
+                    ), (name, source, attempts, has_gap, gap_pass, exp_pass, gap_owner_name, exp_owner)
                 for o in (0, 1, 2):
                     target = (o, g)
-                    _, alternate, _ = originals[target]
                     comparisons += 1
                     ok, got, _ = run_program(text, *target)
-                    if not ok or got not in (expected, alternate):
+                    if not ok or got != expected:
                         key = name, mode
                         if not failures[key]:
-                            print(key, source, "->", target, "expected", repr(expected), "or", repr(alternate), "got", repr(got))
+                            print(key, source, "->", target, "expected exact O2", repr(expected), "got", repr(got))
                         failures[key] += 1
         print(name, "mismatches:", failures.total() - before, flush=True)
     # Two-size empirical scaling guards (catches unhooked quadratic inner loops across all phases):
