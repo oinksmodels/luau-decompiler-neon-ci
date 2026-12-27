@@ -1,7 +1,6 @@
 --== AUD_R23_loop_twice
 -- PR F (R23 closure identity): self-recursive local function registered through an O2-inlined helper
 -- and created in a loop must keep DUPCLOSURE sharing (`rawequal` == true).
---@ modes: normal roblox
 local handlers = {}
 local function register(name, fn)
 	handlers[name] = fn
@@ -22,7 +21,6 @@ print(rawequal(seen[1], seen[2]))
 --== AUD_R23_factory_noinline
 -- PR F (R23 closure identity): non-inlined factory returning a registered self-recursive local function
 -- must share the closure across calls.
---@ modes: normal roblox
 local handlers = {}
 local function register(name, fn)
 	handlers[name] = fn
@@ -43,7 +41,6 @@ print(rawequal(a, b), a(2), b(3))
 
 --== AUD_R23_loop_named_upval
 -- PR F (R23 closure identity): loop-created self-recursive handler with custom name keeps identity.
---@ modes: normal roblox
 local handlers = {}
 local function register(name, fn)
 	handlers[name] = fn
@@ -64,7 +61,6 @@ print(out[1] == out[2], out[2] == out[3], out[3](4))
 --== AUD_R23_combo_loop_inlined_level
 -- PR F (R23 combo): repeated creation (DUPCLOSURE identity) AND an O2-inlined recursive call level
 -- (debug.info frame identity) must both hold simultaneously across O2g0-g2.
---@ modes: normal roblox
 local handlers = {}
 local function register(name, fn)
 	handlers[name] = fn
@@ -86,7 +82,6 @@ print(rawequal(seen[1], seen[2]))
 
 --== AUD_R23_combo_factory_inlined_level
 -- PR F (R23 combo): factory variant with both DUPCLOSURE identity and O2-inlined recursive frame.
---@ modes: normal roblox
 local handlers = {}
 local function register(name, fn)
 	handlers[name] = fn

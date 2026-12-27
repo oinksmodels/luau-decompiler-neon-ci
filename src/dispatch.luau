@@ -263,13 +263,16 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 			end
 		end
 	end
-	local inner = baseClosure(self, e, fctx, djName and ("local function " .. djName) or nil, selfMethod)
+	-- v17.1 PR F: at g0 (no debug names), emit `local function self_fn` instead of split `local`/`=`
+	-- so self-recursive forced-dispatch closures preserve DUPCLOSURE sharing (`rawequal`) without inventing a name.
+	local namedSelf = djName or (selfName and (not proto or not proto.lines) and selfName) or nil
+	local inner = baseClosure(self, e, fctx, namedSelf and ("local function " .. namedSelf) or nil, selfMethod)
 	fctx.indent -= 1
 	fctx:popScope()
 	local ind = string.rep("\t", fctx.indent)
 	local body
-	if djName then
-		body = ind .. "\t" .. inner .. "\n" .. ind .. "\treturn " .. djName
+	if namedSelf then
+		body = ind .. "\t" .. inner .. "\n" .. ind .. "\treturn " .. namedSelf
 	elseif selfName then
 		body = ind .. "\tlocal " .. selfName .. "\n" .. ind .. "\t" .. selfName .. " = " .. inner .. "\n" .. ind .. "\treturn " .. selfName
 	else
