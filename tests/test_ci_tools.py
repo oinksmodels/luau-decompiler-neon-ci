@@ -876,6 +876,27 @@ class WorkflowTools(unittest.TestCase):
                     self.assertNotRegex(trace, r"(?:table|function|thread): 0x[0-9a-fA-F]+")
         print(f"fuzz_r10 reference: {len(seeds)} seeds x {len(H.CONFIGS)} configs", flush=True)
 
+    def test_r10_round2_reference(self):
+        base = fuzz_r10.ROUND2_START
+        seeds = [*range(base + 1, base + 49), base + 58, base + 1524]
+        self.assertEqual({fuzz_r10.family_for(seed) for seed in seeds}, set(fuzz_r10.ROUND2_FAMILIES))
+        self.assertEqual(fuzz_r10.family_for(base + 58), "sibling")
+        reassigned = fuzz_r10.gen(base + 1524)
+        self.assertEqual(len(re.findall(r"^\t*t = \{\}$", reassigned, re.M)), 3)
+        self.assertIn("function() return t end", reassigned)
+        for seed in seeds:
+            src = source_for("", "", "fuzz_r10", seed)
+            self.assertEqual(src, fuzz_r10.gen(seed))
+            silent = not re.search(r"^\t*out\[#out \+ 1\] = (t|u|make\(\))$", src, re.M)
+            for o, g in H.CONFIGS:
+                with self.subTest(seed=seed, O=o, g=g):
+                    ok, trace, _ = H.run_program(src, o, g)
+                    self.assertTrue(ok, trace)
+                    self.assertIn("\n=> RET ", trace)
+                    self.assertEqual(trace.startswith("\n=>"), silent, trace)
+                    self.assertNotRegex(trace, r"(?:table|function|thread): 0x[0-9a-fA-F]+")
+        print(f"fuzz_r10 round 2 reference: {len(seeds)} seeds x {len(H.CONFIGS)} configs", flush=True)
+
     def test_r9_predicates(self):
         lines = ["local nan = math.huge - math.huge", "for x = 1, 80 do"]
         for expected, predicates in (("true", fuzz_r9.TRUE_PREDS), ("false", fuzz_r9.FALSE_PREDS)):

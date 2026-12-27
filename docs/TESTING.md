@@ -388,7 +388,15 @@ through an optional helper that the compiler can inline (`mk`) and after
 reassigning the local (`t = {}`). The wrapper is `none`, `make`, `make2`,
 `for`, `repeat` or `do`. The program prints `pairs` order, `#t` and `rawlen`
 before and after calling the captured closures. Use `--dump SEED` to inspect a
-program. CI runs seeds 1–48 and 4434 at all nine reference configurations.
+program.
+
+Seeds below 1000000 keep their Round 1 programs unchanged. Starting at seed
+1000000, Round 2 adds up to three `t = {}` reassignments with optional
+read-only closures (`function() return t end`) and extra suffix keys outside
+the initial key set. The `sibling` shape puts `do local t = {} ... end`
+before `local u = {}` so the two locals can share a register. Its closures
+store into `u`. CI runs seeds 1–48, 4434, 1000001–1000048, 1000058 and
+1001524 at all nine reference configurations.
 
 ## Reducing a failure (`reduce.yml`)
 
