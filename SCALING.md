@@ -9360,3 +9360,34 @@ A/A: identical build bytes; relative timing differences are noise.
 | split_setlist_tail | O2g1 | 20000 | 2.304 | 2.221 | 2.160 | 2.160 |
 
 </details>
+
+## [Run 52181281653 · attempt 1](https://github.com/oinksmodels/luau-decompiler-neon-ci/actions/runs/52181281653/attempts/1)
+
+- Base: `main:builds/LuauDecompiler_v17_wip.luau` @ `cc178a99ecd68438205e9b7dd6b06617ff4a20ee` (sha256 `d1ceda46c4ec`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `d593ad532a742c52b7cd93d376736caa0e1f40d7` (sha256 `92ac1e15256b`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| guards | O1g2 | 16000 | 1.296 | 1.334 | 1.008 | 1.000 | 1.000 | same | PASS  |
+| guards | O2g0 | 16000 | 1.308 | 1.318 | 1.025 | 1.000 | 1.000 | same | PASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| guards | O1g2 | 250 | 1.527 | 1.522 | 1.988 | 1.988 |
+| guards | O1g2 | 500 | 1.592 | 1.645 | 1.994 | 1.994 |
+| guards | O1g2 | 1000 | 1.906 | 1.906 | 1.997 | 1.997 |
+| guards | O1g2 | 2000 | 2.087 | 2.117 | 1.998 | 1.998 |
+| guards | O1g2 | 4000 | 2.265 | 2.073 | 1.999 | 1.999 |
+| guards | O1g2 | 8000 | 2.246 | 2.338 | 2.000 | 2.000 |
+| guards | O1g2 | 16000 | 2.685 | 2.719 | 2.000 | 2.000 |
+| guards | O2g0 | 250 | 1.514 | 1.504 | 1.987 | 1.987 |
+| guards | O2g0 | 500 | 1.723 | 1.706 | 1.993 | 1.993 |
+| guards | O2g0 | 1000 | 1.831 | 1.863 | 1.997 | 1.997 |
+| guards | O2g0 | 2000 | 2.050 | 2.067 | 1.998 | 1.998 |
+| guards | O2g0 | 4000 | 2.244 | 2.223 | 1.999 | 1.999 |
+| guards | O2g0 | 8000 | 2.374 | 2.373 | 2.000 | 2.000 |
+| guards | O2g0 | 16000 | 2.582 | 2.618 | 2.000 | 2.000 |
+
+</details>
