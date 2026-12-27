@@ -14335,7 +14335,8 @@ end
 -- capture, a deeper block, a live debug local, or a value that reads r), and TableShape keeps
 -- counting its stores. "next": another local (a sequential web in st's block, or after it ended).
 -- "nested": a nested local shadows st's until the end of the write's block. nil when unknown. scope[k] = { depth, last flat index of k's statement list }.
-function Printer.reassignKind(p, fctx, flat, scope, n, m, r)
+-- from: the flat index of the previous write of r (default n); eventsAt: the caller's statement event cache.
+function Printer.reassignKind(p, fctx, flat, scope, n, m, r, from, eventsAt)
 	local st, x = flat[n], flat[m]
 	local old = p.webOf and st.pc and p.webOf(st.pc, r)
 	local new = old and x.pc and p.webOf(x.pc, r)
@@ -14360,11 +14361,31 @@ function Printer.reassignKind(p, fctx, flat, scope, n, m, r)
 		if fctx.dispatch or m > n + 400 then
 			return nil
 		end
-		local fresh = st.pc and x.pc and fctx:freshDebugLocal(r, x.pc, { name = Printer.shapeLocalName(fctx, r, st.pc) })
+		-- v11 (review B2): a closure capturing r by value since its previous write, in the write's own statement list,
+		-- marked the printed variable (Printer:capNames, capturedVal): Printer:assign / Printer.classifyTargets then
+		-- declare a new local at this write, whatever else captures r
+		if scope[m][1] == scope[n][1] and scope[m][2] == scope[n][2]
+			and Printer.capturedValBefore(flat, scope, from or n, m, r, eventsAt) then
+			return "next"
+		end
+		-- v11 (review S1/S2): Printer:assign tests freshDebugLocal only for a single register target, against the
+		-- printed name: uniqueName may number the debug name (t -> t2), so a new debug name extending the old one
+		-- proves nothing, nor does a local without a debug name
+		local fresh = false
+		if st.pc and x.pc and x.t == "assign" and #x.targets == 1 and x.targets[1].t == "reg" then
+			local oldName = Printer.shapeLocalName(fctx, r, st.pc)
+			local newName = fctx:initDebugName(r, x.pc)
+			fresh = fctx:freshDebugLocal(r, x.pc, { name = oldName })
+			if fresh and (oldName == "\0" or oldName == "_" or not newName or string.sub(newName, 1, #oldName) == oldName) then
+				fresh = nil -- unknown
+			end
+		end
 		if fresh and scope[m][1] == scope[n][1] then
 			-- v9 (review B2): a debug local starting at the write in st's own block: Printer:assign declares it (its
 			-- freshDebugLocal split, or a new local when a by-value capture dropped the variable) whatever captures r
 			return "next"
+		elseif fresh == nil then
+			return nil
 		elseif (p.refCaptured and p.refCaptured[r]) or (p.valueCaptured and p.valueCaptured[r]) then
 			return nil
 		elseif not fresh then
@@ -14388,6 +14409,42 @@ function Printer.reassignKind(p, fctx, flat, scope, n, m, r)
 		return "same"
 	end
 	return "next"
+end
+
+-- v11 (review B2): does the printed variable of register r end before flat entry m, so that the write at m declares a new
+-- local? Between from + 1 and m - 1, in m's own statement list (not a nested block, which may undo it:
+-- Printer.undoIfBranch), a closure capturing r by value (Printer:capNames sets capturedVal) or a close of registers
+-- >= r not followed by an exit (Printer:stmt marks the variable dead). Linear in the entries scanned.
+function Printer.capturedValBefore(flat, scope, from, m, r, eventsAt)
+	for k = from + 1, m - 1 do
+		if scope[k][1] == scope[m][1] and scope[k][2] == scope[m][2] then
+			local st = flat[k]
+			if st.t == "close" and type(st.r) == "number" and st.r <= r then
+				local nx = flat[k + 1]
+				if not (nx and scope[k + 1][2] == scope[k][2]
+					and (nx.t == "return" or nx.t == "break" or nx.t == "continue")) then
+					return true
+				end
+			end
+			local evs = eventsAt and eventsAt[k]
+			if not evs then
+				evs = Printer.shapeStmtEvents(flat[k], {}, {}, false)
+				if eventsAt then
+					eventsAt[k] = evs
+				end
+			end
+			for _, ev in evs do
+				if ev.k == "closure" then
+					for _, cap in ev.c.caps do
+						if cap.kind == "reg" and cap.r == r and not cap.ref then
+							return true
+						end
+					end
+				end
+			end
+		end
+	end
+	return false
 end
 
 -- #272: the deeper block of flat entry m confines web `new` of r: the new web stays inside the block's pc range, as
@@ -14885,22 +14942,27 @@ function Printer.upMarked(fctx, e, kind)
 	return false
 end
 
--- v17.1 D1 (v4-v7, review B3, seed 4434): flat entries m + 1 .. last (after r's write at m, whose lifetime is unknown,
+-- v17.1 D1 (v4-v11, review B3, seed 4434): flat entries m + 1 .. last (after r's write at m, whose lifetime is unknown,
 -- through the 400-statement window; beyond it: unknown) may still store into the printed local of the table in register
--- r, as TableShape would see it if the printer keeps one local. Returns unknown, the array count reached and the
--- identifier keys stored there (suffix keys, also those the prefix already counted). The caller pins the suffix keys
--- (prefix bracketing cannot remove them) and checks the hash size both with and without them (v7, review B1/R6-B1).
--- Array stores (direct or nested, in visit order) join events, so Printer.shapeArrayParens suppresses them like any
--- other; a suppressed store of another local predicts nothing it did not in the input either, when every replacement
--- literal written in the suffix is empty with aux 0 (else array events there are unknown). After a second write of r
--- the stores may belong to any of the locals: identifier keys still join the suffix keys (pinned and counted, v9 review
--- B1), array stores still join events (v10, seeds 7107/7231/7400), as after the first write. Unknown: an inlined write
--- of r or an inlined store with a non-constant-string key, a spent budget.
-function Printer.shapeSuffixEvents(self, p, flat, m, last, r, eventsAt, budget, arr, events, occ, shapeLoops)
+-- r, as TableShape would see it if the printer keeps one local. Returns unknown, the array count reached, the identifier
+-- keys stored there (suffix keys, also those the prefix already counted), the bracketable stores of the suffix-only keys
+-- and those keys in store order. The caller pins the suffix keys the prefix stores and checks the hash size both with and
+-- without the suffix-only ones (v7, review B1/R6-B1). Array stores (direct or nested, in visit order) join events after
+-- the prefix's; Printer.shapeArrayParens prefers a suppression exact both for the prefix alone and for all events (v11,
+-- review B1). A suffix event may be suppressed only while every literal written to r so far predicts no array part (an
+-- empty literal with aux 0, or one with items); otherwise it is fixed: it still counts, never suppressed (v11, review
+-- B3). After a second write of r the stores may belong to any of the locals: identifier keys still join the suffix keys
+-- (pinned and counted, v9 review B1), array stores still join events (v10, seeds 7107/7231/7400). A later write the
+-- printer proves to declare another local (Printer.reassignKind from the previous write) ends the walk; a nested one
+-- skips its block (v11, review B2). Unknown: an inlined write of r or an inlined store with a non-constant-string key,
+-- a spent budget.
+function Printer.shapeSuffixEvents(self, p, flat, m, last, r, eventsAt, budget, arr, events, occ, shapeLoops, fctx, scope,
+	n)
 	local suffixKeys = {}
 	if #flat > last then
 		return true, arr, suffixKeys
 	end
+	local suffixOrder = {} -- v11 (review SF1): the suffix keys with bracketable stores, in first-store order
 	-- v9 (review B2): the identifier stores of each suffix key, when the caller may bracket them (suffixStores[kv];
 	-- false: some store of kv cannot be bracketed). Only for an empty replacement literal that predicts nothing itself
 	-- (B 0, aux 0): a bracketed store is then exact for it too, whichever local the printer keeps
@@ -14925,7 +14987,9 @@ function Printer.shapeSuffixEvents(self, p, flat, m, last, r, eventsAt, budget, 
 		end
 	end
 	local function onArr(k, bound, tg)
-		table.insert(events, { k = k, bound = bound, tg = tg, nested = true })
+		-- v11 (review B3): fixed: an event after a write whose literal may predict an array part (not arrOk) is never
+		-- suppressed; it may still count, or be inert
+		table.insert(events, { k = k, bound = bound, tg = tg, nested = true, fixed = not arrOk or nil })
 		if k and k == arr + 1 then
 			arr += 1
 		elseif bound and arr == 0 then
@@ -14934,11 +14998,13 @@ function Printer.shapeSuffixEvents(self, p, flat, m, last, r, eventsAt, budget, 
 	end
 	-- the stores print into whichever local the printer keeps; a suppressed one is never counted for the table r holds
 	-- after the write either, which is exact only when that table predicts no array part itself (arrOk)
-	local n0 = #events
 	local visited = {}
 	local function addStores(kv, recs)
 		if not suffixStores or suffixStores[kv] == false then
 			return
+		end
+		if not suffixStores[kv] then
+			table.insert(suffixOrder, kv)
 		end
 		suffixStores[kv] = suffixStores[kv] or {}
 		for _, rec in recs do
@@ -14959,14 +15025,39 @@ function Printer.shapeSuffixEvents(self, p, flat, m, last, r, eventsAt, budget, 
 		return unknown
 	end
 	-- flat[m] itself (its targets and nested events) was walked before the write was classified
+	local prev, skipTo = m, nil -- the previous write of r; the end of a nested local's block (v11)
 	for j = m + 1, #flat do
 		local x = flat[j]
+		if skipTo and j <= skipTo then
+			continue -- v11: a nested local shadows r's in its block
+		end
 		local headerDone = x.t == "fornum" or x.t == "forin"
 		if headerDone and nested(x, j) then
-			return true, arr, suffixKeys, suffixStores
+			return true, arr, suffixKeys, suffixStores, suffixOrder
 		end
 		if Printer.bindsReg(x, r) then
 			break -- r is dead from here on (as in the walk): no later store is this table's
+		end
+		-- v11 (review B2): a later write the printer proves to declare another local (as for the first write,
+		-- Printer.reassignKind) ends the stores that may be this table's, after the write's own expressions
+		local split = nil
+		for _, tg in x.targets or EMPTY_LIST do
+			if tg.t == "reg" and tg.r == r then
+				split = Printer.reassignKind(p, fctx, flat, scope, n, j, r, prev, eventsAt)
+				prev = j
+			end
+		end
+		if split == "next" then
+			if nested(x, j) then
+				return true, arr, suffixKeys, suffixStores, suffixOrder
+			end
+			break
+		elseif split == "nested" then
+			if nested(x, j) then
+				return true, arr, suffixKeys, suffixStores, suffixOrder
+			end
+			skipTo = scope[j][2]
+			continue
 		end
 		for ti, tg in x.targets or EMPTY_LIST do
 			if tg.t == "reg" and tg.r == r then
@@ -14984,15 +15075,19 @@ function Printer.shapeSuffixEvents(self, p, flat, m, last, r, eventsAt, budget, 
 						end
 					end
 				elseif key.t == "k" or key.t == "reg" then
+					local e0 = #events
 					arr = Printer.shapeArrayStore(key, shapeLoops[x] or EMPTY_LIST, arr, tg, events)
+					if #events > e0 and not arrOk then
+						events[#events].fixed = true -- v11 (review B3): see onArr
+					end
 				end
 			end
 		end
 		if not headerDone and nested(x, j) then
-			return true, arr, suffixKeys, suffixStores
+			return true, arr, suffixKeys, suffixStores, suffixOrder
 		end
 	end
-	return not arrOk and #events > n0, arr, suffixKeys, suffixStores
+	return false, arr, suffixKeys, suffixStores, suffixOrder
 end
 
 -- #272: `t.k op= v` / `t[k] op= v`, printed as a compound assignment (as in Printer:assign),
@@ -15013,7 +15108,8 @@ end
 -- v9 (review B2): a suffix-only key whose stores are all bracketable (suffixStores[key], Printer.shapeSuffixEvents)
 -- may be bracketed instead; it only lowers the union count. Picked once the prefix alone fits, before more prefix keys.
 -- Returns the identifier key count TableShape then predicts, and the suffix-only key count left printed.
-function Printer:shapeHashBrackets(keyOrder, keyStores, named, ntB, marks, pinned, extra, suffixStores, namedKeys)
+function Printer:shapeHashBrackets(keyOrder, keyStores, named, ntB, marks, pinned, extra, suffixStores, namedKeys,
+	suffixOrder)
 	local fits = ntB == 0 and 0 or 2 ^ (ntB - 1)
 	extra = extra or 0
 	if encodedHashSize(fits) ~= ntB then
@@ -15045,7 +15141,10 @@ function Printer:shapeHashBrackets(keyOrder, keyStores, named, ntB, marks, pinne
 	end
 	pickPrefix(0)
 	if extra > 0 and suffixStores then
-		for key, stores in suffixStores do
+		-- v11 (review SF1): latest first, in store order (deterministic, like keyOrder)
+		for i = #(suffixOrder or EMPTY_LIST), 1, -1 do
+			local key = suffixOrder[i]
+			local stores = suffixStores[key]
 			if named - #picked + extra - #spicked <= fits then
 				break
 			elseif stores and not namedKeys[key] and not namedDefIn(key, stores) then
@@ -15156,12 +15255,34 @@ end
 -- as the first one kept: every store before it that would predict is suppressed, and so is every
 -- later store that would push the count past aux. The first choice whose kept stores reproduce aux
 -- exactly is applied; otherwise nothing changes and the literal is padded as before.
+-- v11 (review B1/B3): events[prefixN + 1 ..] were stored after a write of unknown lifetime (Printer.shapeSuffixEvents):
+-- they may belong to another printed local. A choice that is exact both for the prefix alone and for all events is
+-- preferred, also over the natural count; failing one, a choice exact for all events (one printed local) is applied as
+-- before. A fixed event is never suppressed.
 -- Returns the array size Luau then predicts.
-function Printer.shapeArrayParens(events, natural, aux, occSet)
-	if natural == aux then
+function Printer.shapeArrayParens(events, natural, aux, occSet, prefixN)
+	-- the count of events[1 .. last] with every event of a node in off suppressed
+	local function count(last, off)
+		local arr = 0
+		for n = 1, last do
+			local ev = events[n]
+			if not (off and ev.tg and off[ev.tg]) then
+				if ev.k then
+					if ev.k == arr + 1 then
+						arr += 1
+					end
+				elseif arr == 0 then
+					arr = ev.bound
+				end
+			end
+		end
+		return arr
+	end
+	local dual = prefixN ~= nil and prefixN < #events and count(prefixN, nil) ~= aux
+	if natural == aux and not dual then
 		return natural
 	end
-	local function replay(first)
+	local function replay(first, both)
 		local arr, marks = 0, {}
 		for n, ev in events do
 			local keep
@@ -15179,7 +15300,7 @@ function Printer.shapeArrayParens(events, natural, aux, occSet)
 				end
 			end
 			if not keep then
-				if not ev.tg then
+				if not ev.tg or ev.fixed then
 					return nil
 				end
 				table.insert(marks, ev)
@@ -15192,52 +15313,66 @@ function Printer.shapeArrayParens(events, natural, aux, occSet)
 		-- occurrence: check the emitted set itself, one linear replay with every event of a suppressed node skipped
 		local off = {}
 		for _, ev in marks do
+			if ev.tg.fixedNode then
+				return nil -- v11: the same node is fixed at another occurrence
+			end
 			off[ev.tg] = true
 		end
-		arr = 0
-		for _, ev in events do
-			if not (ev.tg and off[ev.tg]) then
-				if ev.k then
-					if ev.k == arr + 1 then
-						arr += 1
-					end
-				elseif arr == 0 then
-					arr = ev.bound
+		if count(#events, off) ~= aux or (both and count(prefixN, off) ~= aux) then
+			return nil
+		end
+		return off
+	end
+	-- v11: nodes with a fixed occurrence (shared functions reach one node more than once)
+	for _, ev in events do
+		if ev.fixed and ev.tg then
+			ev.tg.fixedNode = true
+		end
+	end
+	local function search(both)
+		-- A kept first store starts the count from zero: k == 1, or a loop bound within aux (with aux 0,
+		-- every predicting store is suppressed). The earliest event giving a start value dominates later
+		-- ones with the same start, so at most 17 replays run (linear in the stores).
+		local seen = {}
+		for first = 1, #events + 1 do
+			local ev, start = events[first], nil
+			if ev then
+				start = (ev.k == 1 and 1) or (not ev.k and ev.bound <= aux and ev.bound) or nil
+			elseif aux == 0 then
+				start = 0
+			end
+			if start and not seen[start] then
+				seen[start] = true
+				local off = replay(first, both)
+				if off then
+					return off
 				end
 			end
 		end
-		return arr == aux and off or nil
+		return nil
 	end
-	-- A kept first store starts the count from zero: k == 1, or a loop bound within aux (with aux 0,
-	-- every predicting store is suppressed). The earliest event giving a start value dominates later
-	-- ones with the same start, so at most 17 replays run (linear in the stores).
-	local seen = {}
-	for first = 1, #events + 1 do
-		local ev, start = events[first], nil
-		if ev then
-			start = (ev.k == 1 and 1) or (not ev.k and ev.bound <= aux and ev.bound) or nil
-		elseif aux == 0 then
-			start = 0
+	local off = dual and search(true) or nil
+	if not off and natural ~= aux then
+		off = search(false)
+	end
+	for _, ev in events do
+		if ev.fixed and ev.tg then
+			ev.tg.fixedNode = nil
 		end
-		if not start or seen[start] then
+	end
+	if not off then
+		return natural
+	end
+	for _, ev in events do
+		if not (ev.tg and off[ev.tg]) then
 			continue
-		end
-		seen[start] = true
-		local off = replay(first)
-		if off then
-			for _, ev in events do
-				if not (ev.tg and off[ev.tg]) then
-					continue
-				elseif ev.nested then
-					occSet.marks[ev.tg] = "paren" -- v4: printed `[(k)]` by the capturing occurrences only
-				else
-					ev.tg.shapeParen = true
-				end
-			end
-			return aux
+		elseif ev.nested then
+			occSet.marks[ev.tg] = "paren" -- v4: printed `[(k)]` by the capturing occurrences only
+		else
+			ev.tg.shapeParen = true
 		end
 	end
-	return natural
+	return aux
 end
 
 -- v16k read2: a split prefix may reserve its first following store's key only before any
@@ -16664,6 +16799,8 @@ function Printer:functionBody(p, fctx)
 				local continued = false -- the walk went on past a write of r (a reassignment or a nested local)
 				local suffixKeys = nil -- v7: keys stored after a write of unknown lifetime (Printer.shapeSuffixEvents)
 				local suffixStores = nil -- v9: their bracketable stores (Printer.shapeSuffixEvents)
+				local suffixOrder = nil -- v11: those keys in first-store order
+				local prefixN = nil -- v11: events[1 .. prefixN] precede the write of unknown lifetime
 				local m = n
 				while m < #flat do
 					m += 1
@@ -16760,8 +16897,9 @@ function Printer:functionBody(p, fctx)
 							local later = (lastStore[r] or 0) >= m
 							if events and (later or captured[r] or (p.bufferedStores and p.bufferedStores[r])) then
 								local unknown
-								unknown, shapeArr, suffixKeys, suffixStores = Printer.shapeSuffixEvents(self, p, flat, m, n + 400,
-									r, eventsAt, budget, shapeArr, events, occ, shapeLoops)
+								prefixN = #events
+								unknown, shapeArr, suffixKeys, suffixStores, suffixOrder = Printer.shapeSuffixEvents(self, p, flat,
+									m, n + 400, r, eventsAt, budget, shapeArr, events, occ, shapeLoops, fctx, scope, n)
 								unmodeled = unmodeled or unknown
 							else
 								unmodeled = unmodeled or later
@@ -16789,7 +16927,7 @@ function Printer:functionBody(p, fctx)
 				-- marks go to the capturing occurrences (v4, review B1/B2), never to the shared nested AST.
 				local occSet = next(path) ~= nil and Printer.shapeOcc(occOf, path) or { marks = {} }
 				if events and #events > 0 and not unmodeled and encodedHashSize(namedHash) >= (tv.ntB or 0) then
-					shapeArr = Printer.shapeArrayParens(events, shapeArr, tv.ntAux or 0, occSet)
+					shapeArr = Printer.shapeArrayParens(events, shapeArr, tv.ntAux or 0, occSet, prefixN)
 				end
 				-- v7 (review B1/R6-B1): the keys stored after a write of unknown lifetime that the prefix did not count
 				local suffixNew = 0
@@ -16798,12 +16936,14 @@ function Printer:functionBody(p, fctx)
 						suffixNew += 1
 					end
 				end
-				-- #272: likewise bracket identifier stores that over-predict the hash part. A suffix key stays printed
-				-- (pinned): the hash size must hold both with it (one printed local) and without it (two).
-				if keyOrder and not unmodeled and shapeArr == (tv.ntAux or 0) and (encodedHashSize(namedHash) > (tv.ntB or 0)
+				-- #272: likewise bracket identifier stores that over-predict the hash part. A suffix key the prefix also
+				-- stores stays printed (pinned); a suffix-only key may be bracketed when all its stores can be (v9). The hash
+				-- size must hold both with the suffix's remaining keys (one printed local) and without them (two).
+				-- v11 (review SF2): also with no prefix identifier key (keyOrder nil) but bracketable suffix-only keys
+				if (keyOrder or suffixStores) and not unmodeled and shapeArr == (tv.ntAux or 0) and (encodedHashSize(namedHash) > (tv.ntB or 0)
 					or (suffixNew > 0 and encodedHashSize(namedHash + suffixNew) > (tv.ntB or 0))) then
-					namedHash, suffixNew = self:shapeHashBrackets(keyOrder, keyStores, namedHash, tv.ntB or 0, occSet,
-						suffixKeys, suffixNew, suffixStores, namedKeys)
+					namedHash, suffixNew = self:shapeHashBrackets(keyOrder or EMPTY_LIST, keyStores, namedHash, tv.ntB or 0,
+						occSet, suffixKeys, suffixNew, suffixStores, namedKeys, suffixOrder)
 				end
 				-- v7/v8: whichever local the printer keeps, the suffix's new keys must not change the encoded size
 				if suffixNew > 0 and encodedHashSize(namedHash + suffixNew) ~= encodedHashSize(namedHash) then

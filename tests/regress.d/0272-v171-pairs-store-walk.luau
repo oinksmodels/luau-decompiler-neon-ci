@@ -1840,8 +1840,8 @@ for _,v in out do
 end
 
 -- Round 10 (auditor shape_hunt2 on v9: seeds 7107, 7231, 7400): array stores after a second write join the ordered
--- events (suppressible), with the count checked with and without them; a replacement literal with items predicts
--- no array part.
+-- events (suppressible while every literal written since predicts no array part); a replacement literal with items
+-- predicts no array part.
 --== AUD9_7231_array_store_after_third_write
 -- Forced fails O1g0-O2g2 on v16j, bd6f5f5 and this fix alike: register-reassigned table, no size prediction (#14).
 --@ modes: normal roblox
@@ -2028,7 +2028,197 @@ for _,v in out do
  end
 end
 
--- Forced-only sorted-key twins of the 31 normal/roblox-scoped #14 cases above: forced mode loses only pairs order
+-- Round 11 (PR #47 v10 reviews): suffix array stores fixed after a write that may predict an array part (Astra B3),
+-- a suppression exact for the prefix alone and for all events (Astra B1, Neon B1a/B1c/Adv2c), a later write proven to
+-- start another local ends the suffix (Astra B2), the fresh-debug-local proof only for a single register target and a
+-- name uniqueName cannot have numbered (Astra S1/S2, Neon multi-target / a2), suffix-only keys bracketed with no
+-- prefix key (Neon SF2).
+--== R272V_v11_A_B1_form1_lengths
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ if j==9 then t[(1)]=1 end
+ for i=1,2 do if j==9 then t[i]=i end end
+ rawset(t,2,true)
+ t={} out[#out+1]=t
+ end
+ local u={}
+ out[#out+1]=function() u[(2)]=true end
+end
+for _,v in out do if type(v)=="table" then local keys={} for k in pairs(v) do keys[#keys+1]=tostring(k) end print(table.concat(keys,","),#v,rawlen(v)) end end
+
+--== R272V_v11_A_B1_form2_lengths
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ for i=1,2 do if j==9 then t[(i)]=i end end
+ for i=1,3 do if j==9 then t[i]=i end end
+ rawset(t,1,true) rawset(t,3,true)
+ t={} out[#out+1]=t
+ end
+ local u={}
+ out[#out+1]=function() u[(3)]=true end
+end
+for _,v in out do if type(v)=="table" then local keys={} for k in pairs(v) do keys[#keys+1]=tostring(k) end print(table.concat(keys,","),#v,rawlen(v)) end end
+
+--== R272V_v11_A_B2_valcap_then_sibling_local
+-- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={} out[#out+1]=function() return t end
+ end
+ local u={}
+ out[#out+1]=function() u["q"]=3 u["j"]=4 end
+end
+for _,v in out do if type(v)=="table" then local keys={} for k in pairs(v) do keys[#keys+1]=tostring(k) end print(table.concat(keys,","),#v,rawlen(v)) end end
+
+--== R272V_v11_A_B2_variant_out
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={} out[#out+1]=t
+ end
+ local u={}
+ out[#out+1]=function() u["q"]=3 u["j"]=4 end
+end
+for _,v in out do if type(v)=="table" then local keys={} for k in pairs(v) do keys[#keys+1]=tostring(k) end print(table.concat(keys,","),#v,rawlen(v)) end end
+
+--== R272V_v11_A_B3_numeric_write_inert_array
+-- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out={}
+for j=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={} out[#out+1]=function() return t end
+ t=1 out[#out+1]=t
+ t={} out[#out+1]=function() t[(2)]=3 end
+end
+for _,v in out do if type(v)=="table" then local keys={} for k in pairs(v) do keys[#keys+1]=tostring(k) end print(table.concat(keys,","),#v,rawlen(v)) end end
+
+--== R272V_v11_A_S2_uniquename_t2
+local t=type(1)
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ end
+ local t2={}
+ out[#out+1]=function() t2["q"]=3 t2["j"]=4 end
+end
+for _,v in out do if type(v)=="table" then local keys={} for k in pairs(v) do keys[#keys+1]=tostring(k) end print(table.concat(keys,","),#v,rawlen(v)) end end
+print(t)
+
+--== R272V_v11_N_multitarget_fresh_debug_local
+local function pair() return {}, 1 end
+local out = {}
+for i = 1, 2 do
+ do
+  local t = {}
+  out[#out + 1] = t
+  t.type = 1; t.kind = 2; t.label = 3; t["z"] = 4
+ end
+ local u, v = pair()
+ out[#out + 1] = function() u.q = 3; return v end
+end
+for _,x in out do if type(x)=="table" then local keys={} for k in pairs(x) do keys[#keys+1]=tostring(k) end print(table.concat(keys,","),#x,rawlen(x)) end end
+
+--== R272V_v11_N_uniquename_a2
+local a = 0
+local out = {}
+for i = 1, 2 do
+ do
+  local a = {}
+  out[#out + 1] = a
+  a.type = 1; a.kind = 2; a.label = 3; a["z"] = 4
+ end
+ local a2 = {}
+ out[#out + 1] = function() a2.q = 3; return a end
+end
+for _,x in out do if type(x)=="table" then local keys={} for k in pairs(x) do keys[#keys+1]=tostring(k) end print(table.concat(keys,","),#x,rawlen(x)) end end
+
+--== R272V_v11_N_B1a_suffix_array_valcap_split
+-- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out = {}
+for j = 1, 2 do
+ do
+  local t = {}
+  out[#out + 1] = t
+  t.type = 1; t.kind = 2; t.label = 3
+  t[(1)] = 10
+  for k = 1, 2 do t[k] = k end
+  out[#out + 1] = function() return t end
+ end
+ local u = {}
+ out[#out + 1] = function() u[2] = 20 end
+ out[#out + 1] = u
+end
+for _,x in out do if type(x)=="table" then local keys={} for k in pairs(x) do keys[#keys+1]=tostring(k) end print(table.concat(keys,","),#x,rawlen(x)) end end
+
+--== R272V_v11_N_B1c_suffix_array_two_slots
+-- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out = {}
+for j = 1, 2 do
+ do
+  local t = {}
+  out[#out + 1] = t
+  t.type = 1; t.kind = 2; t.label = 3
+  t[(1)] = 10
+  for k = 1, 2 do t[k] = k end
+  out[#out + 1] = function() return t end
+ end
+ local u = {}
+ out[#out + 1] = function() u[2] = 20; u[3] = 30 end
+ out[#out + 1] = u
+end
+for _,x in out do if type(x)=="table" then local keys={} for k in pairs(x) do keys[#keys+1]=tostring(k) end print(table.concat(keys,","),#x,rawlen(x)) end end
+
+--== R272V_v11_N_Adv2c_suffix_array_two_writes
+-- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out = {}
+for j = 1, 2 do
+ do
+  local t = {}
+  out[#out + 1] = t
+  t.type = 1; t.kind = 2; t.label = 3
+  t[(1)] = 10
+  for k = 1, 2 do t[k] = k end
+  out[#out + 1] = function() return t end
+ end
+ local u = {}
+ out[#out + 1] = u; u = {}
+ out[#out + 1] = function() u[2] = 20 end
+ out[#out + 1] = u
+end
+for _,x in out do if type(x)=="table" then local keys={} for k in pairs(x) do keys[#keys+1]=tostring(k) end print(table.concat(keys,","),#x,rawlen(x)) end end
+
+--== R272V_v11_N_SF2_no_prefix_keys
+local out = {}
+for j = 1, 2 do
+ local t = {}
+ out[#out + 1] = t
+ for i = 1, 2 do t[i] = i end
+ t = {}
+ out[#out + 1] = function() t["q"] = 3 end
+end
+for _,x in out do if type(x)=="table" then local keys={} for k in pairs(x) do keys[#keys+1]=tostring(k) end print(table.concat(keys,","),#x,rawlen(x)) end end
+
+-- Forced-only sorted-key twins of the 36 normal/roblox-scoped #14 cases above: forced mode loses only pairs order
 -- there, so sorting the keys must make every other observable match.
 
 --== R272V_v3_A2_t10_type_kind_label_forced_sorted
@@ -2612,3 +2802,85 @@ for _,v in out do
   print(table.concat(keys,","), #v)
  end
 end
+
+--== R272V_v11_A_B2_valcap_then_sibling_local_forced_sorted
+--@ modes: forced
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={} out[#out+1]=function() return t end
+ end
+ local u={}
+ out[#out+1]=function() u["q"]=3 u["j"]=4 end
+end
+for _,v in out do if type(v)=="table" then local keys={} for k in pairs(v) do keys[#keys+1]=tostring(k) end table.sort(keys, function(a, b) return tostring(a) < tostring(b) end) print(table.concat(keys,","),#v,rawlen(v)) end end
+
+--== R272V_v11_A_B3_numeric_write_inert_array_forced_sorted
+--@ modes: forced
+local out={}
+for j=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={} out[#out+1]=function() return t end
+ t=1 out[#out+1]=t
+ t={} out[#out+1]=function() t[(2)]=3 end
+end
+for _,v in out do if type(v)=="table" then local keys={} for k in pairs(v) do keys[#keys+1]=tostring(k) end table.sort(keys, function(a, b) return tostring(a) < tostring(b) end) print(table.concat(keys,","),#v,rawlen(v)) end end
+
+--== R272V_v11_N_B1a_suffix_array_valcap_split_forced_sorted
+--@ modes: forced
+local out = {}
+for j = 1, 2 do
+ do
+  local t = {}
+  out[#out + 1] = t
+  t.type = 1; t.kind = 2; t.label = 3
+  t[(1)] = 10
+  for k = 1, 2 do t[k] = k end
+  out[#out + 1] = function() return t end
+ end
+ local u = {}
+ out[#out + 1] = function() u[2] = 20 end
+ out[#out + 1] = u
+end
+for _,x in out do if type(x)=="table" then local keys={} for k in pairs(x) do keys[#keys+1]=tostring(k) end table.sort(keys, function(a, b) return tostring(a) < tostring(b) end) print(table.concat(keys,","),#x,rawlen(x)) end end
+
+--== R272V_v11_N_B1c_suffix_array_two_slots_forced_sorted
+--@ modes: forced
+local out = {}
+for j = 1, 2 do
+ do
+  local t = {}
+  out[#out + 1] = t
+  t.type = 1; t.kind = 2; t.label = 3
+  t[(1)] = 10
+  for k = 1, 2 do t[k] = k end
+  out[#out + 1] = function() return t end
+ end
+ local u = {}
+ out[#out + 1] = function() u[2] = 20; u[3] = 30 end
+ out[#out + 1] = u
+end
+for _,x in out do if type(x)=="table" then local keys={} for k in pairs(x) do keys[#keys+1]=tostring(k) end table.sort(keys, function(a, b) return tostring(a) < tostring(b) end) print(table.concat(keys,","),#x,rawlen(x)) end end
+
+--== R272V_v11_N_Adv2c_suffix_array_two_writes_forced_sorted
+--@ modes: forced
+local out = {}
+for j = 1, 2 do
+ do
+  local t = {}
+  out[#out + 1] = t
+  t.type = 1; t.kind = 2; t.label = 3
+  t[(1)] = 10
+  for k = 1, 2 do t[k] = k end
+  out[#out + 1] = function() return t end
+ end
+ local u = {}
+ out[#out + 1] = u; u = {}
+ out[#out + 1] = function() u[2] = 20 end
+ out[#out + 1] = u
+end
+for _,x in out do if type(x)=="table" then local keys={} for k in pairs(x) do keys[#keys+1]=tostring(k) end table.sort(keys, function(a, b) return tostring(a) < tostring(b) end) print(table.concat(keys,","),#x,rawlen(x)) end end
