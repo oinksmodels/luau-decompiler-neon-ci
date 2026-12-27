@@ -371,6 +371,219 @@ function Printer:interp(e, fctx)
 	return "`" .. table.concat(out) .. "`"
 end
 
+-- v17.1 PR F: guard a bytecode CALL to an immutable local function (or immutable local/upvalue alias)
+-- whose recompile could inline it away when the original bytecode kept a real call frame:
+-- 1) At g1/g2 (on optimized input), a call instruction whose line is owned by a non-ancestor, non-vararg
+--    function that is not a closure literal passed as an argument on its header line (e.g. an un-restored
+--    O2-inlined higher-order helper or unrolled recursive level). On a single-line owner sharing the caller's
+--    definition line (minified/single-line scripts), require the owner to actually contain a CALL or an
+--    inlined line so ordinary O1 single-line calls are not wrapped.
+-- 2) At g0 (no line info) on optimized input, an external call to a self-recursive local function
+--    (e.g. a 1-level O2-inlined recursive call left in the caller), retiring DL R23 `protect`.
+-- `(nil or f)(args)` compiles to exact GETUPVAL/MOVE + CALL at O1/O2 with zero runtime cost and
+-- preserves DUPCLOSURE closure identity (`rawequal`).
+local function collectArgClosures(e, out)
+	if type(e) ~= "table" then
+		return
+	end
+	if e.t == "closure" and e.proto then
+		out[e.proto] = true
+		return
+	end
+	for k, v in e do
+		if type(v) == "table" and k ~= "caps" then
+			collectArgClosures(v, out)
+		end
+	end
+end
+
+local function protoMaxLine(chunk, q, endLine)
+	local last = endLine[q]
+	if last ~= nil then
+		return last
+	end
+	if not q.lines then
+		endLine[q] = false
+		return false
+	end
+	last = q.linedefined
+	for _, ln in q.lines do
+		if ln > last then
+			last = ln
+		end
+	end
+	for _, cid in q.p do
+		local child = chunk.protos[cid]
+		local b = child and protoMaxLine(chunk, child, endLine)
+		if b and b > last then
+			last = b
+		end
+	end
+	endLine[q] = last
+	return last
+end
+
+local function ownerHasCall(idx, q)
+	local v = idx.hasCall[q]
+	if v ~= nil then
+		return v
+	end
+	v = false
+	local code = q.origCode or q.code
+	for pc, ins in code do
+		if ins.op == OP.CALL then
+			v = true
+			break
+		end
+		local ln = q.lines and q.lines[pc]
+		if ln and ln ~= q.linedefined then
+			v = true
+			break
+		end
+	end
+	idx.hasCall[q] = v
+	return v
+end
+
+local function sortOwnerIntervals(a, b)
+	return a.lo < b.lo or (a.lo == b.lo and a.hi < b.hi)
+end
+
+function Printer:inlineOwnerIndex()
+	local idx = self.noInlineIdx
+	if idx then
+		return idx
+	end
+	local chunk = self.chunk
+	local parents, endLine, intervals, byLine = {}, {}, {}, {}
+	for id = 0, #chunk.protos do
+		local q = chunk.protos[id]
+		for _, cid in q.p do
+			parents[cid] = parents[cid] or {}
+			table.insert(parents[cid], q)
+		end
+	end
+	for id = 0, #chunk.protos do
+		local q = chunk.protos[id]
+		if not q.isvararg and q.lines then
+			local lo, hi = q.linedefined, protoMaxLine(chunk, q, endLine)
+			if lo and hi and lo > 0 then
+				local info = { p = q, lo = lo, hi = hi }
+				byLine[lo] = byLine[lo] or {}
+				table.insert(byLine[lo], info)
+				if hi > lo then
+					table.insert(intervals, info)
+				end
+			end
+		end
+	end
+	table.sort(intervals, sortOwnerIntervals)
+	local maxHi, best = {}, 0
+	for i, info in intervals do
+		if info.hi > best then
+			best = info.hi
+		end
+		maxHi[i] = best
+	end
+	idx = { parents = parents, anc = {}, hasCall = {}, intervals = intervals, maxHi = maxHi, byLine = byLine }
+	self.noInlineIdx = idx
+	return idx
+end
+
+local function ownerMatchesLine(idx, anc, p, line, args, argClosures, info)
+	local owner = info.p
+	if anc[owner] or line < info.lo or line > info.hi then
+		return false, argClosures
+	end
+	if not argClosures then
+		argClosures = {}
+		collectArgClosures(args, argClosures)
+	end
+	if argClosures[owner.id] then
+		return false, argClosures
+	end
+	-- On a single-line owner sharing the caller's definition line (e.g. minified/one-line O1 chunks),
+	-- require the owner itself to contain a CALL or another line so non-inlined O1 leaf calls stay clean.
+	if info.lo == info.hi and line == p.linedefined and not ownerHasCall(idx, owner) then
+		return false, argClosures
+	end
+	return true, argClosures
+end
+
+function Printer:inlinedCallAtLine(p, line, args)
+	local idx = self:inlineOwnerIndex()
+	local anc = idx.anc[p]
+	if not anc then
+		anc = { [p] = true }
+		local stack = { p }
+		while #stack > 0 do
+			local cur = table.remove(stack)
+			for _, par in idx.parents[cur.id] or EMPTY_LIST do
+				if not anc[par] then
+					anc[par] = true
+					table.insert(stack, par)
+				end
+			end
+		end
+		idx.anc[p] = anc
+	end
+	local argClosures, hit = nil, false
+	for _, info in idx.byLine[line] or EMPTY_LIST do
+		hit, argClosures = ownerMatchesLine(idx, anc, p, line, args, argClosures, info)
+		if hit then
+			return true
+		end
+	end
+	local intervals, maxHi = idx.intervals, idx.maxHi
+	local lo, hi = 1, #intervals + 1
+	while lo < hi do
+		local mid = (lo + hi) // 2
+		if intervals[mid].lo < line then
+			lo = mid + 1
+		else
+			hi = mid
+		end
+	end
+	for i = lo - 1, 1, -1 do
+		if maxHi[i] < line then
+			break
+		end
+		hit, argClosures = ownerMatchesLine(idx, anc, p, line, args, argClosures, intervals[i])
+		if hit then
+			return true
+		end
+	end
+	return false
+end
+
+function Printer:noInlineCallee(e, fctx)
+	if not e.pc or e.fastcall or fctx.dispatch or not self.tableHints then
+		return false
+	end
+	local fn = e.fn
+	if not fn or (fn.t ~= "reg" and fn.t ~= "upval") then
+		return false
+	end
+	local var = if fn.t == "reg" then fctx:lookup(fn.r) else (fctx.fixfUp and fctx.fixfUp[fn.i])
+	local protoId = var and (var.inlineProto or var.aliasProto)
+	if not protoId then
+		return false
+	end
+	local callee = self.chunk.protos[protoId]
+	if not callee or callee.isvararg then
+		return false
+	end
+	local p = fctx.p
+	if p.lines then
+		local line = p.lines[e.pc]
+		if not line or self.chunk.inlineOwnLine(p, line) then
+			return false
+		end
+		return self:inlinedCallAtLine(p, line, e.args)
+	end
+	return var.selfRef == true and protoId ~= p.id
+end
+
 -- expression usable as a prefix (call target / indexed object)
 function Printer:prefix(e, fctx)
 	local t = e.t
@@ -2707,6 +2920,8 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 		local fn = self:prefix(e.fn, fctx)
 		if e.fastcall then
 			fn = self:runtimeBuiltin(e, fn, fctx)
+		elseif self:noInlineCallee(e, fctx) then
+			fn = "(nil or " .. fn .. ")"
 		end
 		return fn .. "(" .. self:exprList(e.args, fctx) .. ")"
 	elseif t == "vararg" then
@@ -6504,31 +6719,23 @@ function Printer:declareClosure(s, fctx, out, r, v)
 	-- v16k fix_p (DL): an inlined parameter's debug local must not rename the original function.
 	local debugName = fctx:initDebugName(r, s.pc)
 	local name = sanitize(p.debugname, true) or debugName
-	-- v16k fix_p (DL R23): keep the old written binding when renaming would enable O2 inlining.
-	-- Compare its final name: uniqueness or the receiver rule can already recover the proto name.
-	local protect = selfRef and debugName ~= nil and debugName ~= name
-	if protect then
-		protect = not self:namedDef(p, fctx:closureName(debugName, p, r, v.bindPc))
-	end
 	name = fctx:closureName(name, p, r, v.bindPc)
 	-- v16: `local function f` for every closure stored in a new local (same behaviour as
 	-- `local f = function` unless the body refers to f, and the name is unique so it cannot)
 	if not oldRef then
 		local declared = fctx:declare(r, name)
 		declared.inlineProto = v.proto -- v16k deinline2 BQ: watch this exact lexical binding for later writes.
+		declared.selfRef = selfRef
 		fctx:bindClosure(v, declared) -- v16j: record this local function's definition (regress R3B_B1a)
 		noteWeb(fctx, r, s.pc, v)
 		-- v16k read1 (CP): `local function f` names the function f (Printer:namedDef); an anonymous original is
 		-- `local f = function`, or `local f` + `f = function` when the body refers to f (only `local function`
 		-- puts f in scope inside its own body; Luau inlines neither less nor more: `local f = function` is
 		-- inlined like `local function f`, `local f; f = function` never, like the original's assignment)
+		-- v17.1 PR F: DL R23 `protect` (`local f; function f(...)`) is retired in favor of call-site `(nil or f)(args)`
+		-- so self-recursive local functions keep `local function f` and DUPCLOSURE closure identity (`rawequal`).
 		if self:namedDef(p, name) then
-			if protect then
-				self:line(out, fctx, "local " .. name)
-				self:line(out, fctx, self:closure(v, fctx, "function " .. name))
-			else
-				self:line(out, fctx, self:closure(v, fctx, "local function " .. name))
-			end
+			self:line(out, fctx, self:closure(v, fctx, "local function " .. name))
 		elseif selfRef then
 			self:line(out, fctx, "local " .. name)
 			self:line(out, fctx, self:closure(v, fctx, name .. " = function"))
@@ -6739,6 +6946,9 @@ function Printer:assign(s, fctx, out)
 			self:refuseInlineSites(self.chunk.inlineLiterals[var.inlineProto])
 			var.inlineProto = nil
 		end
+		if var and var.aliasProto then
+			var.aliasProto = nil
+		end
 		-- v16k read2 BT: Luau predicts an empty local initializer, never a reassignment.
 		-- Preserve the natural module form only when its identifier stores reproduce both sizes (R19).
 		if not var and not fctx.dispatch and v.t == "table" and #v.items == 0 and v.seedKey
@@ -6837,6 +7047,14 @@ function Printer:assign(s, fctx, out)
 		local fx = self:fixfInit(v, fctx) -- v16k fix-f: typed before the new local exists
 		local name = self:newLocalName(fctx, r, s.pc, v, s.localHint)
 		local declared = fctx:declare(r, name)
+		if v.t == "reg" or v.t == "upval" then
+			local srcVar = if v.t == "reg" then fctx:lookup(v.r) else (fctx.fixfUp and fctx.fixfUp[v.i])
+			local srcProto = srcVar and (srcVar.inlineProto or srcVar.aliasProto)
+			if srcProto then
+				declared.aliasProto = srcProto
+				declared.selfRef = srcVar.selfRef
+			end
+		end
 		if v.t == "table" and #v.items == 0 and v.ntB == 0 and v.ntAux == 0
 			and not fctx.p.locvars and fctx.p.refCaptured[r] then
 			declared.reusableTable = true
@@ -6900,6 +7118,9 @@ function Printer:assign(s, fctx, out)
 					self:refuseInlineSites(self.chunk.inlineUsers[var.inlineProto])
 					self:refuseInlineSites(self.chunk.inlineLiterals[var.inlineProto])
 					var.inlineProto = nil
+				end
+				if var.aliasProto then
+					var.aliasProto = nil
 				end
 				var.lastUse = fctx.seq
 				if var.web and fctx.p.webOf and s.pc then
