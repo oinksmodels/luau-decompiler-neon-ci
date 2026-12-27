@@ -14110,30 +14110,77 @@ local function protoMaxLine(chunk, q, endLine)
 	return last
 end
 
-local function ownerCanEmitCall(idx, q, lo, hi)
-	local v = idx.hasCall[q]
-	if v ~= nil then
-		return v
-	end
-	v = false
-	local code = q.origCode or q.code
-	for pc, ins in code do
-		if ins.op == OP.CALL then
-			v = true
-			break
-		end
-		local ln = q.lines and q.lines[pc]
-		if ln and (ln < lo or ln > hi) then
-			v = true
-			break
-		end
-	end
-	idx.hasCall[q] = v
-	return v
-end
-
 local function sortOwnerIntervals(a, b)
 	return a.lo < b.lo or (a.lo == b.lo and a.hi < b.hi)
+end
+
+local function lineInSpans(spans, ln)
+	local lo, hi = 1, #spans
+	while lo <= hi do
+		local mid = (lo + hi) // 2
+		local sp = spans[mid]
+		if ln < sp.lo then
+			hi = mid - 1
+		elseif ln > sp.hi then
+			lo = mid + 1
+		else
+			return true
+		end
+	end
+	return false
+end
+
+local function ownerCanEmitCallAtLine(idx, chunk, q, line, lo, hi)
+	local v = idx.callLines[q]
+	if v == nil then
+		v = {}
+		local code = q.origCode or q.code
+		local qLines = q.lines
+		local childSpans
+		if #q.p > 0 then
+			local raw = {}
+			for _, cid in q.p do
+				local c = chunk.protos[cid]
+				local clo = c and c.linedefined
+				local chi = c and idx.endLine[c]
+				if clo and chi and clo > 0 then
+					table.insert(raw, { lo = clo, hi = chi })
+				end
+			end
+			if #raw > 0 then
+				table.sort(raw, sortOwnerIntervals)
+				childSpans = { raw[1] }
+				for i = 2, #raw do
+					local sp, last = raw[i], childSpans[#childSpans]
+					if sp.lo <= last.hi then
+						if sp.hi > last.hi then
+							last.hi = sp.hi
+						end
+					else
+						table.insert(childSpans, sp)
+					end
+				end
+			end
+		end
+		for pc, ins in code do
+			local ln = qLines and qLines[pc]
+			if ln then
+				if ln < lo or ln > hi then
+					v = true
+					break
+				end
+				if ins.op == OP.CALL then
+					v[ln] = true
+				elseif childSpans and ins.op ~= OP.NEWCLOSURE and ins.op ~= OP.DUPCLOSURE and ins.op ~= OP.CAPTURE
+					and lineInSpans(childSpans, ln) then
+					v = true
+					break
+				end
+			end
+		end
+		idx.callLines[q] = v
+	end
+	return v == true or v[line] == true
 end
 
 function Printer:inlineOwnerIndex()
@@ -14172,12 +14219,12 @@ function Printer:inlineOwnerIndex()
 		end
 		maxHi[i] = best
 	end
-	idx = { parents = parents, anc = {}, hasCall = {}, intervals = intervals, maxHi = maxHi, byLine = byLine }
+	idx = { parents = parents, anc = {}, endLine = endLine, callLines = {}, intervals = intervals, maxHi = maxHi, byLine = byLine }
 	self.noInlineIdx = idx
 	return idx
 end
 
-local function ownerMatchesLine(idx, anc, p, line, args, argClosures, info)
+local function ownerMatchesLine(idx, chunk, anc, p, line, args, argClosures, info)
 	local owner = info.p
 	if anc[owner] or line < info.lo or line > info.hi then
 		return false, argClosures
@@ -14189,11 +14236,11 @@ local function ownerMatchesLine(idx, anc, p, line, args, argClosures, info)
 	if argClosures[owner.id] then
 		return false, argClosures
 	end
-	-- An owner can emit a CALL inside an inlined copy only if its own bytecode contains a CALL
-	-- or an inlined line outside [lo, hi] (which can un-inline at the inline depth limit).
-	-- This prevents false wraps when a caller's own call shares a leaf function's line (e.g.
-	-- `local function f(...) ... end f(...)` on the closing line, or a single-line O1 script).
-	if not ownerCanEmitCall(idx, owner, info.lo, info.hi) then
+	-- An owner can emit a CALL at `line` inside an inlined copy only if its own bytecode has a CALL
+	-- at `line` or contains an inlined body (line outside [lo, hi] or inside a child proto's span,
+	-- which can un-inline at the inline depth limit). This avoids false wraps on sibling closure
+	-- header/closing lines (e.g. `{h(x), function() ... end}` or `end, h(x)`) and single-line leaves.
+	if not ownerCanEmitCallAtLine(idx, chunk, owner, line, info.lo, info.hi) then
 		return false, argClosures
 	end
 	return true, argClosures
@@ -14216,9 +14263,10 @@ function Printer:inlinedCallAtLine(p, line, args)
 		end
 		idx.anc[p] = anc
 	end
+	local chunk = self.chunk
 	local argClosures, hit = nil, false
 	for _, info in idx.byLine[line] or EMPTY_LIST do
-		hit, argClosures = ownerMatchesLine(idx, anc, p, line, args, argClosures, info)
+		hit, argClosures = ownerMatchesLine(idx, chunk, anc, p, line, args, argClosures, info)
 		if hit then
 			return true
 		end
@@ -14237,7 +14285,7 @@ function Printer:inlinedCallAtLine(p, line, args)
 		if maxHi[i] < line then
 			break
 		end
-		hit, argClosures = ownerMatchesLine(idx, anc, p, line, args, argClosures, intervals[i])
+		hit, argClosures = ownerMatchesLine(idx, chunk, anc, p, line, args, argClosures, intervals[i])
 		if hit then
 			return true
 		end
@@ -24613,13 +24661,16 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 			end
 		end
 	end
-	local inner = baseClosure(self, e, fctx, djName and ("local function " .. djName) or nil, selfMethod)
+	-- v17.1 PR F: at g0 (no debug names), emit `local function self_fn` instead of split `local`/`=`
+	-- so self-recursive forced-dispatch closures preserve DUPCLOSURE sharing (`rawequal`) without inventing a name.
+	local namedSelf = djName or (selfName and (not proto or not proto.lines) and selfName) or nil
+	local inner = baseClosure(self, e, fctx, namedSelf and ("local function " .. namedSelf) or nil, selfMethod)
 	fctx.indent -= 1
 	fctx:popScope()
 	local ind = string.rep("\t", fctx.indent)
 	local body
-	if djName then
-		body = ind .. "\t" .. inner .. "\n" .. ind .. "\treturn " .. djName
+	if namedSelf then
+		body = ind .. "\t" .. inner .. "\n" .. ind .. "\treturn " .. namedSelf
 	elseif selfName then
 		body = ind .. "\tlocal " .. selfName .. "\n" .. ind .. "\t" .. selfName .. " = " .. inner .. "\n" .. ind .. "\treturn " .. selfName
 	else
