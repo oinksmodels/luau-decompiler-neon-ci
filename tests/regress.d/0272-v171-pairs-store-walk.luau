@@ -1608,7 +1608,99 @@ for i, v in out do if type(v) == "table" then show(i, v) end end
 for _, v in out do if type(v) == "function" then v() end end
 for i, v in out do if type(v) == "table" then show(i, v) end end
 
--- Forced-only sorted-key twins of the 21 normal/roblox-scoped #14 cases above: forced mode loses only pairs order
+-- Round 7 (PR #47 v6 review): keys stored after a write of unknown lifetime stay counted when the prefix is
+-- bracketed (Astra B1, Neon R6-B1: a new key and the same key, direct and nested), and a store-free second write
+-- (Astra B2).
+--== R272V_v7_A_B1_direct_suffix_new_key
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.c=1 t.a=2
+ out[#out+1]=function() t["z"]=5 end
+ t={}
+ out[#out+1]=function() return t end
+ t["q"]=3
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+
+--== R272V_v7_A_B1_direct_suffix_same_key
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.c=1 t.a=2
+ out[#out+1]=function() t["q"]=5 end
+ t={}
+ out[#out+1]=function() return t end
+ t["q"]=3
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+
+--== R272V_v7_A_B1_nested_suffix_new_key
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.c=1 t.a=2
+ out[#out+1]=function() t["z"]=5 end
+ t={}
+ out[#out+1]=function() t["q"]=3 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+
+--== R272V_v7_A_B1_nested_suffix_same_key
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.c=1 t.a=2
+ out[#out+1]=function() t["q"]=5 end
+ t={}
+ out[#out+1]=function() t["q"]=3 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+
+--== R272V_v7_A_B2_second_write_store_free
+-- Forced fails O1g0-O2g2 on v16j, bd67929 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={}
+ out[#out+1]=function() return t end
+ t={}
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+
+-- Forced-only sorted-key twins of the 22 normal/roblox-scoped #14 cases above: forced mode loses only pairs order
 -- there, so sorting the keys must make every other observable match.
 
 --== R272V_v3_A2_t10_type_kind_label_forced_sorted
@@ -1986,3 +2078,21 @@ end
 for i, v in out do if type(v) == "table" then show(i, v) end end
 for _, v in out do if type(v) == "function" then v() end end
 for i, v in out do if type(v) == "table" then show(i, v) end end
+
+--== R272V_v7_A_B2_second_write_store_free_forced_sorted
+--@ modes: forced
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={}
+ out[#out+1]=function() return t end
+ t={}
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  print(table.concat(keys,","))
+ end
+end

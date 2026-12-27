@@ -880,7 +880,7 @@ end
 -- `for i = 1, K` loop of this function, { arrUp = u } an upvalue key (an enclosing function's loop index, resolved
 -- along the captures); and { edge = node, proto, up, loops } a closure (node) capturing the upvalue again as its
 -- upvalue `up` (loops: this function's numeric loops around it, innermost first, { reg, bound, prev }). Nothing is
--- copied from nested functions: Printer:upvalSummary (memoized reachability) and Printer:shapeUpvalResolve (budgeted
+-- copied from nested functions: Printer:upvalArr (memoized reachability) and Printer:shapeUpvalResolve (budgeted
 -- expansion) follow the edges. Each function's AST is walked once per chunk.
 function Printer:upvalStores(id)
 	local cache = self.upvalStoreCache
@@ -945,19 +945,19 @@ function Printer:upvalStores(id)
 	return res
 end
 
--- v17.1 D1 (v4, review S1/R3-F1): does upvalue i of function proto id lead to a store, directly or through
--- recapturing closures? kind "arr": an array store; "any": any store (identifier or array). Memoized per chunk;
--- a cycle (only possible in malformed input) answers true while open, which only fails closed.
-function Printer:upvalSummary(id, i, kind)
-	local memo = self.upvalSummaryCache
+-- v17.1 D1 (v4, review S1/R3-F1): does upvalue i of function proto id lead to an array store, directly or through
+-- recapturing closures? Memoized per chunk; a cycle (only possible in malformed input) answers true while open,
+-- which only fails closed.
+function Printer:upvalArr(id, i)
+	local memo = self.upvalArrCache
 	if not memo then
-		memo = { arr = {}, any = {} }
-		self.upvalSummaryCache = memo
+		memo = {}
+		self.upvalArrCache = memo
 	end
-	local byId = memo[kind][id]
+	local byId = memo[id]
 	if not byId then
 		byId = {}
-		memo[kind][id] = byId
+		memo[id] = byId
 	end
 	if byId[i] ~= nil then
 		return byId[i]
@@ -967,9 +967,9 @@ function Printer:upvalSummary(id, i, kind)
 	local found = false
 	for _, rec in res[i] or EMPTY_LIST do
 		if rec.edge then
-			found = self:upvalSummary(rec.proto, rec.up, kind)
+			found = self:upvalArr(rec.proto, rec.up)
 		else
-			found = kind == "any" or rec.arrK ~= nil or rec.arrLoop ~= nil or rec.arrUp ~= nil
+			found = rec.arrK ~= nil or rec.arrLoop ~= nil or rec.arrUp ~= nil
 		end
 		if found then
 			break
@@ -996,7 +996,7 @@ end
 -- closure's stores in place): identifier stores go to onStore, array stores to onArr (a positive integer k, or a loop
 -- bound K: { k } / { bound }). env(u) is the bound of the loop whose index the occurrence's upvalue u holds (nil:
 -- none). A (proto, upvalue) reached again (visited) prints the same identifier stores, whose keys are already
--- counted: it is skipped unless it leads to array stores (Printer:upvalSummary, memoized reachability), which repeat
+-- counted: it is skipped unless it leads to array stores (Printer:upvalArr, memoized reachability), which repeat
 -- in visit order and are expanded again. Every expansion is charged to budget[1] (the records left to expand), so
 -- the work stays bounded even when array-bearing paths repeat; spent: true (unknown).
 function Printer:shapeUpvalResolve(c, up, env, visited, onStore, onArr, budget)
@@ -1011,7 +1011,7 @@ function Printer:shapeUpvalResolve(c, up, env, visited, onStore, onArr, budget)
 		if vk[i] then
 			-- v4 (review S1/R3-F1): a function reached again prints the same identifier stores (already counted);
 			-- its array stores (also through recaptures) happen again in visit order: replay them, within budget
-			if not self:upvalSummary(id, i, "arr") then
+			if not self:upvalArr(id, i) then
 				return nil
 			end
 		end
@@ -1196,24 +1196,31 @@ function Printer.upMarked(fctx, e, kind)
 	return false
 end
 
--- v17.1 D1 (v4-v6, review B3, seed 4434): flat entries m .. last (r's write at m whose lifetime is unknown, through the
--- 400-statement window; beyond it: unknown) may still store into the printed local of the table in register r. Model
--- them as this table's, as TableShape would if the printer keeps one local: new identifier keys (namedKeys / namedHash:
--- the counted ones) that change the encoded hash size make the prediction unknown (true); array stores (direct, inlined
--- or nested, in visit order) join events, so Printer.shapeArrayParens suppresses them like any other, returning the
--- array count they reach. A suppressed store of another local predicts nothing it did not in the input either. Another
--- write of r with stores after it, an inlined write or non-identifier store, and a spent budget: unknown.
-function Printer.shapeSuffixEvents(self, p, flat, m, last, r, eventsAt, budget, namedKeys, namedHash, arr, events, occ,
-	shapeLoops)
+-- v17.1 D1 (v4-v7, review B3, seed 4434): flat entries m + 1 .. last (after r's write at m, whose lifetime is unknown,
+-- through the 400-statement window; beyond it: unknown) may still store into the printed local of the table in register
+-- r, as TableShape would see it if the printer keeps one local. Returns unknown, the array count reached and the
+-- identifier keys stored there (suffix keys, also those the prefix already counted). The caller pins the suffix keys
+-- (prefix bracketing cannot remove them) and checks the hash size both with and without them (v7, review B1/R6-B1).
+-- Array stores (direct or nested, in visit order) join events, so Printer.shapeArrayParens suppresses them like any
+-- other; a suppressed store of another local predicts nothing it did not in the input either. A second write of r
+-- ends the attributable stores: the rest of the window must store nothing into r (v7, review B2). Unknown: an inlined
+-- write of r or an inlined store with a non-constant-string key, a store after a second write, a spent budget.
+function Printer.shapeSuffixEvents(self, p, flat, m, last, r, eventsAt, budget, arr, events, occ, shapeLoops)
+	local suffixKeys = {}
 	if #flat > last then
-		return true, arr
+		return true, arr, suffixKeys
 	end
-	local changes, keys, size = false, table.clone(namedKeys), encodedHashSize(namedHash)
+	local keys, second = suffixKeys, false
 	local function onNew(kv)
-		namedHash += 1
-		changes = changes or encodedHashSize(namedHash) ~= size
+		if second then
+			second = "stored"
+		end
 	end
 	local function onArr(k, bound, tg)
+		if second then
+			second = "stored"
+			return
+		end
 		table.insert(events, { k = k, bound = bound, tg = tg, nested = true })
 		if k and k == arr + 1 then
 			arr += 1
@@ -1232,35 +1239,39 @@ function Printer.shapeSuffixEvents(self, p, flat, m, last, r, eventsAt, budget, 
 		return Printer.shapeNestedEvents(self, p, x, j, r, eventsAt, {}, keys, visited, occ, budget, onNew, onArr,
 			shapeLoops[x])
 	end
-	for j = m, #flat do
+	-- flat[m] itself (its targets and nested events) was walked before the write was classified
+	for j = m + 1, #flat do
 		local x = flat[j]
-		if j > m and Printer.bindsReg(x, r) then
+		if Printer.bindsReg(x, r) then
 			break -- r is dead from here on (as in the walk): no later store is this table's
 		end
 		local headerDone = x.t == "fornum" or x.t == "forin"
 		if headerDone and nested(x, j) then
-			return true, arr
+			return true, arr, suffixKeys
 		end
 		for _, tg in x.targets or EMPTY_LIST do
-			if tg.t == "reg" and tg.r == r and j > m then
-				return true, arr
+			if tg.t == "reg" and tg.r == r then
+				if not second then
+					second, keys, visited = true, {}, {}
+				end
 			elseif tg.t == "index" and tg.obj.t == "reg" and tg.obj.r == r and not Printer.compoundStore(x, tg) then
 				local key = tg.key
-				if key.t == "k" and key.kind == "string" then
-					if isIdent(key.v) and not keys[key.v] then
-						keys[key.v] = true
-						onNew(key.v)
+				if second then
+					second = "stored"
+				elseif key.t == "k" and key.kind == "string" then
+					if isIdent(key.v) then
+						suffixKeys[key.v] = true
 					end
 				elseif key.t == "k" or key.t == "reg" then
 					arr = Printer.shapeArrayStore(key, shapeLoops[x] or EMPTY_LIST, arr, tg, events)
 				end
 			end
 		end
-		if (not headerDone and nested(x, j)) or changes then
-			return true, arr
+		if (not headerDone and nested(x, j)) or second == "stored" then
+			return true, arr, suffixKeys
 		end
 	end
-	return not arrOk and #events > n0, arr
+	return not arrOk and #events > n0, arr, suffixKeys
 end
 
 -- #272: `t.k op= v` / `t[k] op= v`, printed as a compound assignment (as in Printer:assign),
@@ -1276,9 +1287,12 @@ end
 -- function definition (`function t.k()` keeps its debug name; review F6: an anonymous `t["k"] = function` is
 -- bracketed like any other value). Applied only when enough keys can be bracketed to reach B exactly. A nested
 -- store's mark goes to its closure occurrence's mark set (marks), never to the shared AST node (review B4).
+-- v7 (review B1/R6-B1): pinned keys are also stored after a write of unknown lifetime, unbracketed there, so they are
+-- never picked; extra more keys are stored only there, and B must hold with them too (one printed local).
 -- Returns the identifier key count TableShape then predicts.
-function Printer:shapeHashBrackets(keyOrder, keyStores, named, ntB, marks)
+function Printer:shapeHashBrackets(keyOrder, keyStores, named, ntB, marks, pinned, extra)
 	local fits = ntB == 0 and 0 or 2 ^ (ntB - 1)
+	extra = extra or 0
 	if encodedHashSize(fits) ~= ntB then
 		return named
 	end
@@ -1287,7 +1301,8 @@ function Printer:shapeHashBrackets(keyOrder, keyStores, named, ntB, marks)
 		if named - #picked <= fits then
 			break
 		end
-		local key, namedFn = keyOrder[n], false
+		local key = keyOrder[n]
+		local namedFn = pinned ~= nil and pinned[key] == true -- v7: a pinned key stays printed (see above)
 		for _, st in keyStores[key] do
 			local x, tg = st.x, st.tg
 			local v = x.values and x.values[st.ti]
@@ -1300,7 +1315,7 @@ function Printer:shapeHashBrackets(keyOrder, keyStores, named, ntB, marks)
 			table.insert(picked, key)
 		end
 	end
-	if named - #picked > fits or encodedHashSize(named - #picked) ~= ntB then
+	if named - #picked > fits or encodedHashSize(named - #picked) ~= ntB or encodedHashSize(named - #picked + extra) ~= ntB then
 		return named
 	end
 	for _, key in picked do
@@ -2900,6 +2915,7 @@ function Printer:functionBody(p, fctx)
 					end
 				end
 				local continued = false -- the walk went on past a write of r (a reassignment or a nested local)
+				local suffixKeys = nil -- v7: keys stored after a write of unknown lifetime (Printer.shapeSuffixEvents)
 				local m = n
 				while m < #flat do
 					m += 1
@@ -2996,8 +3012,8 @@ function Printer:functionBody(p, fctx)
 							local later = (lastStore[r] or 0) >= m
 							if events and (later or captured[r] or (p.bufferedStores and p.bufferedStores[r])) then
 								local unknown
-								unknown, shapeArr = Printer.shapeSuffixEvents(self, p, flat, m, n + 400, r, eventsAt, budget,
-									namedKeys, namedHash, shapeArr, events, occ, shapeLoops)
+								unknown, shapeArr, suffixKeys = Printer.shapeSuffixEvents(self, p, flat, m, n + 400, r,
+									eventsAt, budget, shapeArr, events, occ, shapeLoops)
 								unmodeled = unmodeled or unknown
 							else
 								unmodeled = unmodeled or later
@@ -3027,9 +3043,20 @@ function Printer:functionBody(p, fctx)
 				if events and #events > 0 and not unmodeled and encodedHashSize(namedHash) >= (tv.ntB or 0) then
 					shapeArr = Printer.shapeArrayParens(events, shapeArr, tv.ntAux or 0, occSet)
 				end
-				-- #272: likewise bracket identifier stores that over-predict the hash part.
+				-- v7 (review B1/R6-B1): the keys stored after a write of unknown lifetime that the prefix did not count
+				local suffixNew = 0
+				for kv in suffixKeys or EMPTY_LIST do
+					if not namedKeys[kv] then
+						suffixNew += 1
+					end
+				end
+				-- #272: likewise bracket identifier stores that over-predict the hash part. A suffix key stays printed
+				-- (pinned): the hash size must hold both with it (one printed local) and without it (two).
 				if keyOrder and not unmodeled and shapeArr == (tv.ntAux or 0) and encodedHashSize(namedHash) > (tv.ntB or 0) then
-					namedHash = self:shapeHashBrackets(keyOrder, keyStores, namedHash, tv.ntB or 0, occSet)
+					namedHash = self:shapeHashBrackets(keyOrder, keyStores, namedHash, tv.ntB or 0, occSet, suffixKeys,
+						suffixNew)
+				elseif suffixNew > 0 and encodedHashSize(namedHash + suffixNew) ~= encodedHashSize(namedHash) then
+					unmodeled = true
 				end
 				if not shapeOnly then
 					tv.predHash, tv.predArr, tv.predExtra = nk, na, extra or maxArray > localArr
