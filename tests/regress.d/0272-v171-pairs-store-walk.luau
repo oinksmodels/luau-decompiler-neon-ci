@@ -1723,7 +1723,123 @@ for _,v in out do
  end
 end
 
--- Forced-only sorted-key twins of the 23 normal/roblox-scoped #14 cases above: forced mode loses only pairs order
+-- Round 9 (PR #47 v8 review): identifier keys stored after a second write are pinned and counted, not unknown
+-- (Astra B1); a same-block debug local is a new local whatever captures r, and a suffix-only key of an empty
+-- zero-size replacement can be bracketed (Astra B2).
+--== R272V_v9_A_B1_second_write_repeated_prefix_key
+-- Forced fails O1g0-O2g2 on v16j, bd6f5f5 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={}
+ out[#out+1]=function() return t end
+ t={}
+ out[#out+1]=function() t.type=9 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+
+--== R272V_v9_A_B2_do_block_then_captured_local
+local out={}
+for i=1,2 do
+ do local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ end
+ local u={}
+ out[#out+1]=function() u["q"]=3 u["j"]=4 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+
+--== R272V_v9_same_local_suffix_only_keys
+-- Forced fails O1g0-O2g2 on v16j, bd6f5f5 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={}
+ out[#out+1]=function() t["q"]=3 t["j"]=4 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+
+--== R272V_v9_direct_suffix_only_keys
+-- Forced fails O1g0-O2g2 on v16j, bd6f5f5 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ out[#out+1]=function() return t end
+ t={}
+ out[#out+1]=t
+ t["q"]=3 t["j"]=4
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+
+--== R272V_v9_two_closures_suffix_only_keys
+local out={}
+for i=1,2 do
+ do local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ end
+ local u={}
+ out[#out+1]=function() u["q"]=3 end
+ out[#out+1]=function() u["j"]=4 u["q"]=5 end
+ out[#out+1]=u
+end
+for _,v in out do if type(v)=="function" then v() end end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+
+--== R272V_v9_second_write_repeated_and_new_keys
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={}
+ out[#out+1]=function() return t end
+ t={}
+ out[#out+1]=function() t.type=9 t.q=1 t.j=2 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+
+-- Forced-only sorted-key twins of the 26 normal/roblox-scoped #14 cases above: forced mode loses only pairs order
 -- there, so sorting the keys must make every other observable match.
 
 --== R272V_v3_A2_t10_type_kind_label_forced_sorted
@@ -2132,6 +2248,61 @@ for i=1,2 do
  t={}
  out[#out+1]=function() return t end
  t["q"]=3
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  print(table.concat(keys,","))
+ end
+end
+
+--== R272V_v9_A_B1_second_write_repeated_prefix_key_forced_sorted
+--@ modes: forced
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={}
+ out[#out+1]=function() return t end
+ t={}
+ out[#out+1]=function() t.type=9 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  print(table.concat(keys,","))
+ end
+end
+
+--== R272V_v9_same_local_suffix_only_keys_forced_sorted
+--@ modes: forced
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={}
+ out[#out+1]=function() t["q"]=3 t["j"]=4 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  print(table.concat(keys,","))
+ end
+end
+
+--== R272V_v9_direct_suffix_only_keys_forced_sorted
+--@ modes: forced
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ out[#out+1]=function() return t end
+ t={}
+ out[#out+1]=t
+ t["q"]=3 t["j"]=4
 end
 for _,v in out do
  if type(v)=="table" then
