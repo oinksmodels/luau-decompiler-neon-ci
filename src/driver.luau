@@ -1626,54 +1626,6 @@ local BQ_FORCED_USE_OP = {
 for op in COND_JUMPS do
 	BQ_FORCED_USE_OP[op] = true
 end
--- Observable ops that an inlined specialized copy of F can emit past sourceEnd(F) when a parameter is constant-
--- substituted in a split multi-line return on sourceEnd(F):
--- - GETTABLE can specialize into GETTABLEKS / GETTABLEN directly on the key's line (> sourceEnd(F)) with no LOAD*,
---   or emit LOAD* + GETTABLE on that line.
--- - Unspecialized arithmetic, unary, and comparison ops (plus SUB -> SUBRK and DIV -> DIVRK, where a non-numeric
---   constant RHS emits LOADK/LOADB/LOADNIL before the reverse-constant op; numeric constants always constant-fold
---   against a numeric LHS at O2 and never emit LOADN/numeric-LOADK + SUBRK/DIVRK) can advance the line past
---   sourceEnd(F) when fed by a preceding same-line constant LOAD*.
--- - When F's final line also has AND/OR, constant-folding `(a and \n b)` emits a same-line MOVE on b's line, which
---   can additionally shift specialized K/comparison destinations (BQ_SPLIT_AND_SPEC: ADDK..IDIVK, SUBRK, DIVRK,
---   JUMPXEQK*) past sourceEnd(F) when fed by that MOVE.
--- - When a caller proto has > 256 constants (p.k[256] ~= nil), a K-op on F's final line (BQ_SPLIT_K_SPILL:
---   ADDK..IDIVK) can spill its constant operand out of the 8-bit C slot into a preceding same-line LOAD* + reg-op.
-local BQ_SPLIT_FAMILY = {
-	[OP.GETTABLE] = { [OP.GETTABLE] = true, [OP.GETTABLEKS] = true, [OP.GETTABLEN] = true },
-	[OP.ADD] = { [OP.ADD] = true },
-	[OP.SUB] = { [OP.SUB] = true, [OP.SUBRK] = true },
-	[OP.SUBRK] = { [OP.SUBRK] = true },
-	[OP.MUL] = { [OP.MUL] = true },
-	[OP.DIV] = { [OP.DIV] = true, [OP.DIVRK] = true },
-	[OP.DIVRK] = { [OP.DIVRK] = true },
-	[OP.MOD] = { [OP.MOD] = true },
-	[OP.POW] = { [OP.POW] = true },
-	[OP.IDIV] = { [OP.IDIV] = true },
-	[OP.MINUS] = { [OP.MINUS] = true },
-	[OP.LENGTH] = { [OP.LENGTH] = true },
-	[OP.JUMPIFLT] = { [OP.JUMPIFLT] = true, [OP.JUMPIFNOTLT] = true },
-	[OP.JUMPIFNOTLT] = { [OP.JUMPIFLT] = true, [OP.JUMPIFNOTLT] = true },
-	[OP.JUMPIFLE] = { [OP.JUMPIFLE] = true, [OP.JUMPIFNOTLE] = true },
-	[OP.JUMPIFNOTLE] = { [OP.JUMPIFLE] = true, [OP.JUMPIFNOTLE] = true },
-	[OP.JUMPIFEQ] = { [OP.JUMPIFEQ] = true, [OP.JUMPIFNOTEQ] = true },
-	[OP.JUMPIFNOTEQ] = { [OP.JUMPIFEQ] = true, [OP.JUMPIFNOTEQ] = true },
-}
-local BQ_SPLIT_AND_SPEC = {
-	[OP.ADD] = { OP.ADDK },
-	[OP.SUB] = { OP.SUBK, OP.SUBRK },
-	[OP.MUL] = { OP.MULK },
-	[OP.DIV] = { OP.DIVK, OP.DIVRK },
-	[OP.MOD] = { OP.MODK },
-	[OP.POW] = { OP.POWK },
-	[OP.IDIV] = { OP.IDIVK },
-	[OP.JUMPIFEQ] = { OP.JUMPXEQKNIL, OP.JUMPXEQKB, OP.JUMPXEQKN, OP.JUMPXEQKS },
-	[OP.JUMPIFNOTEQ] = { OP.JUMPXEQKNIL, OP.JUMPXEQKB, OP.JUMPXEQKN, OP.JUMPXEQKS },
-}
-local BQ_SPLIT_K_SPILL = {
-	[OP.ADDK] = OP.ADD, [OP.SUBK] = OP.SUB, [OP.MULK] = OP.MUL,
-	[OP.DIVK] = OP.DIV, [OP.MODK] = OP.MOD, [OP.POWK] = OP.POW, [OP.IDIVK] = OP.IDIV,
-}
 
 -- Map of fallback CALL pcs paired with a preceding FASTCALL* in p.origCode (cached per proto).
 local function bqFastcallCalls(p)
@@ -1828,10 +1780,79 @@ local function bqMayBeLocalClosure(F, parents)
 	return false
 end
 
+-- True iff a parameter-driven CALL at callPc in W is guaranteed to leave an unexempted Pass-1 gap in any
+-- caller where the parameter call was inlined and restored as a site:
+--   - a straight-line uneliminable W-owned side op (store/table/read/FORGPREP, or non-FASTCALL CALL to a
+--     straight-line non-inlinable callee such as GETIMPORT print) after callPc; OR
+--   - a straight-line non-short-circuiting consumer of the call result (callIns.a when callIns.c >= 2) that
+--     either is NOT in COND_JUMPS (so bqInlineTail can never exempt it even if it inherits the callee's line)
+--     or sits on a distinct W-owned line (line ~= callLine, so it keeps W's own line and is never T-exempted).
+local function bqParamCallForcesLine(chunk, W, callPc, callIns, fastCalls, budget)
+	local callLine = W.lines and W.lines[callPc]
+	local tracked, nonInline = {}, {}
+	if callIns.c >= 2 then
+		tracked[callIns.a] = true
+	end
+	local q = callPc + callIns.size
+	while q < W.sizecode do
+		budget[1] -= 1
+		if budget[1] < 0 then
+			return false -- per-wrapper budget exhausted: fail closed conservatively
+		end
+		local j = W.origCode[q]
+		if not j or j.op == OP.RETURN or bqJumpsInto(W, q, 0, 0) then
+			break
+		end
+		local op = j.op
+		local line = W.lines and W.lines[q]
+		local own = line ~= nil and chunk.inlineOwnLine(W, line)
+		if own and (BQ_FORCED_SIDE_OP[op] or (op == OP.CALL and not fastCalls[q] and nonInline[j.a])) then
+			return true
+		end
+		if own and BQ_FORCED_USE_OP[op] and (not COND_JUMPS[op] or (callLine ~= nil and line ~= callLine)) then
+			local valid = true
+			if COND_JUMPS[op] then
+				local jt = jumpTarget(j)
+				valid = jt ~= nil and jt >= 0 and jt < W.sizecode and W.origCode[jt] ~= nil
+			end
+			if valid then
+				local rds = readsWrites(j)
+				for _, r in rds do
+					if tracked[r] then
+						return true
+					end
+				end
+			end
+		end
+		if jumpTarget(j) ~= nil or not BQ_EARLY_RET_LOAD[op] or (op == OP.LOADB and j.c ~= 0) then
+			break
+		end
+		local copied = op == OP.MOVE and tracked[j.b]
+		local nextNonInline = if BQ_NON_INLINE_CALLEE_OP[op] then true
+			elseif op == OP.MOVE then nonInline[j.b]
+			else nil
+		local lo, hi = writeRange(j)
+		if lo then
+			for r = lo, hi do
+				tracked[r] = nil
+				nonInline[r] = nil
+			end
+			if copied then
+				tracked[j.a] = true
+			end
+			if nextNonInline then
+				nonInline[j.a] = true
+			end
+		end
+		q += j.size
+	end
+	return false
+end
+
 -- Returns the maximum argument count (0..math.huge) of any CALL in W whose callee register can hold one of
--- W's formal parameters (0 .. W.numparams - 1) and is not preceded by an uneliminable W-owned entry prefix op;
--- returns nil if W has no such parameter-driven CALL.
-local function bqParamCallMaxArgs(chunk, W, prefixPc)
+-- W's formal parameters (0 .. W.numparams - 1) and is not forced to leave a Pass-1 gap by either an uneliminable
+-- W-owned entry prefix op or mandatory straight-line post-call work; returns nil if W has no such CALL.
+local function bqParamCallMaxArgs(chunk, W, prefixPc, fastCalls, budget)
 	local np = W.numparams
 	if np <= 0 then
 		return nil
@@ -1902,7 +1923,7 @@ local function bqParamCallMaxArgs(chunk, W, prefixPc)
 		end
 		pc += j.size
 	end
-	local inState, work, wn, maxArgs = {}, { 0 }, 1, nil
+	local inState, work, wn, maxArgs, checkedCall = {}, { 0 }, 1, nil, {}
 	local entry = {}
 	for r = 0, np - 1 do
 		entry[r] = true
@@ -1920,12 +1941,19 @@ local function bqParamCallMaxArgs(chunk, W, prefixPc)
 			end
 			local op = j.op
 			if op == OP.CALL and st[j.a] and not (prefixPc and prefixPc < cur) then
-				local nargs = if j.b == 0 then math.huge else j.b - 1
-				if not maxArgs or nargs > maxArgs then
-					maxArgs = nargs
+				local forced = checkedCall[cur]
+				if forced == nil then
+					forced = bqParamCallForcesLine(chunk, W, cur, j, fastCalls, budget)
+					checkedCall[cur] = forced
 				end
-				if maxArgs == math.huge then
-					return math.huge
+				if not forced then
+					local nargs = if j.b == 0 then math.huge else j.b - 1
+					if not maxArgs or nargs > maxArgs then
+						maxArgs = nargs
+					end
+					if maxArgs == math.huge then
+						return math.huge
+					end
 				end
 			end
 			local nextVal = nil
@@ -2087,19 +2115,19 @@ local function bqSiteForcesOwnLine(chunk, W, ws, wTails, prefixPc, fastCalls, bu
 end
 
 -- Returns (paramMaxArgs, calleeTargets):
---   paramMaxArgs: nil or max argument count of any parameter-driven CALL in W not preceded by a forced prefix op.
+--   paramMaxArgs: nil or max argument count of any parameter-driven CALL in W not forced to leave a Pass-1 gap.
 --   calleeTargets: nil or set { [calleeId] = true } of callees whose restored sites in W can hide W's frame.
 local function bqWrapperTargets(chunk, W, wTails)
 	local prefixPc = bqFirstForcedPrefixPc(chunk, W)
-	local paramMax = bqParamCallMaxArgs(chunk, W, prefixPc)
+	local fastCalls = bqFastcallCalls(W)
+	local postBudget = { math.max(64, W.sizecode * 2) }
+	local paramMax = bqParamCallMaxArgs(chunk, W, prefixPc, fastCalls, postBudget)
 	local sites = chunk.inlineCallers[W.id]
 	local targets = nil
 	if sites then
-		local fastCalls = bqFastcallCalls(W)
-		local case2Budget = { math.max(64, W.sizecode * 2) }
 		for _, ws in sites do
 			if not (targets and targets[ws.callee])
-				and not bqSiteForcesOwnLine(chunk, W, ws, wTails, prefixPc, fastCalls, case2Budget) then
+				and not bqSiteForcesOwnLine(chunk, W, ws, wTails, prefixPc, fastCalls, postBudget) then
 				targets = targets or {}
 				targets[ws.callee] = true
 			end
@@ -2108,215 +2136,33 @@ local function bqWrapperTargets(chunk, W, wTails)
 	return paramMax, targets
 end
 
--- Observable ops that an inlined specialized copy of F can emit past sourceEnd(F) (explicit return of a split expr).
--- Returns (ops, pureGetter) or nil, where ops maps op -> mode:
---   "idx"      : GETTABLEKS/GETTABLEN from GETTABLE (can shift past sourceEnd(F) directly with no LOAD*)
---   "load"     : op that shifts past sourceEnd(F) when fed by a same-line constant LOAD*
---   "nonnum"   : SUBRK/DIVRK from SUB/DIV/SUBRK/DIVRK without AND/OR (numeric RHS always constant-folds at O2,
---                so only a non-numeric constant LOAD* — string/vector/bool/nil — can feed a shifted SUBRK/DIVRK)
---   "move"     : op that shifts past sourceEnd(F) via a same-line LOAD* or constant-folded AND/OR MOVE
---   "spill"    : register op spilled from a K-op (ADDK..IDIVK) when a caller has > 256 constants (p.k[256] ~= nil)
-local BQ_SPLIT_LOAD_OP = {
-	[OP.LOADK] = true, [OP.LOADKX] = true, [OP.LOADN] = true, [OP.LOADB] = true, [OP.LOADNIL] = true,
-}
-local function bqSplitTailOps(F, last, hasLargeK)
-	if not F.lines then
-		return nil
+-- Lazily builds and caches (O(p.sizecode) per proto) the set of non-FASTCALL OP.CALL pcs in p whose callee
+-- register holds a non-vararg local closure (via straight-line provenance or a unique non-CALL-clobbered def).
+local function bqLocalCallPcsOf(chunk, p, mayBeLocal, cache)
+	local cached = cache[p]
+	if cached then
+		return cached
 	end
-	if F.numparams == 0 and not hasLargeK then
-		return nil
-	end
-	local ret = F.origCode[F.sizecode - 1]
-	if not ret or ret.op ~= OP.RETURN or ret.b == 1 or F.lines[F.sizecode - 1] ~= last then
-		return nil
-	end
-	local hasAndOr = false
-	if F.numparams > 0 then
-		for pc, i in F.origCode do
-			if F.lines[pc] == last and (i.op == OP.AND or i.op == OP.OR) then
-				hasAndOr = true
-				break
-			end
-		end
-	end
-	local ops = nil
-	for pc, i in F.origCode do
-		if F.lines[pc] == last then
-			local op = i.op
-			if F.numparams > 0 then
-				local fam = BQ_SPLIT_FAMILY[op]
-				if fam then
-					ops = ops or {}
-					for fop in fam do
-						if fop == OP.GETTABLEKS or fop == OP.GETTABLEN then
-							ops[fop] = "idx"
-						elseif ops[fop] ~= "idx" then
-							if hasAndOr then
-								ops[fop] = "move"
-							elseif fop == OP.SUBRK or fop == OP.DIVRK then
-								if ops[fop] == nil then
-									ops[fop] = "nonnum"
-								end
-							else
-								ops[fop] = "load"
-							end
-						end
-					end
-					if hasAndOr then
-						local extra = BQ_SPLIT_AND_SPEC[op]
-						if extra then
-							for _, eop in extra do
-								if ops[eop] ~= "idx" then
-									ops[eop] = "move"
-								end
-							end
-						end
-					end
-				elseif hasAndOr and op ~= OP.RETURN and op ~= OP.AND and op ~= OP.OR and op ~= OP.MOVE
-					and not BQ_SPLIT_LOAD_OP[op] then
-					ops = ops or {}
-					if ops[op] == nil then
-						ops[op] = "move"
-					end
-				end
-			end
-			if hasLargeK then
-				local spillOp = BQ_SPLIT_K_SPILL[op]
-				if spillOp then
-					ops = ops or {}
-					if ops[spillOp] == nil then
-						ops[spillOp] = "spill"
-					end
-				end
-			end
-		end
-	end
-	if not ops then
-		return nil
-	end
-	local i0 = F.origCode[0]
-	local pureGetter = F.numparams > 0 and F.sizecode == 2 and i0 ~= nil and i0.op == OP.GETTABLE
-		and ret.b == 2 and ret.a == i0.a
-	return ops, pureGetter
-end
-
-local function bqFastcallReads(j, r)
-	local op = j.op
-	if op == OP.FASTCALL1 or op == OP.FASTCALL2K then
-		return j.b == r
-	elseif op == OP.FASTCALL2 then
-		return j.b == r or j.aux == r
-	elseif op == OP.FASTCALL3 then
-		local aux = j.aux or 0
-		return j.b == r or bit32.band(aux, 0xff) == r or bit32.band(bit32.rshift(aux, 8), 0xff) == r
-	end
-	return false
-end
-
--- Single-pass O(sizecode) per-proto index of provably plain non-escaping NEWTABLE/DUPTABLE registers for
--- Pass 3 pure-getter GETTABLEKS/GETTABLEN. Returns a table { defs = { [r] = defPc }, entryEnd = pc,
--- blockOf = { [pc] = blockId } } cached on p.bqPlainInfo.
--- A register r is certified plain at defPc iff:
---   1. r >= p.numparams and p.origCode[defPc] is NEWTABLE/DUPTABLE writing r;
---   2. No instruction after defPc writes r (including any CALL with j.a <= r or open GETVARARGS with j.a <= r);
---   3. No backedge (ipc >= defPc -> t <= defPc) can re-observe r from before defPc;
---   4. No CAPTURE REF of r exists anywhere in p (an earlier REF capture would share r's cell);
---   5. Every read of r in (defPc, p.sizecode) is a non-escaping table/test op (never passed to CALL, stored as a
---      value/key in a table, returned, moved, or read by FASTCALL*), or a CAPTURE VAL into a child closure whose
---      upvalue recursively obeys the same non-escaping rule (within a chunk-wide linear budget).
-local function bqPlainInfoOf(chunk, p)
-	local info = p.bqPlainInfo
-	if info then
-		return info
-	end
-	local empty = { defs = EMPTY_LIST, entryEnd = 0, blockOf = EMPTY_LIST }
-	if p.sizecode == 0 then
-		p.bqPlainInfo = empty
-		return empty
-	end
-	local budget = chunk.bqPlainBudget
-	if not budget then
-		local tot = 0
-		for id = 0, #chunk.protos do
-			tot += chunk.protos[id].sizecode
-		end
-		budget = { math.max(1024, tot * 8) }
-		chunk.bqPlainBudget = budget
-	end
-	-- Forward pass 1: collect instruction start PCs, validate closure CAPTURE groups, mark block leaders,
-	-- and record backedge sweep-line deltas.
-	local instPcs, nInst, leaders, backDelta = {}, 0, { [0] = true }, {}
-	local closureNext, closureChild = {}, {}
-	local pc = 0
-	while pc < p.sizecode do
+	local fastCalls = bqFastcallCalls(p)
+	local jumpTargets, singleDef, minCallA, hasCall = {}, {}, math.huge, false
+	for pc = 0, p.sizecode - 1 do
 		local j = p.origCode[pc]
-		if not j or j.op == OP.CAPTURE then
-			p.bqPlainInfo = empty
-			return empty
+		if not j then
+			continue
 		end
-		nInst += 1
-		instPcs[nInst] = pc
+		local jt = jumpTarget(j)
+		if jt ~= nil then
+			jumpTargets[jt] = true
+		end
 		local op = j.op
-		local nx
-		if op == OP.NEWCLOSURE or op == OP.DUPCLOSURE then
-			local pid = if op == OP.NEWCLOSURE then p.p[j.d] else (p.k[j.d] and p.k[j.d].proto)
-			local child = pid and chunk.protos[pid]
-			if not child then
-				p.bqPlainInfo = empty
-				return empty
+		if op == OP.CALL then
+			if not fastCalls[pc] then
+				hasCall = true
 			end
-			local base = pc + j.size
-			for k = 0, child.nups - 1 do
-				local cap = p.origCode[base + k]
-				if not cap or cap.op ~= OP.CAPTURE then
-					p.bqPlainInfo = empty
-					return empty
-				end
+			if j.a < minCallA then
+				minCallA = j.a
 			end
-			nx = base + child.nups
-			closureNext[pc], closureChild[pc] = nx, child
-		else
-			nx = pc + j.size
-		end
-		local t = jumpTarget(j)
-		if t ~= nil then
-			if t < 0 or t >= p.sizecode then
-				p.bqPlainInfo = empty
-				return empty
-			end
-			leaders[t] = true
-			if nx < p.sizecode then
-				leaders[nx] = true
-			end
-			if t <= pc then
-				backDelta[t] = (backDelta[t] or 0) + 1
-				backDelta[pc + 1] = (backDelta[pc + 1] or 0) - 1
-			end
-		elseif op == OP.RETURN and nx < p.sizecode then
-			leaders[nx] = true
-		end
-		pc = nx
-	end
-	if pc ~= p.sizecode then
-		p.bqPlainInfo = empty
-		return empty
-	end
-	-- Backward pass: find every register r >= numparams whose final write in p is NEWTABLE/DUPTABLE with no
-	-- later CALL (j.a <= r) or open GETVARARGS (j.a <= r).
-	local candDef, written, minCallA = {}, {}, math.huge
-	local hasCand = false
-	for idx = nInst, 1, -1 do
-		local ipc = instPcs[idx]
-		local j = p.origCode[ipc]
-		local op = j.op
-		if op == OP.NEWTABLE or op == OP.DUPTABLE then
-			local r = j.a
-			if r >= p.numparams and not written[r] and r < minCallA then
-				candDef[r] = ipc
-				hasCand = true
-			end
-			written[r] = true
-		elseif op == OP.CALL or (op == OP.GETVARARGS and j.b == 0) then
+		elseif op == OP.GETVARARGS and j.b == 0 then
 			if j.a < minCallA then
 				minCallA = j.a
 			end
@@ -2324,412 +2170,110 @@ local function bqPlainInfoOf(chunk, p)
 			local lo, hi = writeRange(j)
 			if lo and hi >= lo then
 				for r = lo, hi do
-					written[r] = true
+					if singleDef[r] == nil then
+						singleDef[r] = j
+					else
+						singleDef[r] = false
+					end
 				end
 			end
 		end
 	end
-	if not hasCand then
-		p.bqPlainInfo = empty
-		return empty
+	if not hasCall then
+		cache[p] = EMPTY_LIST
+		return EMPTY_LIST
 	end
-	-- Forward pass 2: compute blockOf, entryEnd, backedge-active sweep, and reject any escaping use.
-	local blockOf, curBlock, entryEnd = {}, 0, p.sizecode
-	local inBack, valCaps = 0, nil
-	local prevPc = 0
-	for idx = 1, nInst do
-		local ipc = instPcs[idx]
-		for q = prevPc, ipc do
-			local d = backDelta[q]
-			if d then
-				inBack += d
-			end
+	local function isInlinableDef(j)
+		if j.op == OP.NEWCLOSURE or j.op == OP.DUPCLOSURE then
+			local pid = if j.op == OP.NEWCLOSURE then p.p[j.d] else (p.k[j.d] and p.k[j.d].proto)
+			local target = pid and chunk.protos[pid]
+			return target ~= nil and target ~= chunk.main and not target.isvararg and mayBeLocal(target)
+		elseif j.op == OP.GETUPVAL then
+			local target = (chunk.upFunc and chunk.upFunc(p, j.b))
+				or (chunk.upLocalClosure and chunk.upLocalClosure(p, j.b))
+			return target ~= nil and target ~= chunk.main and not target.isvararg and mayBeLocal(target)
 		end
-		prevPc = ipc + 1
-		if leaders[ipc] then
-			curBlock += 1
+		return false
+	end
+	local singleInlinable = {}
+	for r, def in singleDef do
+		if def and r >= p.numparams and r < minCallA and isInlinableDef(def) then
+			singleInlinable[r] = def.pc
 		end
-		blockOf[ipc] = curBlock
-		local j = p.origCode[ipc]
+	end
+	local localCallPcs, inlinableReg = {}, {}
+	for pc = 0, p.sizecode - 1 do
+		local j = p.origCode[pc]
+		if not j then
+			continue
+		end
+		if jumpTargets[pc] and next(inlinableReg) ~= nil then
+			inlinableReg = {}
+		end
 		local op = j.op
-		if entryEnd == p.sizecode and (jumpTarget(j) ~= nil or op == OP.RETURN) then
-			entryEnd = ipc
-		end
-		if (op == OP.NEWTABLE or op == OP.DUPTABLE) and candDef[j.a] == ipc and inBack > 0 then
-			candDef[j.a] = nil
-		end
-		if op == OP.NEWCLOSURE or op == OP.DUPCLOSURE then
-			local child = closureChild[ipc]
-			local base = ipc + j.size
-			for k = 0, child.nups - 1 do
-				local cap = p.origCode[base + k]
-				if cap.a == 1 then
-					candDef[cap.b] = nil
-				elseif cap.a == 0 then
-					local dpc = candDef[cap.b]
-					if dpc and ipc > dpc then
-						valCaps = valCaps or {}
-						table.insert(valCaps, { r = cap.b, child = child, u = k })
+		if op == OP.CALL then
+			if not fastCalls[pc] and (inlinableReg[j.a] or (singleInlinable[j.a] and singleInlinable[j.a] < pc)) then
+				localCallPcs[pc] = true
+			end
+			if next(inlinableReg) ~= nil then
+				for r in inlinableReg do
+					if r >= j.a then
+						inlinableReg[r] = nil
 					end
 				end
 			end
-		elseif BQ_FASTCALL_OP[op] then
-			for r, dpc in candDef do
-				if ipc > dpc and bqFastcallReads(j, r) then
-					candDef[r] = nil
-				end
+		elseif jumpTarget(j) ~= nil or op == OP.RETURN then
+			if next(inlinableReg) ~= nil then
+				inlinableReg = {}
 			end
-		elseif op == OP.GETTABLEKS or op == OP.GETTABLEN or op == OP.LENGTH
-			or op == OP.JUMPIF or op == OP.JUMPIFNOT or op == OP.JUMPXEQKNIL
-			or op == OP.JUMPXEQKB or op == OP.JUMPXEQKN or op == OP.JUMPXEQKS or op == OP.NOT then
-			-- All reads are non-escaping table-receiver or truthiness/equality checks.
-		elseif op == OP.GETTABLE then
-			local dpc = candDef[j.c]
-			if dpc and ipc > dpc then
-				candDef[j.c] = nil
-			end
-		elseif op == OP.SETTABLEKS or op == OP.SETTABLEN then
-			local dpc = candDef[j.a]
-			if dpc and ipc > dpc then
-				candDef[j.a] = nil
-			end
-		elseif op == OP.SETTABLE then
-			local da, dc = candDef[j.a], candDef[j.c]
-			if da and ipc > da then
-				candDef[j.a] = nil
-			end
-			if dc and ipc > dc then
-				candDef[j.c] = nil
-			end
-		elseif op == OP.SETLIST then
-			if j.c == 0 then
-				for r, dpc in candDef do
-					if ipc > dpc and r >= j.b then
-						candDef[r] = nil
-					end
-				end
-			else
-				for r = j.b, j.b + j.c - 2 do
-					local dpc = candDef[r]
-					if dpc and ipc > dpc then
-						candDef[r] = nil
+		elseif op == OP.GETVARARGS and j.b == 0 then
+			if next(inlinableReg) ~= nil then
+				for r in inlinableReg do
+					if r >= j.a then
+						inlinableReg[r] = nil
 					end
 				end
 			end
-		else
-			if (op == OP.CALL or op == OP.RETURN) and j.b == 0 then
-				for r, dpc in candDef do
-					if ipc > dpc and r >= j.a then
-						candDef[r] = nil
-					end
-				end
-			end
-			local rds = readsWrites(j)
-			for _, r in rds do
-				local dpc = candDef[r]
-				if dpc and ipc > dpc then
-					candDef[r] = nil
+		elseif op == OP.MOVE then
+			local src = inlinableReg[j.b] or (singleInlinable[j.b] and singleInlinable[j.b] < pc)
+			inlinableReg[j.a] = if src then true else nil
+		elseif op == OP.NEWCLOSURE or op == OP.DUPCLOSURE or op == OP.GETUPVAL then
+			inlinableReg[j.a] = if isInlinableDef(j) then true else nil
+		elseif next(inlinableReg) ~= nil then
+			local lo, hi = writeRange(j)
+			if lo and hi >= lo then
+				for r = lo, hi do
+					inlinableReg[r] = nil
 				end
 			end
 		end
 	end
-	-- Verify any VAL-captured candidate tables inside their child closures (memoized, chunk-budgeted).
-	if valCaps and next(candDef) then
-		local upCache = chunk.bqPlainUpCache
-		if not upCache then
-			upCache = {}
-			chunk.bqPlainUpCache = upCache
-		end
-		local visiting = {}
-		local function upvalPlain(Q, u, depth)
-			if depth > 8 then
-				return false
-			end
-			local qRow = upCache[Q]
-			if qRow and qRow[u] ~= nil then
-				return qRow[u]
-			end
-			local vKey = Q.id * 256 + u
-			if visiting[vKey] then
-				return false
-			end
-			visiting[vKey] = true
-			local res, budgetHit = true, false
-			local qpc = 0
-			while qpc < Q.sizecode do
-				budget[1] -= 1
-				if budget[1] < 0 then
-					res, budgetHit = false, true
-					break
-				end
-				local j = Q.origCode[qpc]
-				if not j or j.op == OP.CAPTURE then
-					res = false
-					break
-				end
-				local op = j.op
-				if op == OP.SETUPVAL and j.b == u then
-					res = false
-					break
-				elseif op == OP.NEWCLOSURE or op == OP.DUPCLOSURE then
-					local pid = if op == OP.NEWCLOSURE then Q.p[j.d] else (Q.k[j.d] and Q.k[j.d].proto)
-					local child = pid and chunk.protos[pid]
-					if not child then
-						res = false
-						break
-					end
-					local base = qpc + j.size
-					for k = 0, child.nups - 1 do
-						local cap = Q.origCode[base + k]
-						if not cap or cap.op ~= OP.CAPTURE then
-							res = false
-							break
-						end
-						if cap.a == 2 and cap.b == u then
-							if not upvalPlain(child, k, depth + 1) then
-								res = false
-								break
-							end
-						end
-					end
-					if not res then
-						break
-					end
-					qpc = base + child.nups
-					continue
-				elseif op == OP.GETUPVAL and j.b == u then
-					local tr = j.a
-					local x = qpc + j.size
-					local ok = false
-					while x < Q.sizecode do
-						budget[1] -= 1
-						if budget[1] < 0 then
-							budgetHit = true
-							break
-						end
-						if bqJumpsInto(Q, x, qpc, x) then
-							break
-						end
-						local nj = Q.origCode[x]
-						if not nj then
-							break
-						end
-						local nop = nj.op
-						if nop == OP.NEWCLOSURE or nop == OP.DUPCLOSURE then
-							break
-						end
-						if nop == OP.RETURN then
-							local rds = readsWrites(nj)
-							if not table.find(rds, tr) and not (nj.b == 0 and tr >= nj.a) then
-								ok = true
-							end
-							break
-						end
-						if BQ_FASTCALL_OP[nop] and bqFastcallReads(nj, tr) then
-							break
-						end
-						local safeRead = false
-						if nop == OP.GETTABLEKS or nop == OP.GETTABLEN or nop == OP.LENGTH then
-							safeRead = true
-						elseif nop == OP.GETTABLE then
-							safeRead = nj.c ~= tr
-						elseif nop == OP.SETTABLEKS or nop == OP.SETTABLEN then
-							safeRead = nj.a ~= tr
-						elseif nop == OP.SETTABLE then
-							safeRead = nj.a ~= tr and nj.c ~= tr
-						elseif nop == OP.JUMPIF or nop == OP.JUMPIFNOT or nop == OP.JUMPXEQKNIL
-							or nop == OP.JUMPXEQKB or nop == OP.JUMPXEQKN or nop == OP.JUMPXEQKS or nop == OP.NOT then
-							safeRead = true
-						end
-						if not safeRead then
-							local rds = readsWrites(nj)
-							if table.find(rds, tr)
-								or (nop == OP.CALL and nj.b == 0 and tr >= nj.a)
-								or (nop == OP.SETLIST and nj.c == 0 and tr >= nj.b) then
-								break
-							end
-						end
-						if (nop == OP.CALL and tr >= nj.a)
-							or (nop == OP.GETVARARGS and nj.b == 0 and tr >= nj.a) then
-							ok = true
-							break
-						end
-						local lo, hi = writeRange(nj)
-						if lo and tr >= lo and tr <= hi then
-							ok = true
-							break
-						end
-						if jumpTarget(nj) ~= nil then
-							break
-						end
-						x += nj.size
-					end
-					if not ok then
-						res = false
-						break
-					end
-				end
-				qpc += j.size
-			end
-			visiting[vKey] = nil
-			if not budgetHit and budget[1] >= 0 and depth == 1 then
-				if not qRow then
-					qRow = {}
-					upCache[Q] = qRow
-				end
-				qRow[u] = res
-			end
-			return res
-		end
-		for _, vc in valCaps do
-			if candDef[vc.r] and not upvalPlain(vc.child, vc.u, 1) then
-				candDef[vc.r] = nil
-			end
-		end
-	end
-	info = { defs = candDef, entryEnd = entryEnd, blockOf = blockOf }
-	p.bqPlainInfo = info
-	return info
+	local res = if next(localCallPcs) ~= nil then localCallPcs else EMPTY_LIST
+	cache[p] = res
+	return res
 end
 
-local function bqIsPlainTableAt(chunk, p, r, pc)
-	if r < p.numparams then
+-- True iff refusing restored site [site.pc, site.endpc) in p would expose an uninlined non-FASTCALL OP.CALL
+-- inside the site whose callee register holds a non-vararg local closure (e.g. `apply(weight, x)` calling
+-- parameter `g` bound to `weight`). Under the current no-inline fallback, printing that call directly as
+-- `weight(x)` lets O2 re-inline `weight`, strictly losing the real O2 call frame (7 -> 6).
+local function bqSiteCallsLocalClosure(chunk, p, site, mayBeLocal, cache)
+	local pcs = bqLocalCallPcsOf(chunk, p, mayBeLocal, cache)
+	if pcs == EMPTY_LIST then
 		return false
 	end
-	local info = bqPlainInfoOf(chunk, p)
-	local defPc = info.defs[r]
-	if not defPc or defPc >= pc then
-		return false
+	local pc = site.pc
+	while pc < site.endpc do
+		if pcs[pc] then
+			return true
+		end
+		local j = p.origCode[pc]
+		if not j then
+			break
+		end
+		pc += j.size
 	end
-	return defPc < info.entryEnd or (info.blockOf[defPc] ~= nil and info.blockOf[defPc] == info.blockOf[pc])
-end
-
--- Per-opcode interval indexes for split-return (sourceEnd(F), upperEnd(F)] spans, sorted by start with skip pointers.
-local function bqSplitIndexesByOp(chunk, splitProtos, parents)
-	local byStart = {}
-	for id = 0, #chunk.protos do
-		local G = chunk.protos[id]
-		if G ~= chunk.main then
-			table.insert(byStart, G.linedefined)
-		end
-	end
-	table.sort(byStart)
-	-- Cache each parent proto's sorted list of line-starting instructions for O(log N) upperEnd(F) tightening:
-	-- for a leaf proto F (#F.p == 0, no CALL in F.origCode), any instruction in parent P at line L > sourceEnd(F)
-	-- that starts a new line run (prevLine ~= L), has an opcode outside F's own ops and split ops, and is not
-	-- RETURN/MOVE/PREPVARARGS/LOAD*/jump cannot come from an inlined copy of F, so endLine(F) <= L.
-	-- Scan is bounded to at most 8 events per parent per proto so pathological chunks remain O(N log N).
-	local parentLineCache = {}
-	local function parentLineEvents(P)
-		local ev = parentLineCache[P]
-		if ev then
-			return ev
-		end
-		ev = {}
-		local prevLine = nil
-		for pc = 0, P.sizecode - 1 do
-			local j = P.origCode[pc]
-			if not j then
-				continue
-			end
-			local op = j.op
-			local line = P.lines[pc]
-			if line and line ~= prevLine then
-				prevLine = line
-				if op ~= OP.RETURN and op ~= OP.MOVE and op ~= OP.PREPVARARGS
-					and not BQ_SPLIT_LOAD_OP[op] and jumpTarget(j) == nil then
-					table.insert(ev, { line = line, op = op })
-				end
-			else
-				prevLine = line
-			end
-		end
-		table.sort(ev, function(a, b)
-			return a.line < b.line
-		end)
-		parentLineCache[P] = ev
-		return ev
-	end
-	local nStart, byOp = #byStart, {}
-	for _, sp in splitProtos do
-		-- Every proto with linedefined > sourceEnd(F) is strictly outside F (ancestors start <= F, descendants end <= sourceEnd(F)).
-		local lo, hi, idx = 1, nStart, nStart + 1
-		while lo <= hi do
-			local mid = (lo + hi) // 2
-			if byStart[mid] > sp.last then
-				idx, hi = mid, mid - 1
-			else
-				lo = mid + 1
-			end
-		end
-		local upper = if idx <= nStart then byStart[idx] else math.huge
-		local F = sp.F
-		if #F.p == 0 then
-			local fOps, fHasCall = {}, false
-			for _, fi in F.origCode do
-				if fi.op == OP.CALL then
-					fHasCall = true
-					break
-				end
-				fOps[fi.op] = true
-			end
-			if not fHasCall then
-				for _, P in parents[F.id] or EMPTY_LIST do
-					if P.lines then
-						local ev = parentLineEvents(P)
-						-- Binary search for first event with line > sp.last.
-						local elo, ehi, eidx = 1, #ev, #ev + 1
-						while elo <= ehi do
-							local mid = (elo + ehi) // 2
-							if ev[mid].line > sp.last then
-								eidx, ehi = mid, mid - 1
-							else
-								elo = mid + 1
-							end
-						end
-						local stop = math.min(#ev, eidx + 7)
-						while eidx <= stop do
-							local e = ev[eidx]
-							if e.line >= upper then
-								break
-							end
-							if not fOps[e.op] and not sp.ops[e.op] then
-								upper = e.line
-								break
-							end
-							eidx += 1
-						end
-					end
-				end
-			end
-		end
-		if upper > sp.last then
-			for op, mode in sp.ops do
-				local list = byOp[op]
-				if not list then
-					list = {}
-					byOp[op] = list
-				end
-				table.insert(list, { F = F, id = F.id, s = sp.last + 1, e = upper, mode = mode, pureGetter = sp.pureGetter })
-			end
-		end
-	end
-	for _, list in byOp do
-		table.sort(list, function(a, b)
-			if a.s ~= b.s then
-				return a.s < b.s
-			end
-			return a.id < b.id
-		end)
-		for k, iv in list do
-			local j = k - 1
-			while j > 0 and list[j].e < iv.s do
-				j = list[j].skip or 0
-			end
-			iv.skip = if j > 0 then j else nil
-		end
-	end
-	return byOp
+	return false
 end
 
 -- T: the caller's conditional jump at exactly site.endpc keeps the inlined callee's last line (Luau sets no new line
@@ -2780,7 +2324,7 @@ end
 
 -- v16k deinline2 BQ4.1: unmatched/specialized inline bodies also make a partially restored chunk unsafe.
 local function installInlineCoverage(chunk)
-	local parents, parentSet, byLine, ancestorCache = {}, {}, {}, {}
+	local parents, byLine, ancestorCache = {}, {}, {}
 	local function sourceEnd(p)
 		if p.diMaxLine ~= nil then
 			return p.diMaxLine
@@ -2809,8 +2353,6 @@ local function installInlineCoverage(chunk)
 		for _, child in par.p do
 			parents[child] = parents[child] or {}
 			table.insert(parents[child], par)
-			parentSet[child] = parentSet[child] or {}
-			parentSet[child][par] = true
 		end
 	end
 	local function ancestorsOf(p)
@@ -2865,25 +2407,6 @@ local function installInlineCoverage(chunk)
 		end
 		return set
 	end
-	-- True iff proto F is in lexical scope inside p (descendant reachable without crossing a vararg proto,
-	-- or earlier sibling of an ancestor of p).
-	local function visibleIn(p, F)
-		if inlinableAncestorsOf(F)[p] then
-			return true
-		end
-		local fParents = parentSet[F.id]
-		if not fParents then
-			return false
-		end
-		for _, anc in ancestorsOf(p)._list do
-			for _, par in parents[anc.id] or EMPTY_LIST do
-				if fParents[par] and F.linedefined <= anc.linedefined then
-					return true
-				end
-			end
-		end
-		return false
-	end
 	local ownerIndex = nil
 	local function ownersOf(line)
 		local owners = byLine[line]
@@ -2915,7 +2438,7 @@ local function installInlineCoverage(chunk)
 				return false
 			end
 		end
-		local tailsByProto, coveredByProto = {}, {}
+		local tailsByProto = {}
 		for id = 0, #chunk.protos do
 			local p = chunk.protos[id]
 			local ancestors, covered, tails = ancestorsOf(p), {}, {}
@@ -2927,7 +2450,7 @@ local function installInlineCoverage(chunk)
 				bqInlineTail(chunk, p, site, sourceEnd, tails) -- #192 T: the consumer after an inline body
 			end
 			if chunk.inlineCallers[id] then
-				tailsByProto[id], coveredByProto[id] = tails, covered
+				tailsByProto[id] = tails
 			end
 			local created, createdReg = nil, nil
 			for pc = 0, p.sizecode - 1 do
@@ -3049,6 +2572,7 @@ local function installInlineCoverage(chunk)
 			end
 		end
 		if paramWrappers or calDesc then
+			local localCallCache = {}
 			local function visibleWrapper(p, ancestors, callee, descMap, sibs)
 				local d = descMap[p]
 				if d then
@@ -3103,243 +2627,23 @@ local function installInlineCoverage(chunk)
 								end
 								local lv = if siteLive == true then true else siteLive[site.pc]
 								if lv == true or lv == cid or (type(lv) == "table" and lv[cid]) then
-									chunk.inlineGap = { caller = id, pc = site.pc, line = p.lines[site.pc] or 0, owner = wid, pass = 2 }
-									return false
+									if not bqSiteCallsLocalClosure(chunk, p, site, mayBeLocal, localCallCache) then
+										chunk.inlineGap = { caller = id, pc = site.pc, line = p.lines[site.pc] or 0, owner = wid, pass = 2 }
+										return false
+									end
 								end
 							end
 						end
 					end
 					if calDesc and calDesc[cid] and not (seenDirect and seenDirect[cid]) then
-						seenDirect = seenDirect or {}
-						seenDirect[cid] = true
 						local wid = visibleWrapper(p, ancestors, callee, calDesc[cid], calSibs[cid])
-						if wid then
+						if wid and not bqSiteCallsLocalClosure(chunk, p, site, mayBeLocal, localCallCache) then
 							chunk.inlineGap = { caller = id, pc = site.pc, line = p.lines[site.pc] or 0, owner = wid, pass = 2 }
 							return false
 						end
-					end
-				end
-			end
-		end
-		-- Pass 3: catch specialized inlined copies of split multi-line return expressions whose ops land past sourceEnd(F).
-		local hasLargeK = false
-		for id = 0, #chunk.protos do
-			local p = chunk.protos[id]
-			if p.k and p.k[256] ~= nil then
-				hasLargeK = true
-				break
-			end
-		end
-		local splitProtos = nil
-		for id = 0, #chunk.protos do
-			local F = chunk.protos[id]
-			if F ~= chunk.main and not F.isvararg and mayBeLocal(F) then
-				local last = sourceEnd(F)
-				local ops, pureGetter = bqSplitTailOps(F, last, hasLargeK)
-				if ops then
-					splitProtos = splitProtos or {}
-					table.insert(splitProtos, { F = F, last = last, ops = ops, pureGetter = pureGetter })
-				end
-			end
-		end
-		if splitProtos then
-			local byOp = bqSplitIndexesByOp(chunk, splitProtos, parents)
-			if next(byOp) then
-				-- Cap total split-candidate visits to keep Pass 3 strictly linear even on pathological
-				-- overlapping/non-lexical line metadata (fail closed conservatively when exceeded).
-				local splitBudget = 0
-				for id = 0, #chunk.protos do
-					splitBudget += chunk.protos[id].sizecode
-				end
-				splitBudget = math.max(256, splitBudget * 4)
-				local splitCache = {}
-				local function splitOwnersAt(op, line)
-					local list = byOp[op]
-					if not list then
-						return nil
-					end
-					local row = splitCache[op]
-					if not row then
-						row = {}
-						splitCache[op] = row
-					end
-					local cached = row[line]
-					if cached ~= nil then
-						return cached or nil
-					end
-					local lo, hi, k = 1, #list, nil
-					while lo <= hi do
-						local mid = (lo + hi) // 2
-						if list[mid].s <= line then
-							k, lo = mid, mid + 1
-						else
-							hi = mid - 1
-						end
-					end
-					local found = nil
-					while k do
-						local iv = list[k]
-						if iv.e < line then
-							break -- iv.e is nondecreasing with sorted s, so no earlier interval can reach line
-						end
-						splitBudget -= 1
-						if splitBudget < 0 then
-							return "budget" -- budget exceeded: fail closed conservatively
-						end
-						found = found or {}
-						table.insert(found, iv)
-						k = iv.skip
-					end
-					row[line] = found or false
-					return found
-				end
-				for id = 0, #chunk.protos do
-					local p = chunk.protos[id]
-					local pLargeK = p.k ~= nil and p.k[256] ~= nil
-					local ancestors = ancestorsOf(p)
-					local covered, tails = coveredByProto[id], tailsByProto[id]
-					-- O(sizecode) single-pass forward operand provenance per straight-line same-line segment:
-					-- loadFed[r]   = true iff r's current value was produced by any constant LOAD* chain on curLine;
-					-- nonNumFed[r] = true iff r's current value was produced by a non-numeric constant LOAD* chain
-					--                (LOADB, LOADNIL, or non-number LOADK/LOADKX) on curLine;
-					-- moveFed[r]   = true iff r's current value was produced by a LOAD* or MOVE chain on curLine.
-					local jumpTargets = {}
-					for jpc, ji in p.origCode do
-						local jt = jumpTarget(ji)
-						if jt ~= nil then
-							jumpTargets[jt] = true
-						end
-					end
-					local loadFed, nonNumFed, moveFed, curLine = {}, {}, {}, nil
-					local function resetFeed()
-						if next(loadFed) ~= nil then
-							loadFed = {}
-						end
-						if next(nonNumFed) ~= nil then
-							nonNumFed = {}
-						end
-						if next(moveFed) ~= nil then
-							moveFed = {}
-						end
-					end
-					for pc = 0, p.sizecode - 1 do
-						local i = p.origCode[pc]
-						if not i then
-							continue
-						end
-						local op = i.op
-						local line = p.lines[pc]
-						if line ~= curLine or jumpTargets[pc] then
-							resetFeed()
-							curLine = line
-						end
-						local hasLoad, hasNonNum, hasMove = false, false, false
-						if op ~= OP.RETURN and op ~= OP.PREPVARARGS
-							and (next(loadFed) ~= nil or next(moveFed) ~= nil) then
-							for _, r in (readsWrites(i)) do
-								if nonNumFed[r] then
-									hasLoad, hasNonNum, hasMove = true, true, true
-									break
-								elseif loadFed[r] then
-									hasLoad, hasMove = true, true
-								elseif moveFed[r] then
-									hasMove = true
-								end
-							end
-						end
-						if op ~= OP.RETURN and op ~= OP.PREPVARARGS and byOp[op] then
-							local cands = splitOwnersAt(op, line)
-							if cands == "budget" then
-								chunk.inlineGap = { caller = id, pc = pc, line = line, owner = id, pass = 3, budget = true }
-								return false
-							elseif cands then
-								local cov, tail = covered and covered[pc], tails and tails[pc]
-								local plainTbl = nil
-								for _, iv in cands do
-									splitBudget -= 1
-									if splitBudget < 0 then
-										chunk.inlineGap = { caller = id, pc = pc, line = line, owner = iv.F.id, pass = 3, budget = true }
-										return false
-									end
-									local F = iv.F
-									if F ~= p and not ancestors[F] and visibleIn(p, F)
-										and cov ~= F and tail ~= F and not bqBoundaryExempt(p, pc, F) then
-										local mode = iv.mode
-										local match = false
-										if mode == "idx" then
-											-- Pure `return t[k]` specialized to GETTABLEKS/GETTABLEN on a provably plain
-											-- non-escaping NEWTABLE/DUPTABLE cannot invoke __index or throw, so it cannot
-											-- observe or alter call-frame depth.
-											if iv.pureGetter then
-												if plainTbl == nil then
-													plainTbl = bqIsPlainTableAt(chunk, p, i.b, pc)
-												end
-												match = not plainTbl
-											else
-												match = true
-											end
-										elseif mode == "load" then
-											match = hasLoad
-										elseif mode == "nonnum" then
-											match = hasNonNum
-										elseif mode == "spill" then
-											match = pLargeK and hasLoad
-										else -- mode == "move"
-											match = hasMove
-										end
-										if match then
-											chunk.inlineGap = { caller = id, pc = pc, line = line, owner = F.id, pass = 3 }
-											return false
-										end
-									end
-								end
-							end
-						end
-						-- Advance forward same-line provenance (read-before-write already captured in hasLoad/hasNonNum/hasMove).
-						if jumpTarget(i) ~= nil or op == OP.RETURN or op == OP.CALL then
-							resetFeed()
-						elseif BQ_SPLIT_LOAD_OP[op] then
-							loadFed[i.a], moveFed[i.a] = true, true
-							local isNum = op == OP.LOADN
-							if not isNum and (op == OP.LOADK or op == OP.LOADKX) then
-								local k = p.k[if op == OP.LOADK then i.d else i.aux]
-								isNum = k ~= nil and k.type == "number"
-							end
-							nonNumFed[i.a] = if isNum then nil else true
-						elseif op == OP.MOVE then
-							loadFed[i.a] = if hasLoad then true else nil
-							nonNumFed[i.a] = if hasNonNum then true else nil
-							moveFed[i.a] = true
-						elseif op == OP.GETVARARGS and i.b == 0 then
-							for r in loadFed do
-								if r >= i.a then
-									loadFed[r] = nil
-								end
-							end
-							for r in nonNumFed do
-								if r >= i.a then
-									nonNumFed[r] = nil
-								end
-							end
-							for r in moveFed do
-								if r >= i.a then
-									moveFed[r] = nil
-								end
-							end
-						else
-							local lo, hi = writeRange(i)
-							if lo and hi >= lo then
-								for r = lo, hi do
-									loadFed[r] = nil
-									nonNumFed[r] = nil
-									moveFed[r] = nil
-								end
-								if lo == hi and (hasLoad or hasNonNum or hasMove) then
-									loadFed[lo] = if hasLoad then true else nil
-									nonNumFed[lo] = if hasNonNum then true else nil
-									moveFed[lo] = if hasMove then true else nil
-								end
-							end
+						if not wid then
+							seenDirect = seenDirect or {}
+							seenDirect[cid] = true
 						end
 					end
 				end
@@ -3434,6 +2738,96 @@ local function installUpFunc(chunk, creators, wcount, closuresOf, idOf)
 	end
 	chunk.upFunc = function(Q, u)
 		return upFunc(Q, u, 0)
+	end
+	-- Local-closure resolver for upvalue u of Q even when the parent register was earlier used as a temp
+	-- (e.g. NEWTABLE temp in R4 before DUPCLOSURE R4 weight, where wcount[X][4] > 1 so upFunc returns nil).
+	-- Checks closuresOf[X][r] with dominatesCreation + keepsValueFrom (handling intervening branches/loops),
+	-- with a straight-line backward fallback for MOVE/GETUPVAL aliases; memoized per (Q, u).
+	local upLocalCache = {}
+	local function upLocalClosure(Q, u, depth)
+		local qRow = upLocalCache[Q]
+		if qRow then
+			local cached = qRow[u]
+			if cached ~= nil then
+				return if cached == false then nil else cached, false
+			end
+		end
+		if depth > 8 then
+			return nil, true
+		end
+		local res, capped = nil, false
+		local cr = creators[idOf[Q]]
+		if cr and #cr == 1 then
+			local X, cap, cpc = cr[1].X, cr[1].caps[u + 1], cr[1].pc
+			if cap then
+				if cap.a == 2 then
+					res, capped = upLocalClosure(X, cap.b, depth + 1)
+				elseif cap.a == 0 then
+					local r = cap.b
+					for _, defPc in (closuresOf[X] and closuresOf[X][r]) or EMPTY_LIST do
+						local i = X.origCode[defPc]
+						if i and (i.op == OP.NEWCLOSURE or i.op == OP.DUPCLOSURE) and i.a == r
+							and dominatesCreation(X, defPc, cpc) and keepsValueFrom(X, defPc, r) then
+							local pid = if i.op == OP.NEWCLOSURE then X.p[i.d] else (X.k[i.d] and X.k[i.d].proto)
+							res = pid and chunk.protos[pid]
+							break
+						end
+					end
+					if not res then
+						local cur = cpc
+						while cur > 0 do
+							if bqJumpsInto(X, cur, 0, 0) then
+								break
+							end
+							local prev = nil
+							for back = 1, 4 do
+								local pi = X.origCode[cur - back]
+								if pi and pi.pc + pi.size == cur then
+									prev = cur - back
+									break
+								end
+							end
+							if not prev then
+								break
+							end
+							local pi = X.origCode[prev]
+							if not pi or jumpTarget(pi) ~= nil or pi.op == OP.RETURN then
+								break
+							end
+							if pi.op == OP.MOVE and pi.a == r then
+								r = pi.b
+							elseif pi.op == OP.GETUPVAL and pi.a == r then
+								res, capped = upLocalClosure(X, pi.b, depth + 1)
+								break
+							elseif (pi.op == OP.NEWCLOSURE or pi.op == OP.DUPCLOSURE) and pi.a == r then
+								local pid = if pi.op == OP.NEWCLOSURE then X.p[pi.d] else (X.k[pi.d] and X.k[pi.d].proto)
+								res = pid and chunk.protos[pid]
+								break
+							elseif pi.op == OP.CALL and r >= pi.a then
+								break
+							else
+								local lo, hi = writeRange(pi)
+								if lo and r >= lo and r <= hi then
+									break
+								end
+							end
+							cur = prev
+						end
+					end
+				end
+			end
+		end
+		if not capped then
+			if not qRow then
+				qRow = {}
+				upLocalCache[Q] = qRow
+			end
+			qRow[u] = res or false
+		end
+		return res, capped
+	end
+	chunk.upLocalClosure = function(Q, u)
+		return (upLocalClosure(Q, u, 0))
 	end
 	-- Sound reaching-definitions analysis for BQ4.1 Pass 2 (`upValueProtos` and `siteLiveProtos`): returns the set
 	-- of inlinable local-function proto IDs that can reach upvalue u of Q across all creation sites of Q (or live
@@ -4233,9 +3627,11 @@ local function installUpFunc(chunk, creators, wcount, closuresOf, idOf)
 	-- when the argument is an immutable local in X (assigned == false), which occupies a fixed stack slot reg(f)
 	-- below regtop throughout the call: reg(f) holds callee at site.pc and is never overwritten by [site.pc, site.endpc).
 	-- Note: `local a = apply; local q = apply(weight, x)` and `local a = apply; local q = unrelated(a, weight, x)`
-	-- compile to byte-identical 686-byte O2g1 bytecode (with O1 depths 8 vs 9), so BQ4.1 refuses de-inlining
-	-- rather than guessing whether `unrelated` wrapped `apply`. (Preserving the shared O2 depth 7 under the
-	-- no-inline fallback is a separate printer-side indirect-call issue tracked outside BQ4.1.)
+	-- compile to byte-identical 686-byte O2g1 bytecode (O2 depth 7, O1 depths 8 vs 9). For sites containing an
+	-- uninlined CALL to an inlinable local closure (`bqSiteCallsLocalClosure`), Pass 2 retains the restoration
+	-- because the current no-inline fallback prints `weight(x)` directly, which O2 re-inlines (breaking same-config
+	-- O2 depth 7 -> 6 on both twins). Non-pure wrappers (e.g. `fn(a, b) + 8`, `print(...)`) are excluded by
+	-- `bqParamCallForcesLine` because Pass 1 already catches their emitted work.
 	chunk.siteLiveProtos = function(X, sites)
 		local siteMap, siteWritten = {}, {}
 		for _, site in sites do
