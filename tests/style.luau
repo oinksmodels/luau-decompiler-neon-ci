@@ -5885,3 +5885,50 @@ for _,v in out do
   print(table.concat(keys,","))
  end
 end
+
+--== S272V_v13_suffix_path_order_qj
+-- v17.1 D1 (v12 review S1): on the suffix path (an outer `t` makes the `t2` local's split unknown, Printer.mayBeTaken),
+-- the suffix-only keys of a closure are visited in store order and the latest is bracketed.
+--@ configs: O1g2 O2g2
+--@ present: t2["j"] = 4
+--@ present: t2.q = 3
+local t=0
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ end
+ local t2={}
+ out[#out+1]=function() t2["q"]=3 t2["j"]=4 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+print(t)
+
+--== S272V_v13_suffix_path_order_jq
+-- v17.1 D1 (v12 review S1): as S272V_v13_suffix_path_order_qj, stores reversed.
+--@ configs: O1g2 O2g2
+--@ present: t2["q"] = 4
+--@ present: t2.j = 3
+local t=0
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ end
+ local t2={}
+ out[#out+1]=function() t2["j"]=3 t2["q"]=4 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+print(t)
