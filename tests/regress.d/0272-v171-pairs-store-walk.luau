@@ -4249,3 +4249,764 @@ for self=1,2 do
  out[#out+1]=o
 end
 print(#t,rawlen(t),#out)
+
+--== R272V_v18_N17_W1_mid_local_self_for_self2
+-- v18 (v17 reviews): exact printed bindings (Printer.shapeDry).
+local t = {}
+rawset(t, 2, true)
+local out = {}
+local function mid()
+    local self = 99
+    print(self)
+    for self = 1, 2 do
+        print(self)
+        local idx = self
+        local o = {}
+        function o:put()
+            t.name = 1
+            t[idx] = 1
+        end
+        out[#out + 1] = o
+    end
+    print(self)
+end
+mid()
+print(#t, rawlen(t), #out)
+
+--== R272V_v18_N17_W2_method_mid_for_self2
+-- v18 (v17 reviews): exact printed bindings (Printer.shapeDry).
+local t = {}
+rawset(t, 2, true)
+local M, out = {}, {}
+function M:mid()
+    print(self)
+    t.name = 1
+    for self = 1, 2 do
+        print(self)
+        local idx = self
+        local o = {}
+        function o:put() t[idx] = 1 end
+        out[#out + 1] = o
+    end
+end
+M:mid()
+print(#t, rawlen(t), #out)
+
+--== R272V_v18_N17_W3_outer_self_mid_for_self2
+-- v18 (v17 reviews): exact printed bindings (Printer.shapeDry).
+local self = 99
+print(self)
+local t = {}
+rawset(t, 2, true)
+local out = {}
+local function mid()
+    t.name = 1
+    for self = 1, 2 do
+        print(self)
+        local idx = self
+        local o = {}
+        function o:put() t[idx] = 1 end
+        out[#out + 1] = o
+    end
+end
+mid()
+print(#t, rawlen(t), #out, self)
+
+--== R272V_v18_N17_W4_global_self_mid_for_self2
+-- v18 (v17 reviews): exact printed bindings (Printer.shapeDry).
+local function unrelated() return self end
+local t = {}
+rawset(t, 2, true)
+local out = {}
+local function mid()
+    t.name = 1
+    for self = 1, 2 do
+        print(self)
+        local idx = self
+        local o = {}
+        function o:put() t[idx] = 1 end
+        out[#out + 1] = o
+    end
+end
+mid()
+print(#t, rawlen(t), #out, type(unrelated))
+
+--== R272V_v18_N17_W5_reused_reg_for_i
+-- v18 (v17 reviews): exact printed bindings (Printer.shapeDry).
+local t = {}
+rawset(t, 2, true)
+local out = {}
+local function mid()
+    do
+        local a, b, self = 1, 2, 3
+        print(a, b, self)
+    end
+    t.name = 1
+    for i = 1, 2 do
+        print(i)
+        local idx = i
+        local o = {}
+        function o:put() t[idx] = 1 end
+        out[#out + 1] = o
+    end
+end
+mid()
+print(#t, rawlen(t), #out)
+
+--== R272V_v18_N17_W6_table_self_false_veto_self2
+-- v18 (v17 reviews): exact printed bindings (Printer.shapeDry).
+local self = {}
+if false then self[1] = 1 self[2] = 2 end
+rawset(self, 2, true)
+local outer = self
+local out = {}
+local function mid()
+    for self = 1, 2 do
+        print(self)
+        local _ = self
+        local o = {}
+        function o:put()
+            print(_)
+            outer[1] = 1
+            outer[2] = 2
+        end
+        out[#out + 1] = o
+    end
+end
+mid()
+print(#self, rawlen(self), #out)
+
+--== R272V_v18_A17_B1_w1_idx_loop
+-- v18 (v17 reviews): exact printed bindings (Printer.shapeDry).
+local t={}
+rawset(t,2,true)
+local function mid()
+ for self=1,2 do
+  local idx=self
+  local o={}
+  function o:put() t.a=1 t[idx]=1 end
+  print(o)
+ end
+end
+print(#t,rawlen(t),type(mid))
+
+--== R272V_v18_A17_B1_w2_self2_loop
+-- v18 (v17 reviews): exact printed bindings (Printer.shapeDry).
+local t={}
+rawset(t,2,true)
+local function mid(self)
+ for self=1,2 do
+  print(self)
+  local idx=self
+  local o={}
+  function o:put() t.a=1 t[idx]=1 end
+  print(o)
+ end
+end
+print(#t,rawlen(t),type(mid))
+
+--== R272V_v18_A17_B1_w3_veto
+-- v18 (v17 reviews): exact printed bindings (Printer.shapeDry).
+local self={}
+if false then self[1]=1 self[2]=2 end
+rawset(self,2,true)
+local outer=self
+local function mid()
+ for self=1,2 do
+  print(self)
+  local _=self
+  local o={}
+  function o:put() outer[1]=1 outer[2]=2 print(_) end
+  print(o)
+ end
+end
+print(#self,rawlen(self),type(mid))
+
+--== R272V_v18_A17_B1_true_self_alias_control
+-- v18 (v17 reviews): exact printed bindings (Printer.shapeDry).
+local t={}
+rawset(t,2,true)
+local function mid()
+ for self=1,2 do
+  print(self)
+  local idx=self
+  local o={}
+  function o:put() t.a=1 t[idx]=1 end
+  print(o)
+ end
+end
+print(#t,rawlen(t),type(mid))
+
+--== R272V_v18_A17_B2_buffered_t10
+-- v18 (v17 reviews): exact printed bindings (Printer.shapeDry).
+local t={}
+print(#t)
+t.type=1 t.kind=2 t.label=3
+if missing then
+ local function helper(x) x[10]=1 return 7 end
+ local u={id=missing,tag=helper(t),[2]=9} print(u.tag)
+end
+for k in pairs(t) do print(k) end
+
+--== R272V_v18_A17_B2_buffered_missing
+-- v18 (v17 reviews): exact printed bindings (Printer.shapeDry).
+local t={}
+print(#t)
+t.type=1 t.kind=2 t.label=3
+if missing then
+ local function helper(x) x[missing]=1 return 7 end
+ local u={id=missing,tag=helper(t),[2]=9} print(u.tag)
+end
+for k in pairs(t) do print(k) end
+
+--== R272V_v18_A17_B2_claimed_buffered
+-- v18 (v17 reviews): exact printed bindings (Printer.shapeDry).
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ if false then t[1]=1 t[2]=2 end
+ rawset(t,2,true)
+ end
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ if j==9 then
+  local function helper(x) x[10]=1 return 7 end
+  local u={id=missing,tag=helper(t),[2]=9} print(u.tag)
+ end
+end
+print(#out[1],rawlen(out[1]))
+for k in pairs(out[2]) do print(k) end
+
+--== R272V_v18_N17_W7_table_self_false_veto_for_i
+-- v18 (v17 reviews): exact printed bindings (Printer.shapeDry).
+local self = {}
+if false then self[1] = 1 self[2] = 2 end
+rawset(self, 2, true)
+local outer = self
+local out = {}
+local function mid()
+    do local self = 5 print(self) end
+    for i = 1, 2 do
+        print(i)
+        local _ = i
+        local o = {}
+        function o:put()
+            print(_)
+            outer[1] = 1
+            outer[2] = 2
+        end
+        out[#out + 1] = o
+    end
+end
+mid()
+print(#self, rawlen(self), #out)
+
+--== R272V_v18_N17_W8_nested_for_self_false_veto
+-- v18 (v17 reviews): exact printed bindings (Printer.shapeDry).
+local t = {}
+if false then t[1] = 1 t[2] = 2 end
+rawset(t, 2, true)
+local out = {}
+local function mid()
+    for self = 1, 2 do
+        print(self)
+        local a = self
+        for self = 1, 3 do
+            print(self)
+            local _ = self
+            local o = {}
+            function o:put()
+                print(_)
+                t[a] = 1
+            end
+            out[#out + 1] = o
+        end
+    end
+end
+mid()
+print(#t, rawlen(t), #out)
+
+--== R272V_v18_A18_nested_true_self_loop_alias
+-- v18 (v17 reviews): exact printed bindings (Printer.shapeDry).
+local t = {}
+if false then t[1] = 1 t[2] = 2 end
+rawset(t, 2, true)
+local out = {}
+local function mid()
+    for self = 1, 2 do
+        print(self)
+        local idx = self
+        local o = {}
+        function o:put()
+            t.name = 1
+            t[idx] = 1
+        end
+        out[#out + 1] = o
+    end
+end
+mid()
+print(#t, rawlen(t), #out)
+
+--== R272V_v18_H_nested_self_loop_hash_only
+-- v18: a nested loop that may print `self`, hash-only (no padding).
+local t = {}
+local out = {}
+local function mid()
+    for self = 1, 2 do
+        print(self)
+        local idx = self
+        local o = {}
+        function o:put()
+            t.name = idx
+            t.kind = 1
+        end
+        out[#out + 1] = o
+    end
+end
+mid()
+t.type = 1
+for k in pairs(t) do print(k) end
+print(#out)
+
+--== R272V_v18_S_BUG2_alias_self_a
+-- v18: a dead `self` debug local in a nested function does not name its loop (Printer:childDry).
+local t = {}
+if false then t[1] = 1 t[2] = 2 end
+rawset(t, 2, true)
+local out = {}
+local function mid(a)
+    print(a)
+    local self = a
+    for self = 1, 2 do
+        print(self)
+        local idx = self
+        local o = {}
+        function o:put() t[idx] = 1 end
+        out[#out + 1] = o
+    end
+    print(self)
+end
+mid(99)
+print(#t, rawlen(t), #out)
+
+--== R272V_v18_AV13_B3a_popped_if_scope
+-- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+if tonumber("0") then local t={} print(t) end
+-- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ end
+ local t2={}
+ out[#out+1]=function() t2.q=3 t2.j=4 end
+end
+for _,v in out do if type(v)=="table" then local keys={} for k in pairs(v) do keys[#keys+1]=tostring(k) end print(table.concat(keys,","),#v,rawlen(v)) end end
+
+--== R272V_v18_AV13_B3b_discard_underscore
+-- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local _=math.abs(3)
+-- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+local out={}
+for j=1,2 do
+ do local v={}
+ out[#out+1]=v
+ v.type=1 v.kind=2 v.label=3
+ end
+ local v2={}
+ out[#out+1]=function() v2.q=3 v2.j=4 end
+end
+for _,v in out do if type(v)=="table" then local keys={} for k in pairs(v) do keys[#keys+1]=tostring(k) end print(table.concat(keys,","),#v,rawlen(v)) end end
+
+--== R272V_v18_NV13_B1_W2_hash
+-- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out = {}
+local function run(x)
+	for j = 1, 2 do
+		do
+			local a = x + j
+			local t = {}
+			out[#out + 1] = t
+			t.type = 1 t.kind = 2 t.label = 3
+			out[#out + 1] = a
+		end
+		if j == 9 then
+			do
+				local u = x + j
+				out[#out + 1] = function() u += 1 return u end
+			end
+			local d = x + 1
+			local other = x + 2
+			out[#out + 1] = d + other
+			return
+		end
+		local pad = x + 3
+		local t = {}
+		out[#out + 1] = function() t.q = 3 t.j = 4 return pad end
+	end
+end
+run(1)
+for _, v in out do if type(v) == "table" then local ks = {} for k in pairs(v) do ks[#ks+1] = tostring(k) end print(table.concat(ks, ","), #v, rawlen(v)) end end
+
+--== R272V_v15_A_B4_joined_call_results
+-- Forced fails O1g2, O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out={} local a,b=1,2
+local d0,d1,d2,d3,d4,d5,d6,d7,d8,d9,d10,d11,d12,d13,d14,d15,d16,d17,d18,d19,d20,d21,d22,d23,d24,d25,d26,d27,d28,d29,d30,d31,d32,d33,d34,d35,d36,d37,d38,d39,d40,d41,d42,d43,d44,d45,d46,d47,d48,d49,d50,d51,d52,d53,d54,d55,d56,d57,d58,d59,d60,d61,d62,d63,d64,d65,d66,d67,d68,d69,d70,d71,d72,d73,d74,d75,d76,d77,d78,d79,d80,d81,d82,d83,d84,d85,d86,d87,d88,d89,d90,d91,d92,d93,d94,d95,d96,d97,d98,d99,d100,d101,d102,d103,d104,d105,d106,d107,d108,d109,d110,d111,d112,d113,d114,d115,d116,d117,d118,d119,d120,d121,d122,d123,d124,d125,d126,d127,d128,d129,d130,d131,d132,d133,d134,d135,d136,d137,d138,d139,d140,d141,d142,d143,d144,d145,d146,d147,d148,d149,d150,d151,d152,d153,d154,d155,d156,d157,d158,d159,d160,d161,d162,d163,d164,d165,d166,d167,d168,d169,d170,d171,d172,d173,d174,d175,d176,d177,d178,d179,d180,d181,d182,d183,d184,d185,d186,d187,d188,d189,d190,d191,d192,d193,d194
+do
+ local t={}
+ out[1]=t
+ out[2]=function() return t end
+ t.type=1 t.kind=2 t.label=3
+end
+a,b=string.byte("abc",1,2)
+for k in pairs(out[1]) do print(k) end
+print(a,b)
+if missing then print(d0) print(d1) print(d2) print(d3) print(d4) print(d5) print(d6) print(d7) print(d8) print(d9) print(d10) print(d11) print(d12) print(d13) print(d14) print(d15) print(d16) print(d17) print(d18) print(d19) print(d20) print(d21) print(d22) print(d23) print(d24) print(d25) print(d26) print(d27) print(d28) print(d29) print(d30) print(d31) print(d32) print(d33) print(d34) print(d35) print(d36) print(d37) print(d38) print(d39) print(d40) print(d41) print(d42) print(d43) print(d44) print(d45) print(d46) print(d47) print(d48) print(d49) print(d50) print(d51) print(d52) print(d53) print(d54) print(d55) print(d56) print(d57) print(d58) print(d59) print(d60) print(d61) print(d62) print(d63) print(d64) print(d65) print(d66) print(d67) print(d68) print(d69) print(d70) print(d71) print(d72) print(d73) print(d74) print(d75) print(d76) print(d77) print(d78) print(d79) print(d80) print(d81) print(d82) print(d83) print(d84) print(d85) print(d86) print(d87) print(d88) print(d89) print(d90) print(d91) print(d92) print(d93) print(d94) print(d95) print(d96) print(d97) print(d98) print(d99) print(d100) print(d101) print(d102) print(d103) print(d104) print(d105) print(d106) print(d107) print(d108) print(d109) print(d110) print(d111) print(d112) print(d113) print(d114) print(d115) print(d116) print(d117) print(d118) print(d119) print(d120) print(d121) print(d122) print(d123) print(d124) print(d125) print(d126) print(d127) print(d128) print(d129) print(d130) print(d131) print(d132) print(d133) print(d134) print(d135) print(d136) print(d137) print(d138) print(d139) print(d140) print(d141) print(d142) print(d143) print(d144) print(d145) print(d146) print(d147) print(d148) print(d149) print(d150) print(d151) print(d152) print(d153) print(d154) print(d155) print(d156) print(d157) print(d158) print(d159) print(d160) print(d161) print(d162) print(d163) print(d164) print(d165) print(d166) print(d167) print(d168) print(d169) print(d170) print(d171) print(d172) print(d173) print(d174) print(d175) print(d176) print(d177) print(d178) print(d179) print(d180) print(d181) print(d182) print(d183) print(d184) print(d185) print(d186) print(d187) print(d188) print(d189) print(d190) print(d191) print(d192) print(d193) print(d194) end
+
+--== R272V_v16_A_B1_claimed_hash_layout
+-- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+-- Forced fails O1g0-O2g2 on cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ if false then t[1]=1 t[2]=2 end
+ rawset(t,2,true)
+ end
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ if j==9 then t["q"]=1 t["x"]=2 end
+end
+print(#out[1],rawlen(out[1]))
+for k in pairs(out[2]) do print(k) end
+
+--== R272V_v16_A_B1_claimed_hash_layout_closure
+-- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+-- Forced fails O1g0-O2g2 on cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ if false then t[1]=1 t[2]=2 end
+ rawset(t,2,true)
+ end
+ local t={}
+ out[#out+1]=function() return t end
+ t.type=1 t.kind=2 t.label=3
+ if j==9 then t["q"]=1 t["x"]=2 end
+end
+print(#out[1],rawlen(out[1]))
+for k in pairs(out[2]()) do print(k) end
+
+--== R272V_v16_A_B1_claimed_hash_hash
+-- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+-- Forced fails O1g0-O2g2 on cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+local t={} print(t)
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ if false then t.a=1 t.b=2 t.c=3 t.d=4 t.e=5 end
+ rawset(t,"a",true)
+ end
+ local t2={}
+ out[#out+1]=function() return t2 end
+ t2.type=1 t2.kind=2 t2.label=3
+ if j==9 then t2["q"]=1 t2["x"]=2 end
+end
+for k in pairs(out[2]()) do print(k) end
+
+--== R272V_v16_A_B1_claimed_hash_hash_nested
+-- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+-- Forced fails O1g0-O2g2 on cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+local t={} print(t)
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ if false then t.a=1 t.b=2 t.c=3 t.d=4 t.e=5 end
+ rawset(t,"a",true)
+ end
+ local t2={}
+ out[#out+1]=function() if j==9 then t2["q"]=1 t2["x"]=2 end return t2 end
+ t2.type=1 t2.kind=2 t2.label=3
+end
+for k in pairs(out[2]()) do print(k) end
+
+--== R272V_v17_A_B2_claimed_paren_array
+-- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+-- Forced fails O1g0-O2g2 on cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ if false then t[1]=1 t[2]=2 end
+ rawset(t,2,true)
+ end
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ if j==9 then t[(1)]=1 end
+end
+print(#out[1],rawlen(out[1]))
+for k in pairs(out[2]) do print(k) end
+
+--== R272V_v17_N_W3_padded_then_hash_paren
+-- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+-- Forced fails O1g0-O2g2 on cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+local out = {}
+for j = 1, 2 do
+    do
+        local t = {}
+        out[#out + 1] = t
+        if false then t[1] = 1 t[2] = 2 end
+        rawset(t, 2, true)
+    end
+    if j >= 1 then
+        local t = {}
+        out[#out + 1] = t
+        t.type = 1
+        t.kind = 2
+        t.label = 3
+        if j == 9 then t[(1)] = 1 end
+    end
+end
+print(#out[1], rawlen(out[1]))
+for k in pairs(out[2]) do print(k) end
+
+--== R272V_v17_N_W4_padded_then_hash_fornum_paren
+-- Forced fails O2g0, O2g1, O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+-- Forced fails O2g0, O2g1, O2g2 on cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+local out = {}
+for j = 1, 2 do
+    do
+        local t = {}
+        out[#out + 1] = t
+        if j == 9 then for i = 1, 2 do t[i] = i end end
+        rawset(t, 2, true)
+    end
+    local t = {}
+    out[#out + 1] = t
+    t.type = 1
+    t.kind = 2
+    t.label = 3
+    for i = 1, 2 do if j == 9 then t[(i)] = i end end
+end
+print(#out[1], rawlen(out[1]))
+for k in pairs(out[2]) do print(k) end
+
+--== R272V_v18_AV13_B3a_popped_if_scope_forced_sorted
+--@ modes: forced
+if tonumber("0") then local t={} print(t) end
+-- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ end
+ local t2={}
+ out[#out+1]=function() t2.q=3 t2.j=4 end
+end
+for _,v in out do if type(v)=="table" then local keys={} for k in pairs(v) do keys[#keys+1]=tostring(k) end table.sort(keys) print(table.concat(keys,","),#v,rawlen(v)) end end
+
+--== R272V_v18_AV13_B3b_discard_underscore_forced_sorted
+--@ modes: forced
+local _=math.abs(3)
+-- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
+local out={}
+for j=1,2 do
+ do local v={}
+ out[#out+1]=v
+ v.type=1 v.kind=2 v.label=3
+ end
+ local v2={}
+ out[#out+1]=function() v2.q=3 v2.j=4 end
+end
+for _,v in out do if type(v)=="table" then local keys={} for k in pairs(v) do keys[#keys+1]=tostring(k) end table.sort(keys) print(table.concat(keys,","),#v,rawlen(v)) end end
+
+--== R272V_v18_NV13_B1_W2_hash_forced_sorted
+--@ modes: forced
+local out = {}
+local function run(x)
+	for j = 1, 2 do
+		do
+			local a = x + j
+			local t = {}
+			out[#out + 1] = t
+			t.type = 1 t.kind = 2 t.label = 3
+			out[#out + 1] = a
+		end
+		if j == 9 then
+			do
+				local u = x + j
+				out[#out + 1] = function() u += 1 return u end
+			end
+			local d = x + 1
+			local other = x + 2
+			out[#out + 1] = d + other
+			return
+		end
+		local pad = x + 3
+		local t = {}
+		out[#out + 1] = function() t.q = 3 t.j = 4 return pad end
+	end
+end
+run(1)
+for _, v in out do if type(v) == "table" then local ks = {} for k in pairs(v) do ks[#ks+1] = tostring(k) end table.sort(ks) print(table.concat(ks, ","), #v, rawlen(v)) end end
+
+--== R272V_v15_A_B4_joined_call_results_forced_sorted
+--@ modes: forced
+local out={} local a,b=1,2
+local d0,d1,d2,d3,d4,d5,d6,d7,d8,d9,d10,d11,d12,d13,d14,d15,d16,d17,d18,d19,d20,d21,d22,d23,d24,d25,d26,d27,d28,d29,d30,d31,d32,d33,d34,d35,d36,d37,d38,d39,d40,d41,d42,d43,d44,d45,d46,d47,d48,d49,d50,d51,d52,d53,d54,d55,d56,d57,d58,d59,d60,d61,d62,d63,d64,d65,d66,d67,d68,d69,d70,d71,d72,d73,d74,d75,d76,d77,d78,d79,d80,d81,d82,d83,d84,d85,d86,d87,d88,d89,d90,d91,d92,d93,d94,d95,d96,d97,d98,d99,d100,d101,d102,d103,d104,d105,d106,d107,d108,d109,d110,d111,d112,d113,d114,d115,d116,d117,d118,d119,d120,d121,d122,d123,d124,d125,d126,d127,d128,d129,d130,d131,d132,d133,d134,d135,d136,d137,d138,d139,d140,d141,d142,d143,d144,d145,d146,d147,d148,d149,d150,d151,d152,d153,d154,d155,d156,d157,d158,d159,d160,d161,d162,d163,d164,d165,d166,d167,d168,d169,d170,d171,d172,d173,d174,d175,d176,d177,d178,d179,d180,d181,d182,d183,d184,d185,d186,d187,d188,d189,d190,d191,d192,d193,d194
+do
+ local t={}
+ out[1]=t
+ out[2]=function() return t end
+ t.type=1 t.kind=2 t.label=3
+end
+a,b=string.byte("abc",1,2)
+print(table.concat((function() local ks = {} for k in pairs(out[1]) do ks[#ks + 1] = k end table.sort(ks) return ks end)(), ","))
+print(a,b)
+if missing then print(d0) print(d1) print(d2) print(d3) print(d4) print(d5) print(d6) print(d7) print(d8) print(d9) print(d10) print(d11) print(d12) print(d13) print(d14) print(d15) print(d16) print(d17) print(d18) print(d19) print(d20) print(d21) print(d22) print(d23) print(d24) print(d25) print(d26) print(d27) print(d28) print(d29) print(d30) print(d31) print(d32) print(d33) print(d34) print(d35) print(d36) print(d37) print(d38) print(d39) print(d40) print(d41) print(d42) print(d43) print(d44) print(d45) print(d46) print(d47) print(d48) print(d49) print(d50) print(d51) print(d52) print(d53) print(d54) print(d55) print(d56) print(d57) print(d58) print(d59) print(d60) print(d61) print(d62) print(d63) print(d64) print(d65) print(d66) print(d67) print(d68) print(d69) print(d70) print(d71) print(d72) print(d73) print(d74) print(d75) print(d76) print(d77) print(d78) print(d79) print(d80) print(d81) print(d82) print(d83) print(d84) print(d85) print(d86) print(d87) print(d88) print(d89) print(d90) print(d91) print(d92) print(d93) print(d94) print(d95) print(d96) print(d97) print(d98) print(d99) print(d100) print(d101) print(d102) print(d103) print(d104) print(d105) print(d106) print(d107) print(d108) print(d109) print(d110) print(d111) print(d112) print(d113) print(d114) print(d115) print(d116) print(d117) print(d118) print(d119) print(d120) print(d121) print(d122) print(d123) print(d124) print(d125) print(d126) print(d127) print(d128) print(d129) print(d130) print(d131) print(d132) print(d133) print(d134) print(d135) print(d136) print(d137) print(d138) print(d139) print(d140) print(d141) print(d142) print(d143) print(d144) print(d145) print(d146) print(d147) print(d148) print(d149) print(d150) print(d151) print(d152) print(d153) print(d154) print(d155) print(d156) print(d157) print(d158) print(d159) print(d160) print(d161) print(d162) print(d163) print(d164) print(d165) print(d166) print(d167) print(d168) print(d169) print(d170) print(d171) print(d172) print(d173) print(d174) print(d175) print(d176) print(d177) print(d178) print(d179) print(d180) print(d181) print(d182) print(d183) print(d184) print(d185) print(d186) print(d187) print(d188) print(d189) print(d190) print(d191) print(d192) print(d193) print(d194) end
+
+--== R272V_v16_A_B1_claimed_hash_layout_forced_sorted
+--@ modes: forced
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ if false then t[1]=1 t[2]=2 end
+ rawset(t,2,true)
+ end
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ if j==9 then t["q"]=1 t["x"]=2 end
+end
+print(#out[1],rawlen(out[1]))
+local ks={} for k in pairs(out[2]) do ks[#ks+1]=k end table.sort(ks) for _,k in ks do print(k) end
+
+--== R272V_v16_A_B1_claimed_hash_layout_closure_forced_sorted
+--@ modes: forced
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ if false then t[1]=1 t[2]=2 end
+ rawset(t,2,true)
+ end
+ local t={}
+ out[#out+1]=function() return t end
+ t.type=1 t.kind=2 t.label=3
+ if j==9 then t["q"]=1 t["x"]=2 end
+end
+print(#out[1],rawlen(out[1]))
+local ks={} for k in pairs(out[2]()) do ks[#ks+1]=k end table.sort(ks) for _,k in ks do print(k) end
+
+--== R272V_v16_A_B1_claimed_hash_hash_forced_sorted
+--@ modes: forced
+local t={} print(t)
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ if false then t.a=1 t.b=2 t.c=3 t.d=4 t.e=5 end
+ rawset(t,"a",true)
+ end
+ local t2={}
+ out[#out+1]=function() return t2 end
+ t2.type=1 t2.kind=2 t2.label=3
+ if j==9 then t2["q"]=1 t2["x"]=2 end
+end
+local ks={} for k in pairs(out[2]()) do ks[#ks+1]=k end table.sort(ks) for _,k in ks do print(k) end
+
+--== R272V_v16_A_B1_claimed_hash_hash_nested_forced_sorted
+--@ modes: forced
+local t={} print(t)
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ if false then t.a=1 t.b=2 t.c=3 t.d=4 t.e=5 end
+ rawset(t,"a",true)
+ end
+ local t2={}
+ out[#out+1]=function() if j==9 then t2["q"]=1 t2["x"]=2 end return t2 end
+ t2.type=1 t2.kind=2 t2.label=3
+end
+local ks={} for k in pairs(out[2]()) do ks[#ks+1]=k end table.sort(ks) for _,k in ks do print(k) end
+
+--== R272V_v17_A_B2_claimed_paren_array_forced_sorted
+--@ modes: forced
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ if false then t[1]=1 t[2]=2 end
+ rawset(t,2,true)
+ end
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ if j==9 then t[(1)]=1 end
+end
+print(#out[1],rawlen(out[1]))
+local ks={} for k in pairs(out[2]) do ks[#ks+1]=k end table.sort(ks) for _,k in ks do print(k) end
+
+--== R272V_v17_N_W3_padded_then_hash_paren_forced_sorted
+--@ modes: forced
+local out = {}
+for j = 1, 2 do
+    do
+        local t = {}
+        out[#out + 1] = t
+        if false then t[1] = 1 t[2] = 2 end
+        rawset(t, 2, true)
+    end
+    if j >= 1 then
+        local t = {}
+        out[#out + 1] = t
+        t.type = 1
+        t.kind = 2
+        t.label = 3
+        if j == 9 then t[(1)] = 1 end
+    end
+end
+print(#out[1], rawlen(out[1]))
+local ks={} for k in pairs(out[2]) do ks[#ks+1]=k end table.sort(ks) for _,k in ks do print(k) end
+
+--== R272V_v17_N_W4_padded_then_hash_fornum_paren_forced_sorted
+--@ modes: forced
+local out = {}
+for j = 1, 2 do
+    do
+        local t = {}
+        out[#out + 1] = t
+        if j == 9 then for i = 1, 2 do t[i] = i end end
+        rawset(t, 2, true)
+    end
+    local t = {}
+    out[#out + 1] = t
+    t.type = 1
+    t.kind = 2
+    t.label = 3
+    for i = 1, 2 do if j == 9 then t[(i)] = i end end
+end
+print(#out[1], rawlen(out[1]))
+local ks={} for k in pairs(out[2]) do ks[#ks+1]=k end table.sort(ks) for _,k in ks do print(k) end
