@@ -3550,3 +3550,116 @@ for j=1,2 do
  out[#out+1]=function() t.q=3 t.j=4 end
 end
 for _,v in out do if type(v)=="table" then local keys={} for k in pairs(v) do keys[#keys+1]=tostring(k) end table.sort(keys, function(a, b) return tostring(a) < tostring(b) end) print(table.concat(keys,","),#v,rawlen(v)) end end
+
+--== R272V_v14_N_B1_W2_real_arr
+-- v14 review witness: exact printed bindings (Printer.shapeDry).
+local out = {}
+local function run(x)
+	for j = 1, 2 do
+		do
+			local a = x + j
+			local t = {}
+			out[#out + 1] = t
+			if j == 9 then t[1] = 1 t[2] = 2 end
+			rawset(t, 3, true)
+			out[#out + 1] = a
+		end
+		if j == 9 then
+			do
+				local u = x + j
+				out[#out + 1] = function() u += 1 return u end
+			end
+			local d = x + 1
+			local other = x + 2
+			out[#out + 1] = d + other
+			return
+		end
+		local pad = x + 3
+		local t = {}
+		out[#out + 1] = function() t[3] = 3 return pad end
+	end
+end
+run(1)
+for _, v in out do if type(v) == "table" then local ks = {} for k in pairs(v) do ks[#ks+1] = tostring(k) end print(table.concat(ks, ","), #v, rawlen(v)) end end
+
+--== R272V_v14_A_B1_loop_j
+-- v14 review witness: exact printed bindings (Printer.shapeDry).
+local i={} print(i)
+local out={}
+for _=1,2 do
+ do local j={}
+ out[#out+1]=j
+ j.type=1 j.kind=2 j.label=3
+ rawset(j,2,true)
+ end
+ local j2={}
+ out[#out+1]=function() return j2 end
+ j2[(1)]=1 j2[(2)]=2
+end
+for _,v in out do if type(v)=="table" then print(#v,rawlen(v)) end end
+
+--== R272V_v14_A_B1_t2_2
+-- v14 review witness: exact printed bindings (Printer.shapeDry).
+local t={} print(t) local t={} print(t)
+local out={}
+for j=1,2 do
+ do local t2={}
+ out[#out+1]=t2
+ if j==9 then t2[1]=1 t2[2]=2 end
+ rawset(t2,4,true)
+ end
+ local t2_2={}
+ out[#out+1]=function() return t2_2 end
+ t2_2[(3)]=3 t2_2[(4)]=4
+end
+for _,v in out do if type(v)=="table" then print(#v,rawlen(v)) end end
+
+--== R272V_v14_A_B1_t2_2_hash
+-- v14 review witness: exact printed bindings (Printer.shapeDry).
+local t={} print(t) local t={} print(t)
+local out={}
+for j=1,2 do
+ do local t2={}
+ out[#out+1]=t2
+ t2.type=1 t2.kind=2 t2.label=3
+ rawset(t2,2,true)
+ end
+ local t2_2={}
+ out[#out+1]=function() return t2_2 end
+ t2_2[(1)]=1 t2_2[(2)]=2
+end
+for _,v in out do if type(v)=="table" then print(#v,rawlen(v)) end end
+
+--== R272V_v14_A_B1_continue2
+-- v14 review witness: exact printed bindings (Printer.shapeDry).
+local continue={} print(continue)
+local out={}
+for j=1,2 do
+ do local continue2={}
+ out[#out+1]=continue2
+ continue2.type=1 continue2.kind=2 continue2.label=3
+ rawset(continue2,2,true)
+ end
+ local continue2_2={}
+ out[#out+1]=function() return continue2_2 end
+ continue2_2[(1)]=1 continue2_2[(2)]=2
+end
+for _,v in out do if type(v)=="table" then print(#v,rawlen(v)) end end
+
+--== R272V_v14_A_B2_iife_target_capture
+-- v14 review witness: exact printed bindings (Printer.shapeDry).
+local out = {}
+for j = 1, 2 do
+ do
+  local t = {}
+  out[#out + 1] = t
+  if false then t[1] = 1; t[2] = 2 end
+  rawset(t, 2, true)
+  local function put(x) out[function() return x end] = 1 return 7 end
+  local u={id=missing,tag=put(t),[2]=9} out[#out+1]=u
+ end
+ local t = {}
+ out[#out + 1] = function() t[1] = 10; t[2] = 20 end
+ out[#out + 1] = t
+end
+print(#out[1],rawlen(out[1]))
