@@ -1147,6 +1147,108 @@ class WorkflowTools(unittest.TestCase):
         # REF calls beyond the source's own calls are not counted as missing.
         self.assertEqual(classify(src.replace("mirror(2)", "2"), ref, ref.replace("mirror(2)", "5"))[0], "recovered")
 
+    def test_noinline_callsite_fallback_and_guardline(self):
+        # C8 PR #48 byte-identical O2g1 fallback tests (P1 & S2), local alias, and statement-position guardLine.
+        p1 = """local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local w2 = setmetatable({}, { __mul = note })
+local function weight(v)
+	local w = v * 2
+	return w - 6
+end
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local function use(x)
+	local q = apply(weight, x)
+	return q
+end
+local function unrelated(a, b, c)
+	return (a and b) + c
+end
+print(pcall(use, w2))
+local n = #log
+print((true and n) + 1)
+print(table.concat(log, ","))
+return unrelated
+"""
+        s2 = """local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local w2 = setmetatable({}, { __mul = note })
+local function weight(v)
+	local w = v * 2
+	return w - 6
+end
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local function unrelated(h, g, x)
+	return h(g, x)
+end
+local function use(x)
+	local a = apply
+	local q = apply(weight, x)
+	return q, a
+end
+print(pcall(use, w2))
+print(table.concat(log, ","))
+return unrelated
+"""
+        alias = """local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local w2 = setmetatable({}, { __mul = note })
+local function weight(v)
+	return v * 2 - 6
+end
+local wAlias = weight
+local function apply(g, x)
+	return g(x)
+end
+local function use(x)
+	local q = apply(wAlias, x)
+	return q
+end
+print(pcall(use, w2))
+print(table.concat(log, ","))
+"""
+        dec_noinline = H.Decompiler(str(BUILD), ", deinline=false")
+        dec_plain = H.Decompiler(str(BUILD))
+        for label, src, dec in (("P1", p1, dec_noinline), ("S2", s2, dec_noinline), ("alias", alias, dec_plain)):
+            for g in (1, 2):
+                with self.subTest(case=label, config=f"O2g{g}"):
+                    ok0, exp, bc = H.run_program(src, 2, g)
+                    self.assertTrue(ok0, exp)
+                    self.assertIn("\n7\n", exp)
+                    okd, text, errs = dec.decompile(bc)
+                    self.assertTrue(okd and errs == 0, text)
+                    self.assertIn("(nil or ", text)
+                    ok1, got, _ = H.run_program(text, 2, g)
+                    self.assertTrue(ok1, got)
+                    self.assertEqual(got, exp)
+        # Statement-position `(nil or f)(args)` after an expression-ending line must use guardLine (`do ... end`).
+        gl_src = dict(H.load_cases(TESTS / "regress.d/0274-noinline-callsite-r23-identity.luau"))["PRF_GUARDLINE_STMT_AFTER_EXPR"]
+        for g in (0, 1, 2):
+            with self.subTest(case="guardLine", config=f"O2g{g}"):
+                ok0, exp, bc = H.run_program(gl_src, 2, g)
+                self.assertTrue(ok0, exp)
+                okd, text, errs = dec_plain.decompile(bc)
+                self.assertTrue(okd and errs == 0, text)
+                self.assertIn("do (nil or ", text)
+                ok1, got, _ = H.run_program(text, 2, g)
+                self.assertTrue(ok1, got)
+                self.assertEqual(got, exp)
+
     def test_class2_source_identities(self):
         h6 = "local function h6(x) return x * 2 + 1 end\nprint(h6(1))\n"
         h7 = h6.replace("h6", "h7")
