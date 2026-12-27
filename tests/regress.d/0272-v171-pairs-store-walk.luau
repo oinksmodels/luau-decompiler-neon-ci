@@ -297,9 +297,9 @@ for _, v in list do
 end
 
 --== R272V_second_local_in_loop_becomes_reassignment
--- v17.1 D1 (Shape 4): without debug info `local u = {}` prints as `tbl2 = {}` on the first table's local. TableShape
--- credits the later stores to the first literal, whose walk brackets them; the second table's walk must not count
--- those bracketed stores again (failed normal / roblox O1g0-O2g1 on 5f9573b).
+-- v17.1 D1 (Shape 4): without debug info `local u = {}` used to print as `tbl2 = {}` on the first table's local, so
+-- TableShape credited its stores to the first literal (failed normal / roblox O1g0-O2g1 on 5f9573b). Now the loop-
+-- confined second table gets its own `local` declaration (Printer.loopTableSplit) with dotted stores.
 local out = {}
 for i = 1, 3 do
     do
@@ -698,6 +698,7 @@ put()
 print(#t, trace())
 t.z, t.y = 5, 6
 print(#t, trace())
+-- review S2: the spelling itself (dotted x, bracketed q) is asserted in tests/style.luau (S272V_needed_nested_dot)
 
 --== R272V_all_nested_dot
 -- v17.1 D1 (Shape 2): control: an input `t.q` that TableShape counted stays dotted (B 3).
@@ -766,8 +767,9 @@ print(#t, table.concat(keys, ","), get())
 -- review S1: the traces are unsorted (order-sensitive), and an index 1 / 2 boundary checks the array part.
 local function make(flag, k)
 	local t = {}
-	t.c = 1
-	t.a = 2
+	t.type = 1
+	t.kind = 2
+	t.label = 3
 	local function put() t["!"] = 1 t[k] = 2 t[10] = 3 end
 	if flag then put() end
 	return t
@@ -810,13 +812,19 @@ local function make(flag)
 	-- review S1: a key no other store names, in a function never called: counting the compound store would
 	-- raise the predicted hash size (B 2 -> 3) and change the order of c, a
 	local function bump() t.n += 1 end
-	put()
-	return t, bump
+	return t, put, bump
 end
-local t = make(false)
-local keys = {}
-for k in pairs(t) do keys[#keys + 1] = tostring(k) .. "=" .. tostring(t[k]) end
-print(#t, table.concat(keys, ","))
+local t, put = make(false)
+local function trace()
+	local keys = {}
+	for k in pairs(t) do keys[#keys + 1] = tostring(k) .. "=" .. tostring(t[k]) end
+	return table.concat(keys, ",")
+end
+-- review S2: the two-key state before put() (a counted `t.n` gives B 2 -> 3 and reorders c, a); the compound
+-- spelling itself is asserted in tests/style.luau (S272V_compound_nested)
+print(#t, trace())
+put()
+print(#t, trace())
 
 -- v17.1 D1 round 2: the PR #47 review repros (Astra B1-B8, Neon F2-F6).
 --== R272V_review_B1_nested_numeric
@@ -872,9 +880,13 @@ for _, v in out do
     local o = {} for k in pairs(v) do o[#o+1] = k end
     print(table.concat(o, " "), #v, rawlen(v))
 end
---== R272V_review_B2_merged_w_name_x
+--== R272V_review_B2_merged_w_name_x_while
+-- v17.1 D1 round 3 (review S2: was a copy of second_local_in_loop_becomes_reassignment): the merged second local in
+-- a while body after a do-block table, with a dynamic third key.
 local out = {}
-for i = 1, 3 do
+local i = 0
+while i < 3 do
+    i += 1
     do
         local t = {}
         out[#out + 1] = t
@@ -884,7 +896,7 @@ for i = 1, 3 do
     out[#out + 1] = u
     u.w = 1
     u.name = 2
-    u.x = 3
+    u["x" .. i] = 3
 end
 for _, v in out do
     local o = {} for k in pairs(v) do o[#o+1] = k end
@@ -919,6 +931,12 @@ for i = 1, 2 do
     u.w = 1; u.name = 2; u.x = 3
     fns[#fns + 1] = function() u["q"] = 3 end
 end
+for _, v in out do
+    local o = {} for k in pairs(v) do o[#o+1] = k end
+    print(table.concat(o, " "), #v, rawlen(v))
+end
+-- review S2: the escaping closures run, so the captured tables' later contents are observed too
+for _, f in fns do f() end
 for _, v in out do
     local o = {} for k in pairs(v) do o[#o+1] = k end
     print(table.concat(o, " "), #v, rawlen(v))
@@ -969,10 +987,16 @@ local function make(flag)
  local q=cap(u)
  return t,p,u,q
 end
-local t=make(false)
-local keys = {}
-for k in pairs(t) do keys[#keys + 1] = tostring(k) end
-print(#t, table.concat(keys, ","))
+-- review S2: both escaping closures run; t and u are observed before and after (u.q is already present)
+local t,p,u,q=make(false)
+local function trace(x)
+ local keys = {}
+ for k in pairs(x) do keys[#keys + 1] = tostring(k) end
+ return table.concat(keys, ",")
+end
+print(#t, trace(t), #u, trace(u))
+p() q()
+print(#t, trace(t), #u, trace(u))
 --== R272V_review_B4b_shared_cap_one_site
 local function cap(x) return function() x.q=3 end end
 local function make(flag)
@@ -1003,20 +1027,25 @@ local t = make(false)
 local keys = {}
 for k in pairs(t) do keys[#keys + 1] = tostring(k) end
 print(#t, table.concat(keys, ","))
---== R272V_review_B8_named_debug_info
+--== R272V_review_B8_named_debug_info_deep
+-- v17.1 D1 round 3 (review S2: was a copy of nested_function_name): the named form through two upvalue levels and a
+-- method, checked by debug.info.
 local function make(flag)
 	local t = {}
 	for i = 1, 4 do if flag then t[i] = i end end
 	t.c = 1
 	t.a = 2
-	local function put() function t.f() return 1 end end
+	local function put()
+		local function inner() function t.f() return 1 end function t:g() return self == t end end
+		inner()
+	end
 	put()
 	return t, put
 end
 local t = make(false)
 local keys = {}
 for k in pairs(t) do keys[#keys + 1] = tostring(k) end
-print(#t, table.concat(keys, ","), t.f(), debug.info(t.f, "n"))
+print(#t, table.concat(keys, ","), t.f(), debug.info(t.f, "n"), t:g(), debug.info(t.g, "n"))
 --== R272V_review_F3_B7_do_then_if_fresh
 local out = {}
 for i = 1, 3 do
@@ -1063,3 +1092,139 @@ local t = make(false)
 local keys = {}
 for k in pairs(t) do keys[#keys + 1] = tostring(k) end
 print(#t, table.concat(keys, ","))
+
+-- v17.1 D1 round 3: the PR #47 v2 review repros (Astra B1-B4, Neon R2-F1 / R2b / R2-F2).
+--== R272V_v3_A1_captured_loop_index
+local function make()
+ local t={}
+ local put
+ for i=1,2 do put=function() t.name=1 t[(i)]=true end end
+ t[2]=true
+ return t,put
+end
+local t,put=make() print(#t,rawlen(t),type(put))
+--== R272V_v3_A2_t10_type_kind_label
+-- Forced fails O1g1, O1g2, O2g1, O2g2 on v16j, 5f9573b and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local function make()
+ local t={}
+ local function put() t[10]=3 end
+ t.type=1 t.kind=2 t.label=3
+ return t,put
+end
+local t,put=make()
+local keys={} for k in pairs(t) do keys[#keys+1]=k end
+print(table.concat(keys,","), #t,rawlen(t),type(put))
+--== R272V_v3_R2_nested_t10_out
+-- Forced fails O1g0-O2g2 on v16j, 5f9573b and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out = {}
+local function make()
+    local t = {}
+    out[#out + 1] = t
+    t.type = "a"; t.kind = 1; t.level = true
+    local function put() t[10] = 3 end
+    return t, put
+end
+local t, put = make()
+local ks = {} for k in pairs(t) do ks[#ks+1] = k end
+print(#t, table.concat(ks, ","))
+--== R272V_v3_R2b_nested_dyn_fornum
+-- Forced fails O1g0-O2g2 on v16j, 5f9573b and this fix alike: register-reassigned table, no size prediction (#14).
+--@ modes: normal roblox
+local out = {}
+local function make(n)
+    local t = {}
+    out[#out + 1] = t
+    t.type = "a"; t.kind = 1; t.level = true
+    local function put() for i = 1, n do t[i] = i end end
+    return t, put
+end
+local t, put = make(5)
+local ks = {} for k in pairs(t) do ks[#ks+1] = k end
+print(#t, table.concat(ks, ","))
+put()
+print(#t, rawlen(t))
+--== R272V_v3_A3_closure_only_suffix
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.c=1 t.a=2
+ t={}
+ out[#out+1]=function() t["q"]=3 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+--== R272V_v3_P2c_closure_in_target_key
+local function make(flag)
+ local t = {}
+ for i = 1, 4 do if flag then t[i] = i end end
+ t.c = 1
+ t.a = 2
+ local sink = {}
+ sink[function() t["q"] = 3 end] = 1
+ return t
+end
+local t = make(false)
+local keys = {} for k in pairs(t) do keys[#keys+1] = tostring(k) end
+print(#t, table.concat(keys, ","))
+--== R272V_v3_nested_t1_bounded_loop_upval
+local function make()
+ local t={}
+ local fns={}
+ for i=1,2 do fns[i]=function() t[i]=true end end
+ t.name=1
+ return t,fns
+end
+local t,fns=make() print(#t,rawlen(t),#fns)
+fns[1]() fns[2]() print(#t, rawlen(t))
+--== R272V_v3_nested_t1_store_seq
+local function make()
+ local t={}
+ local function put() t[1]=true t[2]=true end
+ t.name=1
+ return t,put
+end
+local t,put=make() print(#t,rawlen(t)) put() print(#t,rawlen(t))
+
+--== R272V_v3_B4_chain_independent
+local function make(flag)
+ local t0={}
+ for i=1,4 do if flag then t0[i]=i end end
+ t0.c=1 t0.a=2
+ return t0,function(flag)
+  t0["q"]=3
+ local t1={}
+ for i=1,4 do if flag then t1[i]=i end end
+ t1.c=1 t1.a=2
+ return t1,function(flag)
+  t1["q"]=3
+ local t2={}
+ for i=1,4 do if flag then t2[i]=i end end
+ t2.c=1 t2.a=2
+ return t2,function(flag)
+  t2["q"]=3
+ local t3={}
+ for i=1,4 do if flag then t3[i]=i end end
+ t3.c=1 t3.a=2
+ return t3,function(flag)
+  t3["q"]=3
+   return nil
+ end
+ end
+ end
+ end
+end
+local f = make
+local flag = false
+for d = 0, 3 do
+ local t, nf = f(flag)
+ local keys={} for k in pairs(t) do keys[#keys+1]=tostring(k) end
+ print(d, #t, table.concat(keys,","))
+ f = nf
+end

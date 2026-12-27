@@ -5775,3 +5775,72 @@ for i = 1, #CL do
 end
 log("end", ACC, KC, #TBL, CT[1], CT[2], CT[3], CS.s)
 print(table.concat(LOG, "\n"))
+
+--== S272V_needed_nested_dot
+-- v17.1 D1 (review S2): the needed nested key stays dotted, only the excess one is bracketed.
+--@ configs: O1g0 O1g1 O1g2 O2g0 O2g1 O2g2
+--@ present: .x = 1
+--@ present: ["q"] = 3
+--@ absent: .q = 3
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.c = 1
+	local function put() t.x = 1 t["q"] = 3 end
+	return t, put
+end
+local t, put = make(false)
+put()
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","))
+
+--== S272V_compound_nested
+-- v17.1 D1 (review S2): a nested compound store keeps its compound spelling (never counted by TableShape).
+--@ configs: O1g0 O1g1 O1g2 O2g0 O2g1 O2g2
+--@ present: .n += 1
+--@ present: ["q"] = 3
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.c = 1
+	t.a = 2
+	local function put() t.a += 1 t["q"] = 3 end
+	local function bump() t.n += 1 end
+	return t, put, bump
+end
+local t, put = make(false)
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","))
+put()
+print(t.a, t.q)
+
+--== S272V_shared_cap_spellings
+-- v17.1 D1 (review B4/S2): two tables with nested stores in one function: marks are per table and occurrence, so
+-- the over-predicting store is bracketed and the counted one (u.q, input B 3) stays dotted.
+--@ configs: O1g0 O1g1 O2g0 O2g1
+--@ present: ["q"] = 3
+--@ present: .q = 4
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.c = 1
+	t.a = 2
+	local p = function() t["q"] = 3 end
+	local u = {}
+	for i = 1, 4 do if flag then u[i] = i end end
+	u.c = 1
+	u.a = 2
+	local q = function() u.q = 4 end
+	return t, p, u, q
+end
+local t, p, u, q = make(false)
+local function trace(x)
+	local keys = {}
+	for k in pairs(x) do keys[#keys + 1] = tostring(k) end
+	return table.concat(keys, ",")
+end
+print(trace(t), trace(u))
+p() q()
+print(trace(t), trace(u))

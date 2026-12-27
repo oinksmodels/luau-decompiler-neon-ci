@@ -667,8 +667,8 @@ function Printer.reassignKind(p, fctx, flat, scope, n, m, r)
 		-- debug local in a deeper block may hide st's only until that block ends (splitStaysInBlock).
 		-- (a reassigned local's walk goes on past the write: within the 400-statement window of the unsized walk,
 		-- so that a long run of reassignments stays linear)
-		if scope[m][1] == scope[n][1] and x.t == "assign" and #x.values == 1
-			and Printer.loopTableSplit(p, fctx, old, new, r, scope[n][3], Printer.shapeTableOf(x.values[1])) then
+		if scope[m][1] == scope[n][1] and x.t == "assign" and #x.targets == 1 and x.targets[1].t == "reg"
+			and #x.values == 1 and not liveLocvar(p, r, x.pc) and Printer.loopTableSplit(p, fctx, old, new, r, scope[n][3], Printer.shapeTableOf(x.values[1])) then
 			return "next" -- review B2: Printer:assign declares the new table's own local
 		end
 		if fctx.dispatch or (p.refCaptured and p.refCaptured[r]) or (p.valueCaptured and p.valueCaptured[r])
@@ -775,8 +775,8 @@ function Printer.shapeStmtEvents(st, acc, seen, full)
 		seen[e] = true
 		local t = e.t
 		if t == nil then
-			for _, v in ipairs(e) do
-				ex(v)
+			for k = 1, #e do
+				ex(e[k])
 			end
 		elseif t == "closure" then
 			if e.caps then
@@ -828,6 +828,9 @@ function Printer.shapeStmtEvents(st, acc, seen, full)
 	end
 	local t = st.t
 	if t == "assign" then
+		-- review R2-F2 (checked against Compiler/src/TableShape.cpp): visit(AstStatAssign) calls assign() on each
+		-- target and visits only the values (it returns false), so a closure in a target's object or key is never
+		-- visited and its stores never counted; walking the targets would over-predict
 		ex(st.values)
 	elseif t == "callstmt" then
 		ex(st.call)
@@ -872,10 +875,13 @@ end
 
 -- v17.1 D1 (review B6/F1): TableShape also counts `t.k = v` in nested functions, where t is the same AstLocal (an
 -- upvalue). Per function proto id, per upvalue index, in visit order, only what that function itself does with the
--- upvalue: { tg, x, ti } an identifier-keyed store (target ti of assignment x), { arr = true } a store TableShape
--- may count as an array slot (a constant number, a loop index), and { edge = node, proto, up } a closure (node)
--- capturing the upvalue again as its upvalue `up`. Nothing is copied from nested functions: Printer:shapeUpvalResolve
--- follows the edges. Each function's AST is walked once per chunk.
+-- upvalue: { tg, x, ti } an identifier-keyed store (target ti of assignment x); an array store TableShape may count
+-- (v3, review B1/B2/R2-F1): { arrK = k } a positive integer constant key, { arrLoop = K } the index of a bounded
+-- `for i = 1, K` loop of this function, { arrUp = u } an upvalue key (an enclosing function's loop index, resolved
+-- along the captures); and { edge = node, proto, up, loops } a closure (node) capturing the upvalue again as its
+-- upvalue `up` (loops: this function's numeric loops around it, innermost first, { reg, bound, prev }). res.hasArr[i]:
+-- upvalue i has an array record. Nothing is copied from nested functions: Printer:shapeUpvalResolve follows the edges.
+-- Each function's AST is walked once per chunk.
 function Printer:upvalStores(id)
 	local cache = self.upvalStoreCache
 	if not cache then
@@ -885,7 +891,7 @@ function Printer:upvalStores(id)
 	if cache[id] then
 		return cache[id]
 	end
-	local res = {}
+	local res = { hasArr = {} }
 	cache[id] = res
 	local q = self.chunk.protos[id]
 	if not (q and q.ast) or q.failed then
@@ -899,29 +905,41 @@ function Printer:upvalStores(id)
 	for _, st in q.ast do
 		Printer.shapeStmtEvents(st, acc, seen, true)
 	end
-	local loops = {}
+	local loops = nil
 	for _, ev in acc do
 		if ev.k == "enter" then
-			table.insert(loops, ev.st.reg)
+			loops = { reg = ev.st.reg, bound = Printer.shapeLoopBound(ev.st), prev = loops }
 		elseif ev.k == "leave" then
-			table.remove(loops)
+			loops = loops and loops.prev
 		elseif ev.k == "closure" then
 			for n, cap in ev.c.caps do
 				if cap.kind == "up" then
-					add(cap.i, { edge = ev.c, proto = ev.c.proto, up = n - 1 })
+					add(cap.i, { edge = ev.c, proto = ev.c.proto, up = n - 1, loops = loops })
 				end
 			end
 		elseif ev.st.t == "assign" then
 			local x = ev.st
 			for ti, tg in x.targets do
 				if tg.t == "index" and tg.obj.t == "upval" and not Printer.compoundStore(x, tg) then
-					local key = tg.key
+					local key, i = tg.key, tg.obj.i
 					if key.t == "k" and key.kind == "string" then
 						if isIdent(key.v) then
-							add(tg.obj.i, { tg = tg, x = x, ti = ti, nested = true })
+							add(i, { tg = tg, x = x, ti = ti, nested = true })
 						end
-					elseif (key.t == "k" and key.kind == "number") or (key.t == "reg" and table.find(loops, key.r)) then
-						add(tg.obj.i, { arr = true })
+					elseif key.t == "k" and key.kind == "number" then
+						if key.v >= 1 and key.v % 1 == 0 then
+							add(i, { arrK = key.v })
+							res.hasArr[i] = true
+						end
+					elseif key.t == "reg" then
+						local bound = Printer.shapeLoopReg(loops, key.r)
+						if bound then
+							add(i, { arrLoop = bound })
+							res.hasArr[i] = true
+						end
+					elseif key.t == "upval" then
+						add(i, { arrUp = key.i })
+						res.hasArr[i] = true
 					end
 				end
 			end
@@ -930,54 +948,100 @@ function Printer:upvalStores(id)
 	return res
 end
 
+-- v17.1 D1: the bound of the innermost numeric loop (a { reg, bound, prev } list) whose index is register r: K for a
+-- predicting `for i = 1, K`, nil when that loop cannot predict or no loop binds r.
+function Printer.shapeLoopReg(loops, r)
+	while loops do
+		if loops.reg == r then
+			return loops.bound
+		end
+		loops = loops.prev
+	end
+	return nil
+end
+
 -- v17.1 D1: the nested stores TableShape credits to the local a closure occurrence (node c) captures as its upvalue
--- `up`: the identifier stores (into keyStores / keyOrder, also the closure occurrences on the way, into path) and
--- whether a nested store may count as an array slot (returned true: unmodeled). Each (proto, upvalue) is resolved
--- once (visited: a function reached again prints the same stores, whose keys are already counted), so a DAG of
--- shared functions costs its size, never its number of paths. budget[1] counts the records left to expand.
-function Printer:shapeUpvalResolve(c, up, visited, onStore, budget)
-	local arr = false
-	local stack = { { c.proto, up, c } }
-	while #stack > 0 do
-		local top = table.remove(stack)
-		local id, i = top[1], top[2]
+-- `up`, in TableShape's visit order (v3, review S1/R2-F4: each record list is replayed with a cursor, a recapturing
+-- closure's stores in place): identifier stores go to onStore, array stores to onArr (a positive integer k, or a loop
+-- bound K: { k } / { bound }). env(u) is the bound of the loop whose index the occurrence's upvalue u holds (nil:
+-- none). Each (proto, upvalue) is resolved once (visited: a function reached again prints the same identifier
+-- stores, whose keys are already counted), so a DAG of shared functions costs its size, never its number of paths;
+-- reaching one with array stores again returns true (unknown: its array events would repeat in another context).
+-- budget[1] counts the records left to expand; spent: true.
+function Printer:shapeUpvalResolve(c, up, env, visited, onStore, onArr, budget)
+	local unknown = false
+	local function enter(id, i, envOf)
 		local vk = visited[id]
 		if not vk then
 			vk = {}
 			visited[id] = vk
 		end
-		if not vk[i] then
-			vk[i] = true
-			local recs = self:upvalStores(id)[i] or EMPTY_LIST
-			budget[1] -= #recs
-			if budget[1] < 0 then
-				return true
+		local res = self:upvalStores(id)
+		if vk[i] then
+			if res.hasArr[i] then
+				unknown = true
 			end
-			-- edges pushed in reverse keep the visit order of the stores
-			local edges = {}
-			for _, rec in recs do
-				if rec.arr then
-					arr = true
-				elseif rec.edge then
-					table.insert(edges, rec)
-				else
-					onStore(rec)
+			return nil
+		end
+		vk[i] = true
+		local recs = res[i] or EMPTY_LIST
+		budget[1] -= #recs
+		if budget[1] < 0 then
+			unknown = true
+			return nil
+		end
+		return { recs = recs, idx = 0, env = envOf }
+	end
+	local stack = {}
+	local first = enter(c.proto, up, env)
+	if first then
+		table.insert(stack, first)
+	end
+	while #stack > 0 and not (unknown and budget[1] < 0) do
+		local fr = stack[#stack]
+		fr.idx += 1
+		local rec = fr.recs[fr.idx]
+		if not rec then
+			table.remove(stack)
+		elseif rec.edge then
+			-- the closure's upvalue u: a register of this function (a loop index here?) or this function's upvalue
+			local node, loops, outer = rec.edge, rec.loops, fr.env
+			local fr2 = enter(rec.proto, rec.up, function(u)
+				local cap = node.caps[u + 1]
+				if not cap then
+					return nil
+				elseif cap.kind == "reg" then
+					return Printer.shapeLoopReg(loops, cap.r)
 				end
+				return outer(cap.i)
+			end)
+			if fr2 then
+				table.insert(stack, fr2)
 			end
-			for k = #edges, 1, -1 do
-				table.insert(stack, { edges[k].proto, edges[k].up, edges[k].edge })
+		elseif rec.arrK then
+			onArr(rec.arrK, nil)
+		elseif rec.arrLoop then
+			onArr(nil, rec.arrLoop)
+		elseif rec.arrUp then
+			local bound = fr.env(rec.arrUp)
+			if bound then
+				onArr(nil, bound)
 			end
+		else
+			onStore(rec)
 		end
 	end
-	return arr
+	return unknown or budget[1] < 0
 end
 
 -- v17.1 D1: TableShape's nested events of flat statement x (index m) for the empty sized literal in register r:
 -- closures capturing r (their nested stores through the upvalue, Printer:shapeUpvalResolve) and an inlined call's
--- statements storing into r, in visit order. New identifier keys go to onNew. Returns true when the prediction is
--- unknown: a nested store that may count as an array slot (review B1), another write or store of r in an inlined
--- call, or the work budget is spent. path collects the closure occurrences reached (their marks: Printer.shapeOcc).
-function Printer.shapeNestedEvents(self, p, x, m, r, eventsAt, keyStores, namedKeys, visited, path, occOf, budget, onNew)
+-- statements storing into r, in visit order. New identifier keys go to onNew, array stores to onArr. loops: the
+-- numeric loops around x ({ reg, bound }, innermost last). Returns true when the prediction is unknown: another
+-- write or a non-identifier store of r in an inlined call, a shared function's array stores reached again, or the
+-- work budget is spent. occ(c, u) registers closure occurrence c's upvalue u (its marks: Printer.shapeOcc).
+function Printer.shapeNestedEvents(self, p, x, m, r, eventsAt, keyStores, namedKeys, visited, occ, budget, onNew,
+	onArr, loops)
 	local evs = eventsAt[m]
 	if not evs then
 		evs = Printer.shapeStmtEvents(x, {}, {}, false)
@@ -997,12 +1061,24 @@ function Printer.shapeNestedEvents(self, p, x, m, r, eventsAt, keyStores, namedK
 	if budget[1] < 0 then
 		return true
 	end
+	local inner = nil -- numeric loops of inlined statements around the current event ({ reg, bound, prev })
+	for k = 1, #(loops or EMPTY_LIST) do
+		inner = { reg = loops[k].reg, bound = loops[k].bound, prev = inner }
+	end
 	for _, ev in evs do
-		if ev.k == "closure" then
-			for ci, cap in ev.c.caps do
+		if ev.k == "enter" then
+			inner = { reg = ev.st.reg, bound = Printer.shapeLoopBound(ev.st), prev = inner }
+		elseif ev.k == "leave" then
+			inner = inner and inner.prev
+		elseif ev.k == "closure" then
+			local node, at = ev.c, inner
+			for ci, cap in node.caps do
 				if cap.kind == "reg" and cap.r == r then
-					path[ev.c] = true
-					if self:shapeUpvalResolve(ev.c, ci - 1, visited, onStore, budget) then
+					occ(node, ci - 1)
+					if self:shapeUpvalResolve(node, ci - 1, function(u)
+						local c2 = node.caps[u + 1]
+						return c2 and c2.kind == "reg" and Printer.shapeLoopReg(at, c2.r) or nil
+					end, visited, onStore, onArr, budget) then
 						unknown = true
 					end
 				end
@@ -1018,7 +1094,9 @@ function Printer.shapeNestedEvents(self, p, x, m, r, eventsAt, keyStores, namedK
 				elseif tg.t == "index" and tg.obj.t == "reg" and tg.obj.r == r and not Printer.compoundStore(st, tg) then
 					local key = tg.key
 					if key.t == "k" and key.kind == "string" and isIdent(key.v) then
-						onStore({ tg = tg, x = st, ti = ti })
+						if not tg.shapeBracket then
+							onStore({ tg = tg, x = st, ti = ti })
+						end
 					elseif not (key.t == "k" and key.kind == "string") then
 						unknown = true
 					end
@@ -1029,21 +1107,54 @@ function Printer.shapeNestedEvents(self, p, x, m, r, eventsAt, keyStores, namedK
 	return unknown
 end
 
--- v17.1 D1 (review B4): the mark set of one table's bracketed nested stores, registered with each closure
--- occurrence of the function being printed that captures the table: only those occurrences (and the functions
--- nested in them, Printer:closure passes the sets down) print them bracketed.
+-- v17.1 D1 (review B4, v3 B4): the mark set of one table's bracketed nested stores, registered per closure occurrence
+-- of the function being printed and per captured upvalue of that occurrence (path: occurrence -> upvalue indices).
+-- Printer:closure hands a child only the sets of the upvalues it captures (or recaptures), indexed by its own upvalue
+-- index, so a function that does not capture the table never sees them.
 function Printer.shapeOcc(occOf, path)
 	local set = { marks = {} }
-	for node in path do
-		occOf[node] = occOf[node] or {}
-		table.insert(occOf[node], set.marks)
+	for node, ups in path do
+		local byUp = occOf[node]
+		if not byUp then
+			byUp = {}
+			occOf[node] = byUp
+		end
+		for u in ups do
+			byUp[u] = byUp[u] or {}
+			table.insert(byUp[u], set.marks)
+		end
 	end
 	return set
 end
 
--- v17.1 D1 (review B4): does the closure being printed (or one enclosing it) print store target e bracketed?
+-- v17.1 D1 (review B4): the mark sets of child function occurrence e, per upvalue index of the child: from this
+-- function's own tables (fctx.upMarkOcc) and, along a recapture, from the upvalue it recaptures (fctx.upMarks).
+function Printer.childUpMarks(fctx, e)
+	local own = fctx.upMarkOcc and fctx.upMarkOcc[e]
+	local up = fctx.upMarks
+	if not (own or up) then
+		return nil
+	end
+	local res = nil
+	for n, cap in e.caps do
+		local sets = nil
+		if cap.kind == "reg" then
+			sets = own and own[n - 1]
+		elseif up then
+			sets = up[cap.i]
+		end
+		if sets then
+			res = res or {}
+			res[n - 1] = sets
+		end
+	end
+	return res
+end
+
+-- v17.1 D1 (review B4): does the function being printed print store target e (through its upvalue) bracketed?
 function Printer.upMarked(fctx, e)
-	for _, set in fctx.upMarkSets or EMPTY_LIST do
+	local sets = fctx.upMarks and e.obj.t == "upval" and fctx.upMarks[e.obj.i]
+	for _, set in sets or EMPTY_LIST do
 		if set[e] then
 			return true
 		end
@@ -1078,7 +1189,7 @@ function Printer:shapeHashBrackets(keyOrder, keyStores, named, ntB, marks)
 		local key, namedFn = keyOrder[n], false
 		for _, st in keyStores[key] do
 			local x, tg = st.x, st.tg
-			local v = x.values and x.values[st.ti or table.find(x.targets, tg) or 1]
+			local v = x.values and x.values[st.ti]
 			if v and v.t == "closure" and #x.targets == 1 and #x.values == 1 and self:isFuncPath(tg)
 				and self:namedDef(self.chunk.protos[v.proto], key) then
 				namedFn = true
@@ -2424,11 +2535,7 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 	local child = FuncCtx.new(self, p, fctx, upNames)
 	child.fixfUp = upVars -- v16k fix-f
 	-- v17.1 D1 (review B4): this occurrence's bracketed nested stores, and those of the occurrences around it
-	local marks = fctx.upMarkOcc and fctx.upMarkOcc[e]
-	if marks or fctx.upMarkSets then
-		child.upMarkSets = table.move(marks or EMPTY_LIST, 1, #(marks or EMPTY_LIST), #(fctx.upMarkSets or EMPTY_LIST) + 1,
-			table.clone(fctx.upMarkSets or EMPTY_LIST))
-	end
+	child.upMarks = Printer.childUpMarks(fctx, e)
 	-- v16k fix-self: which upvalues hold a value that never changes (captured by value, also through upvalues of
 	-- upvalues): only those may be copied into an alias local by Printer:selfAliases
 	local upByVal = {}
@@ -2545,6 +2652,19 @@ function Printer:functionBody(p, fctx)
 						end
 					end
 				end
+				-- v3 (review R2-F4): an inlined call's statements print in place: reset their marks with this pass
+				-- (only a buffered register has any, Lifter: p.bufferedStores)
+				if p.bufferedStores then
+					for _, ev in Printer.shapeStmtEvents(st, {}, {}, false) do
+						if ev.k == "stmt" and ev.st.t == "assign" then
+							for _, target in ev.st.targets do
+								if target.t == "index" then
+									target.shapeBracket, target.shapeParen = nil, nil
+								end
+							end
+						end
+					end
+				end
 				hasLoop = hasLoop or st.t == "fornum"
 				if st.t == "assign" then
 					for _, target in st.targets do
@@ -2629,6 +2749,23 @@ function Printer:functionBody(p, fctx)
 				-- place; only a captured or buffered register has any (no nested work for the others)
 				local scanNested = keyStores and (captured[r] or (p.bufferedStores and p.bufferedStores[r]))
 				local visited, path = {}, {}
+				local function occ(node, u)
+					path[node] = path[node] or {}
+					path[node][u] = true
+				end
+				local function onNew(kv)
+					namedHash += 1
+					keyOrder = keyOrder or {}
+					table.insert(keyOrder, kv)
+				end
+				-- v3 (review B1/B2/R2-F1): a nested array store in visit order. TableShape counts constant k only as
+				-- the next slot (k == arr + 1) and a bounded loop index only while nothing is predicted: one that would
+				-- count makes the prediction unknown (nested stores keep their spelling); any other one counts nothing.
+				local function onArr(k, bound)
+					if (k and k == shapeArr + 1) or (bound and shapeArr == 0) then
+						unmodeled = true
+					end
+				end
 				local continued = false -- the walk went on past a write of r (a reassignment or a nested local)
 				local m = n
 				while m < #flat do
@@ -2646,11 +2783,7 @@ function Printer:functionBody(p, fctx)
 					if scanNested and (x.t == "fornum" or x.t == "forin") then
 						headerDone = true
 						unmodeled = Printer.shapeNestedEvents(self, p, x, m, r, eventsAt, keyStores, namedKeys, visited,
-							path, occOf, budget, function(kv)
-								namedHash += 1
-								keyOrder = keyOrder or {}
-								table.insert(keyOrder, kv)
-							end) or unmodeled
+							occ, budget, onNew, onArr, shapeLoops[x]) or unmodeled
 					end
 					-- v17.1 D1: a loop binds its own locals (a numeric loop's index and hidden limit / step registers,
 					-- a generic loop's variables and hidden iterator / state / control registers), as does a cglocal
@@ -2660,7 +2793,7 @@ function Printer:functionBody(p, fctx)
 						incomplete = incomplete or (lastStore[r] or 0) >= m
 						break
 					end
-					for _, tg in x.targets or {} do
+					for ti, tg in x.targets or {} do
 						if tg.t == "reg" and tg.r == r then
 							stop = true
 						elseif tg.t == "index" and tg.obj.t == "reg" and tg.obj.r == r then
@@ -2677,7 +2810,7 @@ function Printer:functionBody(p, fctx)
 							if key.t == "k" and key.kind == "string" and isIdent(key.v) and not tg.shapeBracket then
 								if keyStores then -- #272: the identifier stores of an empty sized literal
 									keyStores[key.v] = keyStores[key.v] or {}
-									table.insert(keyStores[key.v], { tg = tg, x = x })
+									table.insert(keyStores[key.v], { tg = tg, x = x, ti = ti })
 								end
 								if not namedKeys[key.v] then
 									namedKeys[key.v] = true
@@ -2705,11 +2838,7 @@ function Printer:functionBody(p, fctx)
 					-- stores through the upvalue as this local's (an input `t["q"]` there was not counted)
 					if scanNested and not headerDone then
 						unmodeled = Printer.shapeNestedEvents(self, p, x, m, r, eventsAt, keyStores, namedKeys, visited,
-							path, occOf, budget, function(kv)
-								namedHash += 1
-								keyOrder = keyOrder or {}
-								table.insert(keyOrder, kv)
-							end) or unmodeled
+							occ, budget, onNew, onArr, shapeLoops[x]) or unmodeled
 					end
 					if stop then
 						-- A register write need not end the printed local's lifetime.
@@ -2728,7 +2857,10 @@ function Printer:functionBody(p, fctx)
 						elseif lifetime == "nested" then
 							break
 						elseif lifetime ~= "next" then
+							-- v3 (review B3): an unknown lifetime hides every later event of r: the direct stores
+							-- (lastStore) and also a capture's or an inlined call's (not indexed there)
 							unmodeled = unmodeled or (lastStore[r] or 0) >= m
+								or (events ~= nil and (captured[r] or (p.bufferedStores and p.bufferedStores[r]))) or false
 						end
 						break
 					end
