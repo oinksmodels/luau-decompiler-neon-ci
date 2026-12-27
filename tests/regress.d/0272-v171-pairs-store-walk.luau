@@ -4790,6 +4790,101 @@ for i=1,16 do
  if missing then break end
 end
 
+--== R272V_v20_A19_B2_mid_self_cb_array
+-- v20 (v19 reviews): exact printed bindings (Printer.shapeDry).
+local t={}
+rawset(t,2,true)
+local function mid(...)
+ local self={}
+ self.cb=function()
+  for self=1,2 do
+   print(self)
+   local idx=self
+   local o={}
+   function o:put() t.a=1 t[idx]=1 end
+   print(o)
+   if missing then break end
+  end
+ end
+ if missing then self.b=1 self.c=2 end
+ self.cb()
+end
+mid()
+print(#t,rawlen(t))
+
+--== R272V_v20_A19_B3_grandparent_self
+-- v20 (v19 reviews): exact printed bindings (Printer.shapeDry).
+local self=tonumber("42")
+local t={}
+rawset(t,2,true)
+local function mid(...)
+ local function inner(...)
+  for self=1,2 do
+   print(self)
+   local idx=self
+   local o={}
+   function o:put() t.a=1 t[idx]=1 end
+   print(o)
+   if missing then break end
+  end
+ end
+ inner()
+end
+mid()
+print(#t,rawlen(t),self)
+
+--== R272V_v20_N19_B1_frozen_W_O2
+-- v20 (v19 reviews): exact printed bindings (Printer.shapeDry).
+local self = 99
+print(self)
+local t = {}
+rawset(t, 2, true)
+local out = {}
+local function mid(...)
+    local function inner(...)
+        for self = 1, 2 do
+            print(self)
+            local idx = self
+            local o = {}
+            function o:put()
+                t.a = 1
+                t[idx] = 1
+            end
+            out[#out + 1] = o
+        end
+    end
+    inner()
+end
+mid()
+print(#t, rawlen(t), #out, self)
+
+--== R272V_v20_N19_B1_frozen_W_METHOD
+-- v20 (v19 reviews): exact printed bindings (Printer.shapeDry).
+local M = {}
+function M:run()
+    local t = {}
+    rawset(t, 2, true)
+    local out = {}
+    local function mid(...)
+        local function inner(...)
+            for self = 1, 2 do
+                print(self)
+                local idx = self
+                local o = {}
+                function o:put()
+                    t.a = 1
+                    t[idx] = 1
+                end
+                out[#out + 1] = o
+            end
+        end
+        inner()
+    end
+    mid()
+    print(#t, rawlen(t), #out, self)
+end
+M:run()
+
 --== R272V_v18_AV13_B3a_popped_if_scope
 -- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
 --@ modes: normal roblox
