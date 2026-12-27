@@ -684,6 +684,262 @@ print(pcall(use, w2))
 print(table.concat(log, ","))
 return unrelated
 """, "apply(", True),
+    ("BQ192_MUST_JOIN_REUSE_ANDK", """
+local function unrelated(fn, a, b)
+	return fn(a, b) + (b and 8)
+end
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local w2 = setmetatable({}, { __mul = note })
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local use
+do
+	local function weight(v)
+		local w = v * 2
+		return w - 6
+	end
+	if _G.unset then print(1) end
+	function use(x)
+		local a = apply
+		local q = apply(weight, x)
+		return q
+	end
+end
+print(pcall(use, w2))
+print(table.concat(log, ","))
+return unrelated
+"""),
+    ("BQ192_MUST_JOIN_REUSE_PURE", """
+local function unrelated(fn, a, b)
+	return fn(a, b)
+end
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local w2 = setmetatable({}, { __mul = note })
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local use
+do
+	local function weight(v)
+		local w = v * 2
+		return w - 6
+	end
+	if _G.unset then print(1) end
+	function use(x)
+		local a = apply
+		local q = apply(weight, x)
+		return q
+	end
+end
+print(pcall(use, w2))
+print(table.concat(log, ","))
+return unrelated
+"""),
+    ("BQ192_MUST_JOIN_LEN_ADD", """
+local function unrelated(fn, a, b)
+	return fn(a, b) + #b + 8
+end
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local w2 = setmetatable({}, { __mul = note })
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local use
+do
+	local function weight(v)
+		local w = v * 2
+		return w - 6
+	end
+	if _G.unset then print(1) end
+	function use(x)
+		local a = apply
+		local q = apply(weight, x)
+		return q
+	end
+end
+print(pcall(use, w2))
+print(table.concat(log, ","))
+return unrelated
+"""),
+    ("BQ192_MUST_NEST10_PURE", (
+        """
+local function unrelated(fn, a, b)
+	return fn(a, b)
+end
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local w2 = setmetatable({}, { __mul = note })
+local function weight(v)
+	local w = v * 2
+	return w - 6
+end
+"""
+        + "".join(f"local function nest{i}()\n" for i in range(10))
+        + """local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local function use(x)
+	local a = apply
+	local q = apply(weight, x)
+	return q
+end
+return use
+end
+"""
+        + "".join(f"return nest{i}\nend\n" for i in range(9, 0, -1))
+        + """local t = {nest0}
+local u = t[1]()()()()()()()()()()
+print(pcall(u, w2))
+print(table.concat(log, ","))
+return unrelated
+"""
+    )),
+    ("BQ192_NOOP_FIELD_EARLY_RET", """
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local function weight(v)
+	local w = v * 2
+	return w - 6
+end
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local function use(x)
+	print("check")
+	local M = {}
+	local q = apply(weight, x)
+	if q then
+		function M.noop(a,b) if a then return 1 end return 2 end return end
+	return 0
+end
+print(pcall(use, setmetatable({}, { __mul = note })))
+print(table.concat(log, ","))
+return use
+"""),
+    ("BQ192_NOOP_FIELD_EARLY_RET_VAL", """
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local function weight(v)
+	local w = v * 2
+	return w - 6
+end
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local function use(x)
+	print("check")
+	local M = {}
+	local q = apply(weight, x)
+	if q then
+		function M.noop(a,b) if a then return 1 end return 2 end return 1 end
+	return 0
+end
+print(pcall(use, setmetatable({}, { __mul = note })))
+print(table.concat(log, ","))
+return use
+"""),
+    ("BQ192_NOOP_LOCAL_EARLY_RET_SELF", """
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local function weight(v)
+	local w = v * 2
+	return w - 6
+end
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local function use(x)
+	print("check")
+	local q = apply(weight, x)
+	if q then
+		local function noop(a,b) if a then return 1 end return 2 end return noop end
+	return 0
+end
+print(pcall(use, setmetatable({}, { __mul = note })))
+print(table.concat(log, ","))
+return use
+"""),
+]
+
+# Pass-2 REF-mutated local-closure negative checks: the REF-captured `g` is mutated to vararg `other` by
+# `replace`, so `bqSiteCallsLocalClosure` MUST NOT bypass Pass 2 refusal; all 5 must refuse in Pass 2
+# (2 attempts, exact owner) and produce the exact O2 endpoint (7/7/7) across O0/O1/O2.
+_REF_MUT_TEMPLATE = """
+local function unrelated(fn, a, b)
+	return fn(a, b)
+end
+local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 4
+end
+local w2 = setmetatable({}, { __mul = note })
+local function weight(v)
+	local w = v * 2
+	return w - 6
+end
+local function other(v, ...)
+	local w = v * 2
+	return w + 8
+end
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local function wrap(g, x)
+	return apply(g, x)
+end
+local function use(x)
+	local a = apply
+	local g = weight
+	local function replace() g = other end
+	__STMT__
+	local q = __CALL__
+	return q
+end
+print(pcall(use, w2))
+print(table.concat(log, ","))
+return unrelated, wrap
+"""
+
+BQ192_NONVARARG_REF_MUTATION_NEGATIVES = [
+    ("BQ192_NEG_REF_MUT_COND_IF", _REF_MUT_TEMPLATE.replace("__STMT__", "if x then pcall(replace) end").replace("__CALL__", "unrelated(a, g, x)"), "unrelated"),
+    ("BQ192_NEG_REF_MUT_UNCOND", _REF_MUT_TEMPLATE.replace("__STMT__", "pcall(replace)").replace("__CALL__", "unrelated(a, g, x)"), "unrelated"),
+    ("BQ192_NEG_REF_MUT_WHILE", _REF_MUT_TEMPLATE.replace("__STMT__", "local i = 1; while i > 0 do pcall(replace); i -= 1 end").replace("__CALL__", "unrelated(a, g, x)"), "unrelated"),
+    ("BQ192_NEG_REF_MUT_IPAIRS", _REF_MUT_TEMPLATE.replace("__STMT__", "for _, i in ipairs({1}) do pcall(replace) end").replace("__CALL__", "unrelated(a, g, x)"), "unrelated"),
+    ("BQ192_NEG_REF_MUT_DIRECT_WRAP", _REF_MUT_TEMPLATE.replace("__STMT__", "pcall(replace)").replace("__CALL__", "wrap(g, x)"), "unrelated"),
 ]
 
 
@@ -723,13 +979,46 @@ return use, unrelated, sink
     )
 
 
+def _make_seq_do_closures_src(n_blocks):
+    blocks = "".join(
+        f"""do
+	local function weight{i}(v)
+		local w = v * 2
+		return w - 6
+	end
+	local function use{i}(x)
+		local f = apply
+		local q = apply(weight{i}, x)
+		return q
+	end
+	t[{i + 1}] = use{i}
+end
+"""
+        for i in range(n_blocks)
+    )
+    return (
+        """
+local function unrelated(fn, a, b)
+	return fn(a, b)
+end
+local function apply(g, x)
+	local r = g(x)
+	return r
+end
+local t = {}
+"""
+        + blocks
+        + "return unrelated, t\n"
+    )
+
+
 def attempt_counter(build):
-    """A decompiler that counts decompileOnce calls, gap metadata, and full protoFlowOf work & timings."""
+    """A decompiler that counts decompileOnce calls, gap metadata, and full outermost protoFlowOf/mustFlowOf timings."""
     src = Path(build).read_text()
     anchor = "local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, forceRefusals)\n"
     probe = src.replace(anchor, anchor + "\tDecompiler.attempts = (Decompiler.attempts or 0) + 1\n", 1)
     assert probe != src, "decompileOnce anchor not found in build"
-    consumer = "local function bqConsumes(F, j, held)\n"
+    consumer = "local function bqConsumes(p, F, j, held)\n"
     assert consumer in probe
     probe = probe.replace(consumer, consumer + """
     if j.op == OP.CALL then
@@ -744,17 +1033,46 @@ def attempt_counter(build):
         gap_anchor
         + "\t\tDecompiler.inlineGap = chunk.inlineGap ~= nil\n"
         + "\t\tDecompiler.inlineGapPass = chunk.inlineGap and chunk.inlineGap.pass or 0\n"
-        + "\t\tDecompiler.inlineGapOwner = chunk.inlineGap and chunk.inlineGap.owner or -1\n"
-        + "\t\tDecompiler.inlineGapBudget = chunk.inlineGap and chunk.inlineGap.budget == true or false\n"
         + "\t\tlocal _go = chunk.inlineGap and chunk.protos[chunk.inlineGap.owner]\n"
         + "\t\tDecompiler.inlineGapOwnerName = _go and (_go.debugname or '') or ''\n",
         1,
     )
-    pf_start_anchor = "\t\tinProgress[X] = true\n"
-    assert probe.count(pf_start_anchor) == 1, "protoFlowOf start anchor not unique in build"
+    # Time the ENTIRE outermost chunk.siteLiveProtos / chunk.mustLocalCallPcs queries (every return path,
+    # zero double-counting of nested recursive calls).
+    slp_anchor = "\tchunk.siteLiveProtos = function(X, sites)\n"
+    assert probe.count(slp_anchor) == 1, "siteLiveProtos anchor not unique in build"
     probe = probe.replace(
-        pf_start_anchor,
-        "\t\tlocal _pf_t0 = os.clock()\n" + pf_start_anchor,
+        slp_anchor,
+        slp_anchor + "\t\tlocal _pf_t0 = os.clock()\n",
+        1,
+    )
+    slp_ret_anchor = "\t\treturn (protoFlowOf(X, 0, siteMap, siteWritten))\n"
+    assert probe.count(slp_ret_anchor) == 1, "siteLiveProtos return anchor not unique in build"
+    probe = probe.replace(
+        slp_ret_anchor,
+        "\t\tlocal _pf_r = protoFlowOf(X, 0, siteMap, siteWritten)\n"
+        + "\t\tDecompiler.pfTime = (Decompiler.pfTime or 0) + (os.clock() - _pf_t0)\n"
+        + "\t\treturn _pf_r\n",
+        1,
+    )
+    must_anchor = "\tchunk.mustLocalCallPcs = function(p, mayBeLocal)\n"
+    assert probe.count(must_anchor) == 1, "mustLocalCallPcs anchor not unique in build"
+    probe = probe.replace(
+        must_anchor,
+        must_anchor
+        + "\t\tlocal _mf_t0 = os.clock()\n"
+        + "\t\tlocal flow = mustFlowOf(p, mayBeLocal)\n"
+        + "\t\tDecompiler.mfTime = (Decompiler.mfTime or 0) + (os.clock() - _mf_t0)\n"
+        + "\t\treturn if flow then flow.calls else EMPTY_LIST\n"
+        + "\tend\n"
+        + "\tlocal _dead_must_skip = function(p, mayBeLocal)\n",
+        1,
+    )
+    mf_step_anchor = "\t\tlocal function stepBlock(bi, record)\n"
+    assert probe.count(mf_step_anchor) == 1, "mustFlowOf stepBlock anchor not unique in build"
+    probe = probe.replace(
+        mf_step_anchor,
+        mf_step_anchor + "\t\t\tDecompiler.mustSteps = (Decompiler.mustSteps or 0) + 1\n",
         1,
     )
     step_anchor = "\t\tlocal function stepBlock(bi)\n"
@@ -771,66 +1089,63 @@ def attempt_counter(build):
         + "\t\t\tlocal comp = sccs[ci]\n",
         1,
     )
-    pf_end_anchor = "\t\tinProgress[X] = nil\n\t\tif not isSite then\n"
-    assert probe.count(pf_end_anchor) == 1, "protoFlowOf end anchor not unique in build"
-    probe = probe.replace(
-        pf_end_anchor,
-        "\t\tDecompiler.pfTime = (Decompiler.pfTime or 0) + (os.clock() - _pf_t0)\n" + pf_end_anchor,
-        1,
-    )
-    seed_anchor = "\t\t\t\tfor k = #comp, 1, -1 do\n\t\t\t\t\tlocal bi = comp[k]\n"
-    assert probe.count(seed_anchor) == 1, "queue seed anchor not unique in build"
-    probe = probe.replace(
-        seed_anchor,
-        "\t\t\t\tfor k = #comp, 1, -1 do\n"
+    seed_anchor = "\t\t\t\tfor k = #comp, 1, -1 do\n\t\t\t\t\tlocal bi = comp[k]\n\t\t\t\t\tif inState[bi] then\n"
+    assert probe.count(seed_anchor) == 2, "queue seed anchor count changed in build"
+    # Instrument the second occurrence (protoFlowOf; first is mustFlowOf).
+    idx_seed = probe.rfind(seed_anchor)
+    probe = (
+        probe[:idx_seed]
+        + "\t\t\t\tfor k = #comp, 1, -1 do\n"
         + "\t\t\t\t\tDecompiler.schedInspections = (Decompiler.schedInspections or 0) + 1\n"
-        + "\t\t\t\t\tlocal bi = comp[k]\n",
-        1,
+        + "\t\t\t\t\tlocal bi = comp[k]\n"
+        + "\t\t\t\t\tif inState[bi] then\n"
+        + probe[idx_seed + len(seed_anchor):]
     )
     pop_anchor = "\t\t\t\twhile qHead <= curQTail do\n\t\t\t\t\tlocal bi = q[qHead]\n"
-    assert probe.count(pop_anchor) == 1, "queue pop anchor not unique in build"
-    probe = probe.replace(
-        pop_anchor,
-        "\t\t\t\twhile qHead <= curQTail do\n"
+    assert probe.count(pop_anchor) == 2, "queue pop anchor count changed in build"
+    idx_pop = probe.rfind(pop_anchor)
+    probe = (
+        probe[:idx_pop]
+        + "\t\t\t\twhile qHead <= curQTail do\n"
         + "\t\t\t\t\tDecompiler.schedInspections = (Decompiler.schedInspections or 0) + 1\n"
-        + "\t\t\t\t\tlocal bi = q[qHead]\n",
-        1,
+        + "\t\t\t\t\tlocal bi = q[qHead]\n"
+        + probe[idx_pop + len(pop_anchor):]
     )
     tarjan_anchor = "\t\twhile dn > 0 do\n\t\t\tlocal u, step = dfsNode[dn], dfsStep[dn]\n"
-    assert probe.count(tarjan_anchor) == 1, "tarjan loop anchor not unique in build"
-    probe = probe.replace(
-        tarjan_anchor,
-        "\t\twhile dn > 0 do\n"
+    assert probe.count(tarjan_anchor) == 2, "tarjan loop anchor count changed in build"
+    idx_tj = probe.rfind(tarjan_anchor)
+    probe = (
+        probe[:idx_tj]
+        + "\t\twhile dn > 0 do\n"
         + "\t\t\tDecompiler.tarjanSteps = (Decompiler.tarjanSteps or 0) + 1\n"
-        + "\t\t\tlocal u, step = dfsNode[dn], dfsStep[dn]\n",
-        1,
+        + "\t\t\tlocal u, step = dfsNode[dn], dfsStep[dn]\n"
+        + probe[idx_tj + len(tarjan_anchor):]
     )
     probe_path = Path(".scratch") / "cross_power_attempts.luau"
     probe_path.parent.mkdir(exist_ok=True)
     probe_path.write_text(probe)
     dec = Decompiler(str(probe_path))
     reset = dec.L.load_chunk(
-        "DEC.attempts, DEC.heldCall, DEC.openCall, DEC.inlineGap, DEC.inlineGapPass, DEC.inlineGapOwner, "
-        "DEC.inlineGapBudget, DEC.inlineGapOwnerName, DEC.flowSteps, DEC.flowBlocks, DEC.schedInspections, "
-        "DEC.tarjanSteps, DEC.pfTime = 0, false, false, false, 0, -1, false, '', 0, 0, 0, 0, 0"
+        "DEC.attempts, DEC.heldCall, DEC.openCall, DEC.inlineGap, DEC.inlineGapPass, DEC.inlineGapOwnerName, "
+        "DEC.flowSteps, DEC.flowBlocks, DEC.schedInspections, DEC.tarjanSteps, DEC.pfTime, DEC.mustSteps, DEC.mfTime "
+        "= 0, false, false, false, 0, '', 0, 0, 0, 0, 0, 0, 0"
     )
     count = dec.L.load_chunk(
-        "return DEC.attempts, DEC.heldCall, DEC.openCall, DEC.inlineGap, DEC.inlineGapPass, DEC.inlineGapOwner, "
-        "DEC.inlineGapBudget, DEC.inlineGapOwnerName, DEC.flowSteps, DEC.flowBlocks, DEC.schedInspections, "
-        "DEC.tarjanSteps, DEC.pfTime"
+        "return DEC.attempts, DEC.heldCall, DEC.openCall, DEC.inlineGap, DEC.inlineGapPass, DEC.inlineGapOwnerName, "
+        "DEC.flowSteps, DEC.flowBlocks, DEC.schedInspections, DEC.tarjanSteps, DEC.pfTime, DEC.mustSteps, DEC.mfTime"
     )
 
     def decompile(bc):
         reset()
         ok, text, errors = dec.decompile(bc)
         (
-            attempts, held, opened, has_gap, gap_pass, gap_owner, gap_budget, gap_owner_name,
-            flow_steps, flow_blocks, sched_insp, tarjan_steps, pf_time,
+            attempts, held, opened, has_gap, gap_pass, gap_owner_name,
+            flow_steps, flow_blocks, sched_insp, tarjan_steps, pf_time, must_steps, mf_time,
         ) = count()
         return (
-            ok, text, errors, int(attempts), held, opened, has_gap, int(gap_pass), int(gap_owner),
-            bool(gap_budget), str(gap_owner_name), int(flow_steps), int(flow_blocks), int(sched_insp),
-            int(tarjan_steps), float(pf_time),
+            ok, text, errors, int(attempts), held, opened, has_gap, int(gap_pass), str(gap_owner_name),
+            int(flow_steps), int(flow_blocks), int(sched_insp), int(tarjan_steps),
+            float(pf_time), int(must_steps), float(mf_time),
         )
     return decompile
 
@@ -923,8 +1238,8 @@ def compare(build):
                 assert text.count(call_needle) == 2, (name, mode, source, call_needle, text)
                 if mode == "normal":
                     (
-                        _, again, _, attempts, _, _, _, _, _, _, _,
-                        flow_steps, flow_blocks, sched_insp, tarjan_steps, _,
+                        _, again, _, attempts, _, _, _, _, _,
+                        flow_steps, flow_blocks, sched_insp, tarjan_steps, _, _, _,
                     ) = counted(data)
                     assert again == text and attempts == 1, (name, source, attempts)
                     if name == "BQ192_SEQUENTIAL_LOOPS_LINEAR_SCHEDULER":
@@ -946,18 +1261,62 @@ def compare(build):
                             print(key, source, "->", target, "expected", repr(alternate), "got", repr(got))
                         failures[key] += 1
         print(name, "mismatches:", failures.total() - before, flush=True)
-    # Two-size empirical scaling guard over the entirety of protoFlowOf (catches unhooked quadratic inner loops):
-    # 8x jump on sequential ipairs loops (48 -> 384, ~289 -> ~2305 blocks); each sample accumulates 8 passes so
-    # timing sits well above clock noise (no large absolute floor masking an 8^2 = 64x quadratic blowup).
+    for name, src, exp_owner in BQ192_NONVARARG_REF_MUTATION_NEGATIVES:
+        before = failures.total()
+        originals = {(o, g): run_program(src, o, g) for o in (0, 1, 2) for g in (1, 2)}
+        assert all(ok for ok, _, _ in originals.values()), name
+        for g in (1, 2):
+            source = (2, g)
+            _, expected, bc = originals[source]
+            for mode, dec, data in (("normal", plain, bc), ("roblox", plain, roblox_encode(bc, offsets(bc)))):
+                ok, text, errors = dec.decompile(data)
+                assert ok and not errors, (name, mode, source, text)
+                assert text.count("apply(") == 1, (name, mode, source, text)
+                if mode == "normal":
+                    _, again, _, attempts, _, _, has_gap, gap_pass, gap_owner_name = counted(data)[:9]
+                    assert again == text and attempts == 2 and has_gap and gap_pass == 2 and gap_owner_name == exp_owner, (
+                        name, source, attempts, has_gap, gap_pass, gap_owner_name, exp_owner
+                    )
+                for o in (0, 1, 2):
+                    target = (o, g)
+                    _, alternate, _ = originals[target]
+                    comparisons += 1
+                    ok, got, _ = run_program(text, *target)
+                    if not ok or got not in (expected, alternate):
+                        key = name, mode
+                        if not failures[key]:
+                            print(key, source, "->", target, "expected", repr(expected), "or", repr(alternate), "got", repr(got))
+                        failures[key] += 1
+        print(name, "mismatches:", failures.total() - before, flush=True)
+    # Two-size empirical scaling guards (catches unhooked quadratic inner loops across all phases):
+    # 1. protoFlowOf: 8x jump on sequential ipairs loops (48 -> 384, ~289 -> ~2305 blocks), timing the entire
+    #    outermost siteLiveProtos call over 8 accumulated passes (no double-counting, covers early returns);
+    #    linear grows ~8x while triangular/full quadratic grows ~18x-64x -> threshold 16x.
     bc_pf_s = run_program(_make_seq_loops_src(48), 2, 1)[2]
     bc_pf_l = run_program(_make_seq_loops_src(384), 2, 1)[2]
-    t_pf_s = min(sum(counted(bc_pf_s)[15] for _ in range(8)) for _ in range(3))
+    t_pf_s = min(sum(counted(bc_pf_s)[13] for _ in range(8)) for _ in range(3))
     r_pf_l_samples = [[counted(bc_pf_l) for _ in range(8)] for _ in range(3)]
-    t_pf_l = min(sum(r[15] for r in sample) for sample in r_pf_l_samples)
+    t_pf_l = min(sum(r[13] for r in sample) for sample in r_pf_l_samples)
     r_pf_l0 = r_pf_l_samples[0][0]
-    assert r_pf_l0[3] == 1 and r_pf_l0[12] >= 2000, ("pf_scale", r_pf_l0[3], r_pf_l0[12])
-    assert t_pf_l < max(0.005, 20.0 * t_pf_s), ("pf_scale_quadratic", t_pf_s, t_pf_l)
-    print(f"scaling: pf(48->384, x8)={t_pf_s*1e3:.3f}ms->{t_pf_l*1e3:.3f}ms ({t_pf_l/max(t_pf_s,1e-9):.2f}x)", flush=True)
+    assert r_pf_l0[3] == 1 and r_pf_l0[10] >= 2000, ("pf_scale", r_pf_l0[3], r_pf_l0[10])
+    assert t_pf_l < max(0.005, 16.0 * t_pf_s), ("pf_scale_quadratic", t_pf_s, t_pf_l)
+    # 2. mustFlowOf (B4 resolver): 8x jump on sequential do-blocks reusing a physical register (24 -> 192 blocks),
+    #    verifying both exact linear block-step count and accumulated outermost timing ratio < 16x.
+    bc_mf_s = run_program(_make_seq_do_closures_src(24), 2, 1)[2]
+    bc_mf_l = run_program(_make_seq_do_closures_src(192), 2, 1)[2]
+    r_mf_s_samples = [[counted(bc_mf_s) for _ in range(8)] for _ in range(3)]
+    r_mf_l_samples = [[counted(bc_mf_l) for _ in range(8)] for _ in range(3)]
+    t_mf_s = min(sum(r[15] for r in sample) for sample in r_mf_s_samples)
+    t_mf_l = min(sum(r[15] for r in sample) for sample in r_mf_l_samples)
+    r_mf_s0, r_mf_l0 = r_mf_s_samples[0][0], r_mf_l_samples[0][0]
+    assert r_mf_l0[3] == 1 and r_mf_l0[1].count("apply(") == 193, ("mf_scale_att", r_mf_l0[3], r_mf_l0[1].count("apply("))
+    assert r_mf_s0[14] > 0 and r_mf_l0[14] <= 10 * r_mf_s0[14], ("mf_scale_steps", r_mf_s0[14], r_mf_l0[14])
+    assert t_mf_l < max(0.005, 16.0 * t_mf_s), ("mf_scale_quadratic", t_mf_s, t_mf_l)
+    print(
+        f"scaling: pf(48->384, x8)={t_pf_s*1e3:.3f}ms->{t_pf_l*1e3:.3f}ms ({t_pf_l/max(t_pf_s,1e-9):.2f}x) "
+        f"mf(24->192, x8)={t_mf_s*1e3:.3f}ms->{t_mf_l*1e3:.3f}ms ({t_mf_l/max(t_mf_s,1e-9):.2f}x, steps {r_mf_s0[14]}->{r_mf_l0[14]})",
+        flush=True,
+    )
     print(build, comparisons, "comparisons; mismatches:", dict(failures))
     return failures
 
