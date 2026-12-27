@@ -1,0 +1,10 @@
+CPUGATE {"cpu_model": "Intel(R) Xeon(R) 6973P-C", "cpu_count": 4, "python": "3.12.16", "pluau": "0.1.2"}
+CPUGATE chunks=536 corpus_sha256=a5063022a18b4dba2e0fdd843641b6e84dc4c780133d5febb57bf332c89fcc5a rounds=45 aa=True frozen=tests/frozen/v16j3_suite fuzz=40
+CPUGATE base .scratch/build-0.luau sha256=d1ceda46c4ecc1110ff49eaf6f64e52e06552953a080b51e3d00f8dfb61ca785
+CPUGATE copy .scratch/build-0.luau sha256=d1ceda46c4ecc1110ff49eaf6f64e52e06552953a080b51e3d00f8dfb61ca785
+CPUGATE candidate1 .scratch/build-1.luau sha256=ee524060fb069ddd782ff2327724142774fbc95dc19a64492b52ac33173efa08
+CPUGATE load_before=(0.27685546875, 0.13330078125, 0.04833984375) load_after=(1.13427734375, 0.80712890625, 0.37744140625)
+CPUGATE comparison                   median      95% bootstrap CI       interpretation
+CPUGATE copy/base                      1.0063   [0.9980, 1.0102]       A/A valid
+CPUGATE candidate1/sqrt(base*copy)     1.0132   [1.0069, 1.0200]       measurable regression
+# COMPLETE
