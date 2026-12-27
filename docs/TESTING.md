@@ -319,9 +319,16 @@ that found nothing on main are replaced. The new ones call small inlinable
 helpers that report their caller and stack depth from varied expression contexts,
 call multret helpers in truncating and expanding positions, compare closures with
 `rawequal` (shared versus fresh closures), and observe frames from inside coroutines
-and `xpcall` handlers. Use `--dump SEED` to reproduce one. The CI helper tests run
-seeds 0–44, 1000000–1000063 and 2000000–2000063 on the reference VM at all nine
-configs.
+and `xpcall` handlers. From 3000000 onward, `closure_sharing_r23` replaces that
+`rawequal` family (`seed % 8 == 5`). It passes self-recursive local functions to
+registration helpers that O2 inlines, so at `-g2` the helper's parameter names
+their register, and creates them repeatedly in loops or non-inlined factories to
+check that `DUPCLOSURE` identity (`rawequal`) survives decompiling. Some seeds
+also observe frames of an O2-inlined recursive call; others are non-sharing
+controls (assigned binding, or a captured reassigned local or loop index). Use
+`--dump SEED` to reproduce one. The CI helper tests run seeds 0–44,
+1000000–1000063, 2000000–2000063 and 3000000–3000031 on the reference VM at all
+nine configs.
 
 `fuzz_r6` selects by `seed % 5`: byte strings and long brackets, adjacent
 floats and constant folding, compound proxy updates, iterator mutation and
