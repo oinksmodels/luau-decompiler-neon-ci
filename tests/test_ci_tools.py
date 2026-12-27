@@ -446,11 +446,12 @@ class WorkflowTools(unittest.TestCase):
         def assert_tags_documented(source):
             lines = source.splitlines()
             tree = ast.parse(source)
-            assigns = [node.value for node in tree.body
+            assigns = [node for node in tree.body
                        if isinstance(node, ast.Assign)
                        and any(isinstance(t, ast.Name) and t.id == "FAMILIES" for t in node.targets)]
             self.assertEqual(len(assigns), 1, "Expected one top-level FAMILIES dict assignment")
-            families_dict = assigns[0]
+            families_assign = assigns[0]
+            families_dict = families_assign.value
             self.assertIsInstance(families_dict, ast.Dict)
 
             def extract_issue(call):
@@ -479,16 +480,18 @@ class WorkflowTools(unittest.TestCase):
                 token = rf"(?<!\d)#{issue}(?!\d)"
                 self.assertTrue(prev.startswith("#") and re.search(token, prev),
                                 f"{label} (#{issue}) needs an explanatory comment with exact #{issue} immediately above it")
-                body = re.sub(token, "", prev).lstrip("# :-").rstrip(" :-")
+                body = re.sub(r"^[#\s:-]+|[\s:-]+$", "", re.sub(token, "", prev))
                 self.assertGreater(len(body), 10,
                                    f"{label} (#{issue}) comment must explain why the tag stays")
 
             seen_issues = set()
+            visited_family_calls = set()
             for key, value in zip(families_dict.keys, families_dict.values):
                 if key is not None:
                     self.assertTrue(isinstance(key, ast.Constant) and isinstance(key.value, str),
                                     f"Expected literal string family key at line {key.lineno}")
                     issue = extract_issue(value)
+                    visited_family_calls.add(id(value))
                     if issue is not None:
                         check_comment(key.lineno, issue, key.value)
                         seen_issues.add(issue)
@@ -496,9 +499,31 @@ class WorkflowTools(unittest.TestCase):
                     self.assertIsInstance(value, ast.DictComp,
                                           f"Unrecognized unpacked expression in FAMILIES at line {value.lineno}")
                     issue = extract_issue(value.value)
+                    visited_family_calls.add(id(value.value))
                     if issue is not None:
                         check_comment(value.lineno, issue, f"dictcomp@{value.lineno}")
                         seen_issues.add(issue)
+
+            # Enforce single-dictionary convention across the entire module: reject any Family(...)
+            # call outside FAMILIES, any reference to Family outside its class definition and those
+            # visited calls, and any mutation/rebinding of FAMILIES (subscript, .update(), |=, etc.).
+            visited_family_names = {id(node.func) for node in ast.walk(families_dict)
+                                    if isinstance(node, ast.Call) and id(node) in visited_family_calls}
+            assign_target_ids = {id(t) for t in families_assign.targets}
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Name) and node.id == "Family":
+                    self.assertIn(id(node), visited_family_names,
+                                  f"Unexpected Family reference outside FAMILIES dict at line {node.lineno}")
+                elif isinstance(node, ast.Name) and node.id == "FAMILIES":
+                    if not isinstance(node.ctx, ast.Load):
+                        self.assertIn(id(node), assign_target_ids,
+                                      f"Unexpected FAMILIES write/rebinding at line {node.lineno}")
+                elif isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id == "FAMILIES":
+                    self.assertIsInstance(node.ctx, ast.Load,
+                                          f"Unexpected FAMILIES subscript mutation at line {node.lineno}")
+                elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "FAMILIES":
+                    self.assertIn(node.attr, {"items", "keys", "values", "get"},
+                                  f"Unexpected FAMILIES attribute access '.{node.attr}' at line {node.lineno}")
             return seen_issues
 
         source = (TESTS / "scale_r3.py").read_text()
@@ -590,6 +615,40 @@ class WorkflowTools(unittest.TestCase):
                 'FAMILIES = {\n'
                 '    # #95: 0123456789\n'
                 '    "a": Family(f, 1, 2, 95),\n'
+                '}\n'
+            )),
+            ("tab_boundary_10", (
+                'FAMILIES = {\n'
+                '    #95:\t0123456789\n'
+                '    "a": Family(f, 1, 2, 95),\n'
+                '}\n'
+            )),
+            ("post_dict_subscript", (
+                'FAMILIES = {\n'
+                '    # #64: documented explanation for first four seeds\n'
+                '    **{f"inline{s}": Family(f, 1, 2, 64) for s in range(4)},\n'
+                '}\n'
+                'FAMILIES["inline4"] = Family(f, 1, 2, issue=64)\n'
+            )),
+            ("post_dict_update", (
+                'FAMILIES = {\n'
+                '    # #41: documented explanation for dn\n'
+                '    "dn": Family(f, 1, 2, 41),\n'
+                '}\n'
+                'FAMILIES.update({"dn": Family(f, 1, 2, 41)})\n'
+            )),
+            ("post_dict_ior", (
+                'FAMILIES = {\n'
+                '    # #41: documented explanation for dn\n'
+                '    "dn": Family(f, 1, 2, 41),\n'
+                '}\n'
+                'FAMILIES |= {"dn": Family(f, 1, 2, 41)}\n'
+            )),
+            ("family_alias_helper", (
+                'def make(): return Family(f, 1, 2, 41)\n'
+                'FAMILIES = {\n'
+                '    # #41: documented explanation for dn\n'
+                '    "dn": Family(f, 1, 2, 41),\n'
                 '}\n'
             )),
             ("terse_comment", (
