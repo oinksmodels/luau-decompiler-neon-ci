@@ -127,6 +127,8 @@ if not args.frozen or (source / "style_forced.luau").exists():
 if not args.frozen or (source / "modules/regress_modules.luau").exists():
     add("modules", 1.3, "modules/harness_ck.py", "harness", build, source / "modules/regress_modules.luau",
         "normal", "forced", "roblox")
+if not args.frozen or (source / "frames_f0b.luau").exists():
+    add("frames_f0b", 3, "frames_f0b_gate.py", build, source / "frames_f0b.luau")
 add("stress", 40, "stress_r1.py", build, "--modes", "normal,roblox")
 s0, n = seed_range(f1) if args.fb else (0, 0)
 add("fbcount", 180 + 170 * n / 100, "fbcount_r2.py", build, s0, n, "--tests", suite)
@@ -380,6 +382,8 @@ def judge(name, rc, dt, text):
         real.append("modules: missing mode summary")
     if name == "style_forced" and "SUMMARY " not in text:
         real.append("style_forced: missing summary")
+    if name == "frames_f0b" and "SUMMARY frames_f0b " not in text:
+        real.append("frames_f0b: missing summary")
     if name == "seeds":
         m = re.search(r"^still failing: \[((?:\d+(?:, \d+)*)?)\]$", text, re.M)
         if not m:

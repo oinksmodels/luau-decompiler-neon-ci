@@ -275,7 +275,7 @@ class WorkflowTools(unittest.TestCase):
                 self.assertIn(name, GENERATOR_SEEDS)
 
     def test_pr_gate_groups(self):
-        common = [f"suite_{i}" for i in range(8)] + ["seeds", "style", "style_forced", "modules", "fbcount"]
+        common = [f"suite_{i}" for i in range(8)] + ["seeds", "style", "style_forced", "modules", "frames_f0b", "fbcount"]
         robust = [f"robust_{i}" for i in range(4)]
         for draft, count, lanes in ((False, 8, 1), (True, 2, 1), (False, 8, 8)):
             with self.subTest(draft=draft, lanes=lanes):
@@ -1241,6 +1241,25 @@ print(h5(obj))
             "local function h0(x) return x * 2 end\nlocal function h1(x)\n\treturn h0(x)\nend",
             "local function h0(x) return x * 2 end local function h1(x) return h0(x) end",
         )
+        b2_nested_multi = """local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end
+	return d
+end
+local obj = setmetatable({}, { __mul = note })
+local function h1(x)
+	local function h0(v) return v * 2 end
+	return h0(x)
+end
+local function h2(x) return h1(x) end
+local function h3(x) return h2(x) end
+local function h4(x) return h3(x) end
+local function h5(x) return h4(x) end
+print(h5(obj))
+"""
+        b2_nested_same = b2_nested_multi.replace(
+            "\tlocal function h0(v) return v * 2 end\n\treturn h0(x)",
+            "\tlocal function h0(v) return v * 2 end return h0(x)",
+        )
         dec_noinline = H.Decompiler(str(BUILD), ", deinline=false")
         dec_plain = H.Decompiler(str(BUILD))
         for label, src, dec, want in (
@@ -1249,6 +1268,8 @@ print(h5(obj))
             ("alias", alias, dec_plain, "\n7\n"),
             ("B3_multi", b3_multi, dec_plain, "5\n"),
             ("B3_single", b3_single, dec_plain, "5\n"),
+            ("B2_nested_multi", b2_nested_multi, dec_plain, "5\n"),
+            ("B2_nested_same", b2_nested_same, dec_plain, "5\n"),
         ):
             for g in (1, 2):
                 with self.subTest(case=label, config=f"O2g{g}"):
@@ -1264,6 +1285,30 @@ print(h5(obj))
                     ok1, got, _ = H.run_program(text, 2, g)
                     self.assertTrue(ok1, got)
                     self.assertEqual(got, exp)
+        # Sole child (`p.p[0]`) and first-of-many child must be recognized as descendants of `outer`
+        # in the Euler tour so O1g2 calls inside child 0 are not spuriously wrapped (Astra S1).
+        euler_sole = """local function f(x) return x + 1 end
+local function outer(a) local function first(x) return f(x) end print(first(a)) return first end
+return (nil or outer)(0)(1)
+"""
+        euler_first_of_many = """local function f(x) return x + 1 end
+local function outer(a)
+	local function first(x) return f(x) end
+	local function second(x) return x * 2 end
+	print(first(a), second(a))
+	return first
+end
+return (nil or outer)(0)(1)
+"""
+        for label, src in (("euler_sole", euler_sole), ("euler_first_of_many", euler_first_of_many)):
+            with self.subTest(case=label, config="O1g2"):
+                ok0, exp, bc = H.run_program(src, 1, 2)
+                self.assertTrue(ok0, exp)
+                okd, text, errs = dec_plain.decompile(bc)
+                self.assertTrue(okd and errs == 0, text)
+                self.assertNotIn("(nil or f)", text)
+                ok1, got, _ = H.run_program(text, 1, 2)
+                self.assertTrue(ok1 and got == exp, got)
         # Statement-position `(nil or f)(args)` after an expression-ending line must use guardLine (`do ... end`),
         # and succeed with non-error output (no `table.concat` error masking).
         r23_cases = dict(H.load_cases(TESTS / "regress.d/0274-noinline-callsite-r23-identity.luau"))
@@ -1280,10 +1325,7 @@ print(h5(obj))
                 self.assertTrue(ok1, got)
                 self.assertEqual(got, exp)
         # Indexed store directly on a guarded call result must also wrap via guardLine (`do (nil or ...).hit = 9 end`).
-        gl_idx_src = r23_cases["PRF_GUARDLINE_INDEX_ASSIGN"].replace(
-            "\tholder = x\n\tgetBox(1).hit = 9",
-            "\tholder = x;\n\t(nil or getBox)(0).hit = 9",
-        )
+        gl_idx_src = r23_cases["PRF_GUARDLINE_INDEX_ASSIGN"]
         for g in (0, 1, 2):
             with self.subTest(case="guardLine_index", config=f"O2g{g}"):
                 ok0, exp, bc = H.run_program(gl_idx_src, 2, g)
@@ -1309,6 +1351,55 @@ print(h5(obj))
                 self.assertTrue(okd2 and errs2 == 0, txt2)
                 ok2, got2, _ = H.run_program(txt2, 2, g)
                 self.assertTrue(ok2 and got2 == exp, got2)
+
+    def test_frames_f0b_gate_contract(self):
+        import frames_f0b_gate as F0B
+        cases = [name for name, _ in H.load_cases(TESTS / "frames_f0b.luau")]
+        self.assertEqual(len(cases), 10)
+        # 1) Live run against checked-in bundle: all 250 gated cells pass, all 20 O2g0 cells mismatch.
+        rc, errors, _ = F0B.run_gate(BUILD, TESTS / "frames_f0b.luau")
+        self.assertEqual(rc, 0, errors)
+        self.assertEqual(errors, [])
+
+        # 2) Unit tests for the strict O2g0 contract (non-mismatch failure & unexpected pass).
+        sample_cases = ["CASE_A", "CASE_B"]
+        ok_out = "\n".join([
+            "FAIL [normal] CASE_A O2g0 mismatch: expected 'f' got 'use'",
+            "FAIL [normal] CASE_B O2g0 mismatch: expected 'f' got 'use'",
+            "SUMMARY [normal] pass 16/18 {'mismatch': 2, 'pass': 16}",
+            "SUMMARY [forced] pass 18/18 {'pass': 18}",
+            "FAIL [roblox] CASE_A O2g0 mismatch: expected 'f' got 'use'",
+            "FAIL [roblox] CASE_B O2g0 mismatch: expected 'f' got 'use'",
+            "SUMMARY [roblox] pass 16/18 {'mismatch': 2, 'pass': 16}",
+            "# COMPLETE",
+        ])
+        self.assertEqual(F0B.evaluate_harness_output(ok_out, sample_cases), [])
+
+        # Any O2g0 non-mismatch (decomp_error, recompile, timeout, roblox_diff, ...) MUST fail.
+        bad_status = ok_out.replace(
+            "FAIL [normal] CASE_A O2g0 mismatch: expected 'f' got 'use'",
+            "FAIL [normal] CASE_A O2g0 decomp_error: crash",
+        )
+        errs_status = F0B.evaluate_harness_output(bad_status, sample_cases)
+        self.assertTrue(any("non-mismatch (decomp_error)" in e for e in errs_status), errs_status)
+
+        # Any O2g0 cell that passes MUST fail with 'promote to regress.d'.
+        o2g0_passed = ok_out.replace(
+            "FAIL [roblox] CASE_B O2g0 mismatch: expected 'f' got 'use'\n", ""
+        ).replace(
+            "SUMMARY [roblox] pass 16/18 {'mismatch': 2, 'pass': 16}",
+            "SUMMARY [roblox] pass 17/18 {'mismatch': 1, 'pass': 17}",
+        )
+        errs_promote = F0B.evaluate_harness_output(o2g0_passed, sample_cases)
+        self.assertTrue(any("promote to regress.d" in e for e in errs_promote), errs_promote)
+
+        # Any non-O2g0 failure (e.g. O2g1 or forced O2g0) MUST fail.
+        o2g1_fail = ok_out.replace(
+            "SUMMARY [normal] pass 16/18 {'mismatch': 2, 'pass': 16}",
+            "FAIL [normal] CASE_A O2g1 mismatch: bad\nSUMMARY [normal] pass 15/18 {'mismatch': 3, 'pass': 15}",
+        )
+        errs_g1 = F0B.evaluate_harness_output(o2g1_fail, sample_cases)
+        self.assertTrue(any("CASE_A O2g1 mismatch" in e for e in errs_g1), errs_g1)
 
     def test_class2_source_identities(self):
         h6 = "local function h6(x) return x * 2 + 1 end\nprint(h6(1))\n"
