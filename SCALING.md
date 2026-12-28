@@ -13420,3 +13420,38 @@ A/A: identical build bytes; relative timing differences are noise.
 | nested_functions | O2g0 | 128 | 2.663 | 2.667 | 3.484 | 3.484 |
 
 </details>
+
+## [Run 52247862431 · attempt 1](https://github.com/oinksmodels/luau-decompiler-neon-ci/actions/runs/52247862431/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `65545b4e6556853ec518b866993d635281aad165` (sha256 `9f81ae725d84`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `65545b4e6556853ec518b866993d635281aad165` (sha256 `a4331166f52c`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| deinline_methods #192 | O2g1 | 512 | 1.014 | 1.037 | 1.257 | 1.004 | 1.004 | same | FAIL time |
+| deinline_methods #192 | O2g2 | 512 | 1.023 | 1.038 | 1.199 | 1.004 | 1.004 | same | FAIL time |
+| nested_functions #95 | O1g2 | 128 | 1.234 | 1.235 | 1.008 | 1.734 | 1.734 | same | XFAIL bytes |
+| nested_functions #95 | O2g0 | 128 | 1.252 | 1.145 | 0.636 | 1.734 | 1.734 | same | XFAIL bytes |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| deinline_methods | O2g1 | 64 | 1.947 | 1.932 | 1.972 | 1.972 |
+| deinline_methods | O2g1 | 128 | 1.976 | 1.980 | 1.994 | 1.994 |
+| deinline_methods | O2g1 | 256 | 2.000 | 2.051 | 2.008 | 2.008 |
+| deinline_methods | O2g1 | 512 | 2.040 | 2.052 | 2.004 | 2.004 |
+| deinline_methods | O2g2 | 64 | 1.902 | 1.978 | 1.968 | 1.968 |
+| deinline_methods | O2g2 | 128 | 1.989 | 1.866 | 1.993 | 1.993 |
+| deinline_methods | O2g2 | 256 | 2.023 | 2.049 | 2.008 | 2.008 |
+| deinline_methods | O2g2 | 512 | 2.043 | 2.059 | 2.004 | 2.004 |
+| nested_functions | O1g2 | 16 | 1.882 | 1.802 | 2.478 | 2.478 |
+| nested_functions | O1g2 | 32 | 2.076 | 1.905 | 2.815 | 2.815 |
+| nested_functions | O1g2 | 64 | 2.280 | 2.254 | 3.174 | 3.174 |
+| nested_functions | O1g2 | 128 | 2.429 | 2.458 | 3.484 | 3.484 |
+| nested_functions | O2g0 | 16 | 1.815 | 1.687 | 2.478 | 2.478 |
+| nested_functions | O2g0 | 32 | 2.122 | 1.818 | 2.815 | 2.815 |
+| nested_functions | O2g0 | 64 | 2.277 | 2.042 | 3.174 | 3.174 |
+| nested_functions | O2g0 | 128 | 2.491 | 2.395 | 3.484 | 3.484 |
+
+</details>
