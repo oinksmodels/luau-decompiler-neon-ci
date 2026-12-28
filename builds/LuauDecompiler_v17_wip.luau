@@ -14405,7 +14405,8 @@ function Printer:shapeDry(stmts, fctx)
 	self.loopSelfCache = self.loopSelfCache or {}
 	self.upvalStoreCache = self.upvalStoreCache or {}
 	self.upvalArrCache = self.upvalArrCache or {}
-	self.itemsPrepassDone = self.itemsPrepassDone or {}
+	self.frozenNames = self.frozenNames or {}
+	self.hasItemsCache = self.hasItemsCache or {}
 	local shadow = setmetatable(table.clone(self), Printer)
 	local ch = table.clone(self.chunk)
 	ch.outerSkip, ch.ctorSkip = copy(self.chunk.outerSkip), copy(self.chunk.ctorSkip)
@@ -14449,6 +14450,7 @@ function Printer:shapeDry(stmts, fctx)
 			pl[k] = cv(v)
 		end
 		s2.vars, s2.list, s2.printedLocals, s2.names = vars, s2.list and list, pl, table.clone(s2.names)
+		s2.namePos, s2.namePosLen = nil, nil -- v21: the copy's own name index (Printer.frozenCount)
 	end
 	for _, c in map do
 		if c.scope and map[c.scope] then
@@ -14556,26 +14558,167 @@ function Printer.frozenCtx(fctx)
 	return { lazyOf = fctx, lens = lens, seq = fctx.seq or 0 }
 end
 
--- v20: a FuncCtx answering FuncCtx:isTaken / canShadow / uniqueName (for a child context) as fctx did when frozen
+-- v20: a FuncCtx answering FuncCtx:isTaken / canShadow / uniqueName (for a child context) as fctx did when frozen.
+-- v21 (review S1): nothing is copied. Its counts are looked up in the frozen scope prefixes (Printer.frozenCount), its
+-- closure variables read through to fctx's (those bound by the frozen sequence), and Printer.dryIsTaken memoizes its
+-- whole-chain answers (takenMemo: it and its ancestors no longer change)
 function Printer.thawCtx(fz)
 	if not fz or not fz.lazyOf then
 		return fz
 	end
 	local fctx = fz.lazyOf
-	local ctx = setmetatable({ p = fctx.p, printer = fctx.printer, counts = {}, upNames = fctx.upNames, closureVars = {},
-		scopes = {}, parent = fctx.parent }, FuncCtx)
-	for _, l in fz.lens do
-		local names = l[1].names
-		for k = 1, l[2] do
-			ctx.counts[names[k]] = (ctx.counts[names[k]] or 0) + 1
+	local lens, src, seq = fz.lens, fctx.closureVars, fz.seq
+	local any = fctx.printer.frozenNames
+	for _, l in lens do
+		Printer.indexScope(l[1], any)
+	end
+	for _, u in fctx.upNames do
+		any[u] = true
+	end
+	local counts = setmetatable({}, { __index = function(t, name)
+		local n = Printer.frozenCount(lens, name)
+		t[name] = n
+		return n
+	end })
+	local function bound(v)
+		return v ~= nil and (v.declSeq or 0) <= seq
+	end
+	local closureVars = setmetatable({}, {
+		__index = function(_, pc)
+			local v = src[pc]
+			return bound(v) and v or nil
+		end,
+		__iter = function()
+			return function(_, k)
+				local v
+				repeat
+					k, v = next(src, k)
+				until k == nil or bound(v)
+				return k, v
+			end, nil, nil
+		end,
+	})
+	-- the first live (not thawed) context above the frozen chain
+	local up = fctx.parent
+	local liveParent = up
+	if up and up.takenMemo then
+		liveParent = up.liveParent
+	end
+	return setmetatable({ p = fctx.p, printer = fctx.printer, counts = counts, upNames = fctx.upNames, upSet = fctx.upSet,
+		closureVars = closureVars, scopes = {}, parent = up, takenMemo = {}, liveParent = liveParent }, FuncCtx)
+end
+
+-- v21 (review S1): how many times name is declared in the frozen scope prefixes lens ({ scope, length }). A dry run's
+-- scope name lists only grow: each scope indexes its names' positions once, shared by every snapshot of it
+function Printer.frozenCount(lens, name)
+	local n = 0
+	for _, l in lens do
+		local at = Printer.indexScope(l[1])[name]
+		if at then
+			-- positions ascend: how many are within the frozen length (binary search)
+			local lo, hi = 0, #at
+			while lo < hi do
+				local mid = (lo + hi + 1) // 2
+				if at[mid] <= l[2] then
+					lo = mid
+				else
+					hi = mid - 1
+				end
+			end
+			n += lo
 		end
 	end
-	for pc, v in fctx.closureVars do
-		if (v.declSeq or 0) <= fz.seq then
-			ctx.closureVars[pc] = v
+	return n
+end
+
+-- v21: scope sc's name positions (name -> ascending positions in sc.names), extended to its current names, each also
+-- entered in the set any (every name a frozen snapshot may hold)
+function Printer.indexScope(sc, any)
+	local pos = sc.namePos
+	if not pos then
+		pos = {}
+		sc.namePos, sc.namePosLen = pos, 0
+	end
+	local names = sc.names
+	for k = sc.namePosLen + 1, #names do
+		local nm = names[k]
+		local at = pos[nm]
+		if not at then
+			at = {}
+			pos[nm] = at
+		end
+		table.insert(at, k)
+		if any then
+			any[nm] = true
 		end
 	end
-	return ctx
+	sc.namePosLen = #names
+	return pos
+end
+
+-- v21 (review S1): FuncCtx:isTaken for a dry run's contexts below a thawed snapshot: the same answer, but the
+-- snapshots' (immutable) chains are each looked up once per name
+function Printer.dryIsTaken(c, name)
+	if name == "_" then
+		return false
+	end
+	-- the checks that do not depend on any context (a reserved or global name)
+	if FuncCtx.isTaken({ counts = EMPTY_LIST, upNames = EMPTY_LIST, upSet = EMPTY_LIST, printer = c.printer }, name) then
+		return true
+	end
+	local x = c
+	while x and not x.takenMemo do
+		if Printer.frameTaken(x, name) then
+			return true
+		end
+		x = x.parent
+	end
+	if not x then
+		return false
+	end
+	if not c.printer.frozenNames[name] then
+		-- no frozen snapshot holds it: past them (one link), the live enclosing contexts
+		local lp = x.liveParent
+		return lp ~= nil and FuncCtx.isTaken(lp, name)
+	end
+	local path, taken = {}, nil
+	while x do
+		if not x.takenMemo then
+			taken = FuncCtx.isTaken(x, name) -- a live enclosing context
+			break
+		end
+		taken = x.takenMemo[name]
+		if taken ~= nil then
+			break
+		end
+		table.insert(path, x)
+		if Printer.frameTaken(x, name) then
+			taken = true
+			break
+		end
+		x = x.parent
+	end
+	taken = taken == true
+	for _, y in path do
+		y.takenMemo[name] = taken
+	end
+	return taken
+end
+
+-- v21: FuncCtx:isTaken's lookup in context c alone
+function Printer.frameTaken(c, name)
+	if (c.counts[name] or 0) > 0 then
+		return true
+	end
+	local set = c.upSet
+	if not set then
+		set = {}
+		for _, u in c.upNames do
+			set[u] = true
+		end
+		c.upSet = set
+	end
+	return set[name] == true
 end
 
 -- v18: the exact binding record (Printer:shapeDry) of closure occurrence e's body, given the record rec of the function
@@ -14605,15 +14748,47 @@ function Printer:childDry(e, rec)
 		table.remove(stmts)
 	end
 	-- v20 (Neon B2/B3): this body's literal-with-items predictions, as its real print computes them first, so the dry
-	-- run takes the same Printer:replayNamedPrefix decisions (idempotent; no marks, no dry run)
-	self.itemsPrepassDone = self.itemsPrepassDone or {}
-	if not self.itemsPrepassDone[q] then
-		self.itemsPrepassDone[q] = true
+	-- run takes the same Printer:replayNamedPrefix decisions (no marks, no dry run). v21 (review B1): for this
+	-- occurrence (its inherited loop bounds, ctx.upLoopBound): another occurrence of the proto may predict otherwise.
+	-- Only a body with such a literal has any
+	if Printer.protoHasItems(self, q) then
 		self:shapePrepass(q, ctx, stmts, true)
 	end
 	local res = self:shapeDry(stmts, ctx)
 	rec.childRec[e] = res or false
 	return res
+end
+
+-- v21: does proto q's body (outside nested functions) initialize a single local with a table literal with items,
+-- the literals Printer:shapePrepass predicts with onlyItems? Memoized per chunk.
+function Printer.protoHasItems(self, q)
+	local memo = self.hasItemsCache
+	if not memo then
+		memo = {}
+		self.hasItemsCache = memo
+	end
+	local got = memo[q]
+	if got == nil then
+		local function walk(list)
+			for _, st in list do
+				if st.t == "assign" and #st.targets == 1 and #st.values == 1 then
+					local v = Printer.shapeTableOf(st.values[1])
+					if v and #v.items > 0 then
+						return true
+					end
+				end
+				for _, k in { "thenB", "elseB", "body" } do
+					if type(st[k]) == "table" and walk(st[k]) then
+						return true
+					end
+				end
+			end
+			return false
+		end
+		got = walk(q.ast)
+		memo[q] = got
+	end
+	return got
 end
 
 -- v15 (Neon B3): the binding dry run's print position moves past the statement just printed (node: a statement printed
@@ -14982,8 +15157,6 @@ function Printer.loopSelfNamed(self, q, st)
 	return named
 end
 
--- v19: may a loop index around closure occurrences of this function body (its own loops at, or an enclosing
--- function's captured loop index) be named `self`?
 -- v20: the subtable t[k] (created on demand)
 function Printer.trieSub(t, k)
 	local sub = t[k]
@@ -14997,16 +15170,18 @@ end
 -- v20 (review S3): is a loop of q in the loop list (records { reg, bound, prev, st }) named self? Cached per record.
 function Printer.loopsAnySelf(self, q, loops)
 	local l = loops
-	while l do
-		if l.anySelf == nil then
-			l.anySelf = (l.st ~= nil and q ~= nil and Printer.loopSelfNamed(self, q, l.st))
-				or (l.prev ~= nil and Printer.loopsAnySelf(self, q, l.prev))
-		end
-		return l.anySelf
+	if not l then
+		return false
 	end
-	return false
+	if l.anySelf == nil then
+		l.anySelf = (l.st ~= nil and q ~= nil and Printer.loopSelfNamed(self, q, l.st))
+			or (l.prev ~= nil and Printer.loopsAnySelf(self, q, l.prev))
+	end
+	return l.anySelf
 end
 
+-- v19: may a loop index around closure occurrences of this function body (its own loops at, or an enclosing
+-- function's captured loop index) be named `self`?
 function Printer.rootSelfLoop(p, at, fctx, cache)
 	local l = at
 	while l do
@@ -15219,13 +15394,7 @@ function Printer:shapeUpvalResolve(c, ups, env, visited, onStore, onArr, budget,
 				end)
 				if fr2 then
 					fr2.node, fr2.parent, fr2.trie = node, fr, slot
-					local sl = fr.selfLoop
-					local l = loops
-					while l and not sl do
-						sl = l.st ~= nil and q0 ~= nil and Printer.loopSelfNamed(self, q0, l.st)
-						l = l.prev
-					end
-					fr2.selfLoop = sl
+					fr2.selfLoop = fr.selfLoop or Printer.loopsAnySelf(self, q0, loops) -- v21 (review S2): cached
 					table.insert(stack, fr2)
 				end
 			end
@@ -15285,22 +15454,35 @@ function Printer.shapeNestedEvents(self, p, x, m, r, eventsAt, keyStores, namedK
 			inner = inner and inner.prev
 		elseif ev.k == "closure" then
 			local node, at = ev.c, inner
-			-- v17 (review B4): a loop index printed `self` may be renamed by Printer:selfAliases: the exact record decides
-			if ident == nil and getIdent then
-				for _, c2 in node.caps do
+			-- v21 (review S2): this occurrence's captures indexed once (every table's walk visits it): the capture
+			-- indexes of each register, and whether one is a loop index that may be printed `self`
+			local byReg = ev.capsByReg
+			if not byReg then
+				byReg = {}
+				ev.selfCap = false
+				for ci, c2 in node.caps do
+					if c2.kind == "reg" then
+						byReg[c2.r] = byReg[c2.r] or {}
+						table.insert(byReg[c2.r], ci)
+					end
 					if (c2.kind == "reg" and Printer.shapeLoopReg(at, c2.r) and Printer.anySelfLocvar(p, c2.r, eventsAt))
 						or (c2.kind == "up" and fctx.upLoopBound and fctx.upLoopBound[c2.i] and fctx.upNames[c2.i] == "self") then
-						ident = getIdent()
-						selfName = ident and ident.var.name == "self" and fctx or nil
-						break
+						ev.selfCap = true
 					end
 				end
+				ev.capsByReg = byReg
+			end
+			-- v17 (review B4): a loop index printed `self` may be renamed by Printer:selfAliases: the exact record decides
+			if ident == nil and getIdent and ev.selfCap then
+				ident = getIdent()
+				selfName = ident and ident.var.name == "self" and fctx or nil
 			end
 			local capVars = ident and ident.rec.cap[node]
 			local ups, byVal = {}, true -- v17 (review B6): every capture of this printed local, resolved together
-			for ci, cap in node.caps do
+			for _, ci in byReg[r] or EMPTY_LIST do
+				local cap = node.caps[ci]
 				-- v14: only a capture of this printed local (Printer.shapeDry); an unrecorded one is unknown
-				local mine = cap.kind == "reg" and cap.r == r
+				local mine = true
 				local cv = capVars and capVars[ci - 1]
 				if mine and ident and cv ~= ident.var then
 					mine = false
@@ -16889,6 +17071,9 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 		end
 	end
 	local child = FuncCtx.new(self, p, fctx, upNames)
+	if self.dryRec then
+		child.isTaken = Printer.dryIsTaken -- v21 (review S1): memoized lookups through frozen ancestors
+	end
 	child.fixfUp = upVars -- v16k fix-f
 	-- v17.1 D1 (review B4): this occurrence's bracketed nested stores, and those of the occurrences around it
 	child.upMarks = Printer.childUpMarks(fctx, e)
@@ -20288,8 +20473,7 @@ function Printer:assign(s, fctx, out)
 		if v.t == "table" and v.ntB and v.ntB > 0 and (v.ntAux or 0) == 0 and #v.items > 0
 			and not fctx.dispatch and v.predExtra ~= nil and (v.predLocalArr or 0) == 0 and Printer.shapeArrayExact(v)
 			and not v.predUnmodeled and not Printer.hasIife(v.items) then
-			-- v15 (Neon S2): never with an inlined call among the items (it declares before them, unlike the binding
-			-- dry run, which may run before this literal's prediction exists)
+			-- v15 (Neon S2): never with an inlined call among the items (its statements declare locals before them)
 			if self:replayNamedPrefix(s, fctx, out, r, v) then
 				return
 			end

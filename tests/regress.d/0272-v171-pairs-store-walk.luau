@@ -4885,6 +4885,154 @@ function M:run()
 end
 M:run()
 
+--== R272V_v21_A20_B1_shared_proto_two_bindings
+-- v21 (review B1): at O2 `builder` is inlined twice; both sites share the returned function's proto, but the first
+-- binds x to a bounded loop index (8 predicted array slots for `self[x]`) and the second to 3 (none). The child dry
+-- run's item predictions were cached per proto, so the second occurrence's dry run skipped the prefix replay its real
+-- print takes, and its loop was dry-named `self` (real: `self2`): a fictitious alias dropped `t[(self2)]` (O2g2 normal
+-- / roblox failed on 4e17769: #t 2).
+local function builder(t,x)
+ return function()
+  local self={}
+  self.cb=function()
+   for self=1,2 do
+    print(self)
+    local idx=self
+    local o={}
+    function o:put() t[idx]=1 end
+    print(type(o))
+   end
+  end
+  if missing then self.b=1 self.c=2 self[x]=3 end
+ end
+end
+local t={}
+rawset(t,2,true)
+local function mark() t.a=1 end
+for i=1,8 do print(type(builder(t,i))) end
+builder(t,3)()
+print(#t,rawlen(t))
+
+--== R272V_v21_A20_B1_shared_proto_live_cb
+-- v21 (review B1): the same, with the callback called.
+local function builder(t,x)
+ return function()
+  local self={}
+  self.cb=function()
+   for self=1,2 do
+    print(self)
+    local idx=self
+    local o={}
+    function o:put() t[idx]=1 end
+    print(type(o))
+   end
+  end
+  if missing then self.b=1 self.c=2 self[x]=3 end
+  self.cb()
+ end
+end
+local t={}
+rawset(t,2,true)
+local function mark() t.a=1 end
+for i=1,8 do print(type(builder(t,i))) end
+builder(t,3)()
+print(#t,rawlen(t))
+
+--== R272V_v21_A20_B1_shared_proto_wrapped_cb
+-- v21 (review B1): the same, with the callback inside a constructor.
+local function builder(t,x)
+ return function()
+  local self={}
+  self.cb={function()
+   for self=1,2 do
+    print(self)
+    local idx=self
+    local o={}
+    function o:put() t[idx]=1 end
+    print(type(o))
+   end
+  end}
+  if missing then self.b=1 self.c=2 self[x]=3 end
+ end
+end
+local t={}
+rawset(t,2,true)
+local function mark() t.a=1 end
+for i=1,8 do print(type(builder(t,i))) end
+builder(t,3)()
+print(#t,rawlen(t))
+
+--== R272V_v21_A20_B1_shared_proto_two_tables
+-- v21 (review B1): the same, each occurrence capturing its own tracked table.
+local function builder(t,x)
+ return function()
+  local self={}
+  self.cb=function()
+   for self=1,2 do
+    print(self)
+    local idx=self
+    local o={}
+    function o:put() t[idx]=1 end
+    print(type(o))
+   end
+  end
+  if missing then self.b=1 self.c=2 self[x]=3 end
+ end
+end
+local t={}
+rawset(t,2,true)
+local function mark() t.a=1 end
+local u={}
+rawset(u,2,true)
+local function mark2() u.a=1 end
+for i=1,8 do print(type(builder(t,i))) end
+builder(u,3)()
+print(#t,rawlen(t),#u,rawlen(u))
+
+--== R272V_v21_A20_B1_shared_proto_reversed
+-- v21 (review B1): control, the occurrences reversed (passed on 4e17769).
+local function builder(t,x)
+ return function()
+  local self={}
+  self.cb=function()
+   for self=1,2 do
+    print(self)
+    local idx=self
+    local o={}
+    function o:put() t[idx]=1 end
+    print(type(o))
+   end
+  end
+  if missing then self.b=1 self.c=2 self[x]=3 end
+ end
+end
+local t={}
+rawset(t,2,true)
+local function mark() t.a=1 end
+builder(t,3)()
+for i=1,8 do print(type(builder(t,i))) end
+print(#t,rawlen(t))
+
+--== R272V_v21_A20_N1_mid_self_genuine_noreplay_arr
+-- v21 (review N1): `self[(1)] = 3` predicts an array slot: no prefix replay, the callback loop stays `self`.
+local t={}
+print(#t)
+local function mid(...)
+ local self={}
+ self.cb=function()
+  for self=1,2 do
+   print(self)
+   local o={}
+   function o:put() t[self]=1 end
+   print(type(o))
+  end
+ end
+ if missing then self.b=1 self.c=2 self[(1)]=3 end
+ return self
+end
+print(type(mid))
+print(#t,rawlen(t))
+
 --== R272V_v18_AV13_B3a_popped_if_scope
 -- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
 --@ modes: normal roblox
