@@ -17264,6 +17264,8 @@ end
 -- binding dry run of a body whose own prepass does not run (Printer:childDry); never a dry run itself.
 function Printer:shapePrepass(p, fctx, stmts, onlyItems)
 	local flat, lastStore, uncertainStore = {}, {}, {}
+	local lastReg, lastBind = {}, {}
+	local order, empty = {}, {}
 	local hasLoop = false -- #272
 	local scope = {} -- #272: per flat index, { depth, last flat index of its list, pc range of its block }
 	local function walk(list, loop, depth, rng, tail)
@@ -17298,8 +17300,18 @@ function Printer:shapePrepass(p, fctx, stmts, onlyItems)
 			end
 			hasLoop = hasLoop or st.t == "fornum"
 			if st.t == "assign" then
+				local v = #st.targets == 1 and st.targets[1].t == "reg" and #st.values == 1 and Printer.shapeTableOf(st.values[1])
+				if v then
+					if #v.items > 0 then
+						table.insert(order, #flat)
+					elseif not onlyItems then
+						table.insert(empty, #flat)
+					end
+				end
 				for _, target in st.targets do
-					if target.t == "index" and target.obj.r ~= nil then
+					if target.t == "reg" then
+						lastReg[target.r] = #flat
+					elseif target.t == "index" and target.obj.r ~= nil then
 						local r = target.obj.r
 						lastStore[r] = #flat
 						-- A loop index may predict a range. The padding scan also
@@ -17308,6 +17320,17 @@ function Printer:shapePrepass(p, fctx, stmts, onlyItems)
 							uncertainStore[r] = #flat
 						end
 					end
+				end
+			-- Match Printer.bindsReg, including the hidden loop registers.
+			elseif st.t == "cglocal" then
+				lastBind[st.r] = #flat
+			elseif st.t == "fornum" and type(st.reg) == "number" then
+				for r = st.reg - 2, st.reg do
+					lastBind[r] = #flat
+				end
+			elseif st.t == "forin" and st.regs and #st.regs > 0 then
+				for r = st.regs[1] - 3, st.regs[#st.regs] do
+					lastBind[r] = #flat
 				end
 			end
 			for _, k in { "thenB", "elseB", "body" } do
@@ -17336,30 +17359,21 @@ function Printer:shapePrepass(p, fctx, stmts, onlyItems)
 	-- v19 (Neon B2): literals with items first. Their predictions decide Printer:replayNamedPrefix (`local x = {}`
 	-- before its items' closures), which the binding dry run of an empty literal's walk must already follow; they
 	-- never run that dry run themselves (it is needed only by empty sized literals)
-	local order = {}
-	for pass = 1, 2 do
-		for n, st in flat do
-			local v = st.t == "assign" and #st.targets == 1 and #st.values == 1 and Printer.shapeTableOf(st.values[1])
-			if (pass == 1) == (v ~= nil and v ~= false and #v.items > 0) and not (onlyItems and pass == 2) then
-				table.insert(order, n)
-			end
-		end
-	end
+	table.move(empty, 1, #empty, #order + 1, order)
 	for _, n in order do
 		local st = flat[n]
-		local tv = st.t == "assign" and #st.targets == 1 and st.targets[1].t == "reg" and #st.values == 1 and st.values[1]
+		local tv = st.values[1]
 		local shapeOnly = false
 		-- v16k read2: Luau also predicts later fields through the builtin setmetatable
 		-- initializer. Only trust imports for sized tables (RD7). For an unsized
 		-- argument we also need to know if the emitted syntax could enable prediction.
-		if tv and tv.t == "call" and tv.fn and tv.fn.t == "global" and tv.fn.name == "setmetatable"
-			and #tv.args == 2 and tv.args[1].t == "table"
+		if tv.t == "call" -- Printer.shapeTableOf matched setmetatable
 			and ((tv.fn.import and not ENV_DYNAMIC) or (tv.args[1].ntB == 0 and tv.args[1].ntAux == 0)) then
 			-- v16k read2 R29: classify the emitted syntax at O0 too, without granting new RD7 prediction credit.
 			shapeOnly = not tv.fn.import or ENV_DYNAMIC
 			tv = tv.args[1]
 		end
-		if tv and tv.t == "table" and (tv.ntB or tv.ntAux) then
+		if tv.t == "table" and (tv.ntB or tv.ntAux) then
 			local r = st.targets[1].r
 			local keys, ints = {}, {}
 			for _, it in tv.items do
@@ -17463,8 +17477,17 @@ function Printer:shapePrepass(p, fctx, stmts, onlyItems)
 			if scanNested and (fctx:initDebugName(r, st.pc) == "self" or Printer.anySelfLocvar(p, r, eventsAt)) then
 				identity()
 			end
-			local m = n
-			while m < #flat do
+			-- Without events, a write or binding past the last store cannot change either prediction flag.
+			-- With events, those statements can also trigger a binding dry run or claim a reassignment.
+			local stopAt = #flat
+			if not scanNested then
+				stopAt = lastStore[r] or 0
+				if events then
+					stopAt = math.max(stopAt, lastReg[r] or 0, lastBind[r] or 0)
+				end
+			end
+			local m, broke = n, false
+			while m < stopAt do
 				m += 1
 				local x = flat[m]
 				local stop = false
@@ -17472,6 +17495,7 @@ function Printer:shapePrepass(p, fctx, stmts, onlyItems)
 				-- prediction is unknown, never exact
 				if continued and m > n + 400 then
 					unmodeled = unmodeled or events ~= nil
+					broke = true
 					break
 				end
 				-- v15 (review B2): a write of r is classified before its own expressions are credited (a recursive
@@ -17515,8 +17539,10 @@ function Printer:shapePrepass(p, fctx, stmts, onlyItems)
 				if Printer.bindsReg(x, r) then
 					if not (events and identity()) then
 						incomplete = incomplete or (lastStore[r] or 0) >= m
+						broke = true
 						break
 					elseif (ident.rec.lastK[ident.var] or 0) <= (ident.rec.at[x] or 0) then
+						broke = true
 						break -- v15 (Neon S1): this printed local is not used after the loop starts
 					end
 					continued = true
@@ -17588,8 +17614,10 @@ function Printer:shapePrepass(p, fctx, stmts, onlyItems)
 					local elided = rec.elided[x] and rec.elided[x][r]
 					if not at or not (w or elided) then
 						unmodeled = true -- not printed as one register write (unknown)
+						broke = true
 						break
 					elseif w ~= ident.var and (rec.lastK[ident.var] or 0) <= at then
+						broke = true
 						break -- v15 (review B4): also a write the printer elided (joinResultMoves)
 					end
 					if w == ident.var then
@@ -17614,11 +17642,13 @@ function Printer:shapePrepass(p, fctx, stmts, onlyItems)
 						continued = true
 						continue
 					elseif lifetime == "nested" then
+						broke = true
 						break
 					elseif lifetime ~= "next" then
 						unmodeled = unmodeled or (lastStore[r] or 0) >= m
 							or (events ~= nil and (captured[r] or (p.bufferedStores and p.bufferedStores[r])) and true)
 					end
+					broke = true
 					break
 				end
 				local tg = x.t == "assign" and #x.targets == 1 and x.targets[1]
@@ -17632,6 +17662,11 @@ function Printer:shapePrepass(p, fctx, stmts, onlyItems)
 						ints[tg.key.v] = true
 					end
 				end
+			end
+			-- A continued walk would still hit the cap in the skipped suffix, unless it stopped early
+			-- or jumped over the entire suffix to the end of a shadowing block.
+			if not scanNested and not broke and continued and events and m < #flat and #flat > n + 400 then
+				unmodeled = true
 			end
 			local na = 0
 			while ints[na + 1] do

@@ -183,6 +183,10 @@ class ShapeWalk(unittest.TestCase):
             ("function FuncCtx:closureIndex()", "Decompiler.visits += 1"),
             ("if at.rootSelf == nil then", "Decompiler.loops += 1"),
             ("for ci, cap in ev.c.caps do", "Decompiler.captures += 1"),
+            ("function Printer:shapePrepass(p, fctx, stmts, onlyItems)",
+             "Decompiler.shapeOrder, Decompiler.shapeSteps = {}, 0"),
+            ("for _, n in order do", "table.insert(Decompiler.shapeOrder, n)"),
+            ("local x = flat[m]", "if not scanNested then Decompiler.shapeSteps += 1 end"),
         ):
             if src.count(marker) != 1:
                 raise AssertionError(f"missing or ambiguous probe anchor: {marker}")
@@ -308,6 +312,80 @@ class ShapeWalk(unittest.TestCase):
             return t.predLocalHash, field.shapeBracket
         """)
         self.assertEqual(tuple(probe()), (1, True))
+
+    def test_prepass_skips_unrelated_tail(self):
+        measure = self.vm.load_chunk("""
+            local n = ...
+            local p = {code = {{op = D.OP.CAPTURE, a = 0, b = 1}}}
+            local printer = D.printer.new({protos = {p}}, {})
+            local function assign(target, value)
+                return {t = "assign", targets = {target}, values = {value}}
+            end
+            local function index(obj, key)
+                return {t = "index", obj = obj, key = key}
+            end
+            local r, s = {t = "reg", r = 0}, {t = "reg", r = 1}
+            local t = {t = "table", ntB = 0, ntAux = 1, items = {}}
+            local captured = {t = "table", ntB = 0, ntAux = 0, items = {}}
+            local one, g = {t = "k", kind = "number", v = 1}, {t = "global", name = "G"}
+            local filled = {t = "table", ntB = 0, ntAux = 1, items = {{positional = true, v = one}}}
+            local body = {}
+            for i = 1, n do
+                local field = index(g, {t = "k", kind = "string", v = "n"})
+                table.insert(body, assign(field, {t = "bin", op = "+", l = field, r = one}))
+                table.insert(body, {t = "if", cond = index(g, {t = "k", kind = "string", v = "stop"}),
+                    thenB = {{t = "break"}}})
+            end
+            local stmts = {
+                assign(r, t), assign(index(r, one), one), assign(s, captured),
+                assign(g, {t = "table", items = {}}),
+                assign({t = "reg", r = 2}, filled),
+                {t = "while", cond = g, body = body}, assign(s, one),
+            }
+            printer:shapePrepass(p, {}, stmts, true)
+            assert(#D.shapeOrder == 1 and D.shapeOrder[1] == 5 and D.shapeSteps == 0)
+            printer:shapePrepass(p, {}, stmts)
+            assert(D.shapeOrder[1] == 5 and D.shapeOrder[2] == 1 and D.shapeOrder[3] == 3)
+            return #D.shapeOrder, D.shapeSteps, t.predShapeArr, captured.dgBare
+        """)
+        for n in (250, 500):
+            with self.subTest(n=n):
+                self.assertEqual(tuple(measure(n)), (3, 1, 1, False))
+
+    def test_prepass_continuation_cap(self):
+        probe = self.vm.load_chunk("""
+            -- Force the web fallback: pc 2 reassigns pc 1's local; pc 3 starts a new one.
+            local p = {code = {}, webOf = function(pc) return pc == 2 and 1 or pc end,
+                websSequential = function(a, b) return a < b end, webSpan = function(w) return w, w end}
+            local printer = D.printer.new({protos = {p}}, {})
+            function printer:shapeDry() return nil end
+            local ctx = {defsWithin = function() return true end}
+            local one = {t = "k", kind = "number", v = 1}
+            local function write(pc, value)
+                return {t = "assign", pc = pc, targets = {{t = "reg", r = 0}}, values = {value}}
+            end
+            local function predict(count, shadow, after)
+                local t = {t = "table", ntB = 0, ntAux = 1, items = {}}
+                local stmts = {write(1, t)}
+                local tail = stmts
+                if shadow then
+                    tail = {write(3, one)}
+                    table.insert(stmts, {t = "if", cond = one, thenB = tail, s = 3, m = 4})
+                else
+                    table.insert(stmts, write(2, one))
+                end
+                if after then table.insert(stmts, after) end
+                for i = 1, count do table.insert(tail, {t = "comment"}) end
+                printer:shapePrepass(p, ctx, stmts)
+                return t.predUnmodeled
+            end
+            assert(predict(500, false, write(3, one)) == false)
+            assert(predict(500, false, {t = "fornum", reg = 2, body = {}}) == false)
+            assert(predict(500, false, {t = "forin", regs = {3}, body = {}}) == false)
+            assert(predict(500, false, {t = "cglocal", r = 0}) == false)
+            return predict(399), predict(400), predict(500, true), predict(500, true, {t = "comment"})
+        """)
+        self.assertEqual(tuple(probe()), (False, True, False, True))
 
 
 class HarnessExecution(unittest.TestCase):
