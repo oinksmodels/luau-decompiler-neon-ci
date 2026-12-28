@@ -16,6 +16,7 @@ both branches' case moves and provenance edits by case name, then rerun the comm
 | `style.luau` | Normal readability and behavior |
 | `style_forced.luau` | S019 forced readability, regex/count assertions and behavior |
 | `modules/regress_modules.luau` | CK, CL and CLG behavior with module fixtures |
+| `frames_f0b.luau` | F0 / F0b frame-identity cases; gated except O2g0 normal/roblox, owner interim O2g0 exception (`frames_f0b_gate.py`) |
 | `regress_r19n2.luau` | Separate exposure test; see below |
 | `open_bugs.luau` | Non-gating ledger reproducers, multiline BT case, `fuzz_r5` reductions and promotion probes for #236 and #237 |
 | `style_pending_decision.luau` | Paired expectations; not gated |

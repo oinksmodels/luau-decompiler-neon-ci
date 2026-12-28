@@ -168,6 +168,29 @@ end
 register("f", f)
 return f(1) == f, handlers.f(1) == f
 
+--== PRF_NO_IMPORTS_NO_OPT_OPCODES
+-- PR F (Astra B1): O2-inlined self-recursive local function with ZERO positive optimized-opcode
+-- witnesses (reference-captured upvalues -> NEWCLOSURE, overwritten global -> GETGLOBAL,
+-- `#` length -> no LOADN, boolean recursion -> no SUBK) must still keep its recursive frame.
+debug = debug
+local handlers = {}
+local one = { "x" }
+local lvl = #one
+local function register(name, fn)
+	handlers[name] = fn
+end
+local function f(n)
+	if n then
+		return f(nil)
+	end
+	return debug.info(lvl, "f")
+end
+register("f", f)
+local same = f(true) == f
+handlers = nil
+lvl = nil
+return same
+
 --== PRF_OWN_LINE_SELFREC
 -- PR F (B2): external self-recursive call on caller's own line (`(nil or f)(0)` / second round-trip)
 -- preserves its call frame across O2g0-g2 while keeping DUPCLOSURE sharing.
@@ -188,3 +211,26 @@ for i = 1, 2 do
 	print((nil or f)(0) == f, (true and f)(0) == f)
 end
 print(rawequal(seen[1], seen[2]))
+
+--== PRF_B1_REFCAP_STORE
+-- PR F (Astra B1 / Sonnet F1): local function immediately stored into a table (`sink.apply = apply`)
+-- with a mutable ref-captured upvalue (`NEWCLOSURE; CAPTURE REF; SETTABLEKS`) whose call is inlined
+-- into `use` must keep its owner interval and guard the residual call across all 9 configs.
+local sink = {}
+local flag = 0
+local function f(a)
+	return a.x
+end
+local function apply(h, x)
+	flag += 1
+	local v = h(x)
+	return v
+end
+sink.apply = apply
+local function use(x)
+	local y = apply(f, x)
+	return y
+end
+local mt = { __index = function() return debug.info(2, "f") == f end }
+print(pcall(use, setmetatable({}, mt)), flag)
+return sink
