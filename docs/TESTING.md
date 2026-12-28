@@ -308,21 +308,21 @@ emits `(nil or f)(args)` (wrapped in `do ... end` at statement start by
     helper).
   - On one-line (minified) inputs, removing the Step 4 body-copy heuristic
     eliminates the helper-count cliff (`N=20` O1g1 = `0`, `N=160` O2g1 = `0`,
-    `R029_deep_call_accumulator` one-line = `0`), and dynamic-callee tracking
-    is scoped to concrete proto IDs (`dynOf`) so one dynamic call (e.g.
-    `coroutine.wrap(...)()`, `a or b`, `select`, or a reused register) does not
-    guard unrelated helpers on the same line. A residual remains on minified
-    programs that define higher-order parameter-calling helpers on line 1: on
-    150 `fuzz_r2` seeds (`3600000..3600149`, classifying `(nil or NAME)` as
-    self-recursive iff `NAME` matches generator recursion names `rec<N>`):
-    - one-line `O1g1`: `22/150` programs (`44` non-recursive guards; `41/150`
-      including `rec<N>`);
-    - one-line `O2g1`: `40/150` programs (`80` non-recursive guards; `53/150`
-      including `rec<N>`);
-    - original multi-line `O1g1`: `0/150` non-recursive (`26/150` with `rec<N>`);
+    `R029_deep_call_accumulator` one-line = `0`), dynamic-callee tracking is
+    scoped to concrete proto IDs (`dynTrie`), live `CAPTURE REF` cells are
+    scoped to `[CAPTURE REF, CLOSEUPVALS]` (`S40`), and path-1 alias detection
+    uses `aliasDynPcs` (Variant C, `V10-1`) so dead `do`/`for` register reuse
+    and unrelated helpers stay unwrapped. On 150 `fuzz_r2` seeds
+    (`3600000..3600149`, classifying `(nil or NAME)` as self-recursive iff
+    `NAME` matches generator recursion names `rec<N>`):
+    - one-line `O1g1`: `0/150` programs (`0` non-recursive guards; `0`
+      behaviour fails);
+    - one-line `O2g1`: `0/150` programs (`0` non-recursive guards; `0`
+      behaviour fails);
+    - original multi-line `O1g1`: `0/150` non-recursive (`0` behaviour fails);
     - original multi-line `O2g1`: `2/150` programs (`4` non-recursive guards on
       seeds `3600022` `find4` and `3600098` `find7`, non-recursive helpers in a
-      multret argument position; `27/150` with `rec<N>`).
+      multret argument position; `0` behaviour fails).
 - **Other documented limits (not regressions vs `v16j` or `main`):**
   - Second-generation round-tripping of a *non-recursive* guarded own-line call
     (`(nil or f)(x)` recompiled at O2 produces bytecode byte-identical to plain
@@ -336,14 +336,47 @@ emits `(nil or f)(args)` (wrapped in `do ... end` at statement start by
     Sonnet v6 `B3` variants (`H1`/`H2`/`H4`/`H11`/`H12`) share the same limit
     (`B9`, `B10`, and `H1`/`H2`/`H4` are moot because the Step 4 body-copy
     heuristic was removed).
-  - Two additional pre-existing pure GAPs fail identically on `v16j`, `main`,
-    and PR #53 `v4–v9` and are committed verbatim in `tests/open_bugs.luau`
-    for F2 / v17.2 (C13, pending owner review):
-    `PRF_OPEN_INFO_DYN_ONLY_REASSIGN` (dynamically reached `t[1](print)`
-    function reassigning its callee internally, fails O2g1) and
-    `PRF_OPEN_B17_OWNLINE_4LINES` (first-generation own-line producer
-    `local h = pick(); return h() == note` inlined directly into `main` with
-    no separate `g` owner, fails O2g1/O2g2).
+  - Additional documented non-regression limits tracked for F2 / v17.2 (0
+    regressions and 0 contract losses vs `v16j`/`main`/`v8–v10`):
+    - **Pure GAPs (3 cells across 2 cases; fail on `v16j`, `main`, and all PR
+      #53 heads):** `PRF_OPEN_INFO_DYN_ONLY_REASSIGN` (`O2g1`, C13, committed
+      verbatim in `tests/open_bugs.luau`: dynamically reached `t[1](print)`
+      function reassigning its callee internally) and
+      `OV11_sibling_producer_upval_ml` (`O2g1`/`O2g2`: multi-line sibling
+      producer captured as an upvalue rather than a child of `g`).
+    - **Soft-ref `HEAD-LOSS` (7 cells across 4 cases; fail on `v16j`, `main`,
+      and `v9`, passing only on rejected soft-ref heuristics):**
+      `PRF_OPEN_SV10_V1_CAVEAT_REAL_REASSIGN` (`O2g1`, committed verbatim in
+      `tests/open_bugs.luau`, Opus `SOFT_FOR` from Sonnet `V10-1` Variant C),
+      `OV11_sibling_producer_upval` (`O2g1`/`O2g2`, `v4` only),
+      `OV11_direct_call_result` (`O2g1`/`O2g2`, `v4` only), and
+      `OV11_pick_param` (`O2g1`/`O2g2`, `v4` only). Note:
+      `B17_ownline_4lines` (formerly a C13 GAP on `v4–v9`) now passes
+      O2g1/O2g2 via caller-local child producer detection with forward line
+      provenance (`getLocalInlinedProducers`) and is pinned in
+      `tests/test_ci_tools.py`.
+    - **Accepted O1/O2 readability ceilings (C13/C14/C14b/C15/C16/C16b/C17/C18):**
+      exact callee-scoped O1 ceilings (`OPUS_dyn_or_N4`,
+      `SV8_Na_settableks_temp`, `S25_retparam_merge`, `S26_bucket_pool`,
+      `SV8_S2a_*`, `SV9_NIT4_*`, `A9_S34_*`/`OV10_S34_*`), O2
+      frame-preservation guards (`SV10_V1_for_loop` = 1,
+      `OV11_for_loop_empty_x20` = 20, C15), one-line byte-identical
+      producer-alias twins (`OV11_dead_pick_plain_alias*`,
+      `OV11_ref_plain_alias_1l*`, `OV11_getter_alias_ml_x20` O2 = 20 / O1 = 0,
+      C16; captured-and-returned local direct calls on the producer's line
+      `OV11_capret_alias_1l_x20`/`_sameline_x20`/`_condconst_1l_x20`, C16b),
+      and same-line line-granularity ceilings after a dead producer's real
+      return statement (`OV11_sameline_stmt_alias*`, C17) or a parameter-/
+      conditionally-returning producer (`OV11_paramret_mixed_1l_x20`/
+      `_sameline_x20`, `OV11_capret_cond_1l_x20`, `OV11_twoprod_mv_1l_x20`,
+      `OV11_andor_jump_or_1l_x20`, `OV11_andor_jump_or_sl_x20`,
+      `OV11_andor_jump_hork_1l_x20`, `OV11_andor_jump_kandh_1l_x20`,
+      `OV11_andor_jump_candhor_1l_x20`, `OV11_andor_jump_candh_1l_x20`, C18).
+      Multi-line, header-line, closing-`end`-line, pre-producer PC-order,
+      non-returned-capture, two-producer disjoint-capture, and `ANDK`/`ORK`
+      and `AND`/`OR` left-operand return controls all stay `0` via
+      copy-on-merge real-line spans, per-producer `cpc`, and `protoRetUpvals`
+      capture filtering.
   - Short unrolled creation loops that duplicate a `DUPCLOSURE` at two distinct
     lexical sites (`S5`) remain a pre-existing O2 limitation tracked separately
     from single-site R23 closure sharing.

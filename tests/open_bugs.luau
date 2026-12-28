@@ -10722,14 +10722,11 @@ local function note() local d = 0 while debug.info(d + 1, "f") do d += 1 end ret
 
 --== PRF_OPEN_INFO_DYN_ONLY_REASSIGN
 -- PR #53 (C13, Sonnet v7 Informational, tracked for F2 / v17.2): function reached only dynamically (`t[1](print)`)
--- that reassigns its parameter callee internally (`h = note`). Fails O2g1 identically on v16j, main, and PR #53 v4-v9.
+-- that reassigns its parameter callee internally (`h = note`). Fails O2g1 identically on v16j, main, and PR #53 v4-v11.
 local function note() return debug.info(1, "f") end local function g(h) h = note return h() == note end local t = {g} local r = t[1](print) return r
 
---== PRF_OPEN_B17_OWNLINE_4LINES
--- PR #53 (C13, Astra v8 B17 own-line variant, tracked for F2 / v17.2): first-generation own-line producer
--- (`local h = pick(); return h() == note`) inlined directly into main with no separate `g` owner.
--- Fails O2g1/O2g2 identically on v16j, main, and PR #53 v4-v9.
-local function note() return debug.info(1,"f") end
-local function pick() return note end
-local h=pick()
-return h()==note
+--== PRF_OPEN_SV10_V1_CAVEAT_REAL_REASSIGN
+-- PR #53 (Opus v10 SOFT_FOR HEAD-LOSS, Sonnet v10 V10-1 Variant C caveat, tracked for F2 / v17.2):
+-- `local f = print; f = function(x) x() ... end; return f(print) == f` (real reassignment of a closure local on line 1;
+-- fails O2g1 on v16j, main, v9, and v11 after Variant C closed dead do/for register reuse `SV10_V1_*`).
+local f = print f = function(x) x() return debug.info(1,"f") end return f(print) == f
