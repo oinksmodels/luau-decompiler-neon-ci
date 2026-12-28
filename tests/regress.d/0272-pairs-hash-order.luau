@@ -180,7 +180,9 @@ local function tail(...) return ... end
 local function run(flag, ...)
 	local t = {{select("#", ...), 2}, inner = {d = flag and 2 or nil, [true] = nil, [4] = false, [count] = "keep", count, z = if flag then 3 else {id = 3}, c = false, function() return 1 end, tail()}}
 	local inner = t.inner
-	print(#inner, rawlen(inner), inner[1], type(inner[2]), inner[3], inner[4], inner.d, inner.c, type(inner.z))
+	local keys = {}
+	for k in pairs(inner) do keys[#keys + 1] = tostring(k) end
+	print(#inner, rawlen(inner), inner[1], type(inner[2]), inner[3], inner[4], inner.d, inner.c, type(inner.z), table.concat(keys, ","))
 end
 run(true, 1, nil, 3)
 run(false)

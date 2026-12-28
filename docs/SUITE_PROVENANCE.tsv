@@ -2319,3 +2319,4 @@ CF_SA4_if_false_write_inlining	tests/open_bugs.luau			CF	promo_open_bugs	fz_prom
 CF_SA4_unwritten_inlining_control	tests/open_bugs.luau			CF	promo_open_bugs	fz_promo_open_bugs.luau	47c173aade4948aff63d76df46d1078cec55cd49e2344d44c934abe0dc6ca062
 R257_r3b_701034_staged_local_read_after_scope	tests/regress.d/0257-staged-forward-locals.luau			SF	fuzz_r3b	s701034.luau	60abba35d4f3401d373b8e99c50aec5ad0e6730fa821f3cf095bfdbcdee82b83
 R257_r3b_701468_staged_local_read_in_later_block	tests/regress.d/0257-staged-forward-locals.luau			SF	fuzz_r3b	s701468.luau	b6ebb415218d525499fb707ec90d8e12d5a97db9dc934b8c6b18e91961fc6aae
+R254_OPEN_dynamic_key_before_positionals	tests/regress.d/0272-v171-d2-table-layout.luau			BT	promo_open_bugs	open_bugs.luau	fa47856b6bf4850f95db3ee603046965fbd1cf12c2f8cdbfe8bbf4a8e6ca3bac

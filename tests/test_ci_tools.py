@@ -171,7 +171,201 @@ return outer, helper
                                "funcctx", "printer", "driver", "dispatch"])
 
 
+class ShapeWalk(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Instrument the bundled implementation in memory, not the shipping printer.
+        src = BUILD.read_text()
+        for marker, extra in (
+            ("local FuncCtx = {}", "Decompiler.ctx = FuncCtx"),
+            ("local Printer = {}", "Decompiler.printer = Printer; Decompiler.lifter = Lifter"),
+            ("while c do\n\t\tif c.frozenRoot then", "Decompiler.visits += 1"),
+            ("function FuncCtx:closureIndex()", "Decompiler.visits += 1"),
+            ("if at.rootSelf == nil then", "Decompiler.loops += 1"),
+            ("for ci, cap in ev.c.caps do", "Decompiler.captures += 1"),
+        ):
+            if src.count(marker) != 1:
+                raise AssertionError(f"missing or ambiguous probe anchor: {marker}")
+            src = src.replace(marker, marker + "\n" + extra, 1)
+        cls.vm = H.pluau.Lua()
+        cls.vm.globals().set("D", cls.vm.load_chunk(src, name="=shape-probe")()[0])
+
+    def test_sibling_frozen_name_scaling(self):
+        measure = self.vm.load_chunk("""
+            local depth = ...
+            local P, C = D.printer, D.ctx
+            local method = {id = 1, code = {}, k = {}, p = {}, ast = {}, numparams = 1, debugname = "put",
+                locvars = {{reg = 0, startpc = 0, name = "self"}}, upvalnames = {[0] = "outer"}}
+            local printer = P.new({protos = {method}}, {})
+            D.visits = 0
+            local seen, nodes = {}, 0
+            local function count(root)
+                if seen[root] then return end
+                seen[root] = true
+                nodes += 1
+                for _, child in root do
+                    if type(child) == "table" then count(child) end
+                end
+            end
+            local function wrapper(parent)
+                local ctx = C.new(printer, {id = 0, code = {}}, parent, {[0] = "self"})
+                ctx:pushScope()
+                ctx.upByVal = {[0] = true}
+                return ctx
+            end
+            for branch = 1, 2 do
+                local ctx = wrapper(nil)
+                for i = 1, depth do
+                    local name = "f" .. i
+                    assert(not ctx:isTaken(name) and ctx:canShadow(name, true))
+                    ctx.seq = 1
+                    ctx:bindClosure({bindPc = 1}, ctx:declare(1, name))
+                    local before = P.frozenCtx(ctx)
+                    ctx.seq = 2
+                    ctx:bindClosure({bindPc = 2}, ctx:declare(2, "later"))
+                    local after = P.thawCtx(P.frozenCtx(ctx))
+                    local frozen = P.thawCtx(before)
+                    assert(after.upSet == frozen.upSet and after:isTaken("later"))
+                    assert(not frozen:isTaken("later") and not frozen.closureVars[2])
+                    ctx = wrapper(frozen)
+                    assert(ctx:isTaken("f1") and not ctx:canShadow("f1", true))
+                    assert(ctx:canShadow("later", true))
+                    count(frozen.frozenRoot)
+                    count(frozen.closureRoot)
+                end
+                ctx:declare(0, "o")
+                local closure = {t = "closure", proto = 1, caps = {{kind = "up", i = 0}}}
+                local target = {t = "index", obj = {t = "reg", r = 0}, key = {t = "k", kind = "string", v = "put"}}
+                local rec = printer:shapeDry({{t = "assign", targets = {target}, values = {closure}, pc = 0}}, ctx)
+                assert(rec and rec.aliasUp[closure] and rec.aliasUp[closure][0])
+                while ctx.parent do
+                    ctx = ctx.parent
+                    assert(next(ctx.counts) == nil and not ctx.takenMemo)
+                end
+            end
+            return nodes, D.visits
+        """)
+        small, large = measure(20), measure(40)
+        for low, high in zip(small, large):
+            self.assertGreater(low, 0)
+            self.assertLessEqual(high, 3 * low)
+
+    def test_root_capture_and_loop_visits(self):
+        probe = self.vm.load_chunk("""
+            local P = D.printer
+            local p, ctx, cache = {}, {upNames = {}}, {}
+            local node = {t = "closure", caps = {}}
+            local st = {t = "assign", values = {node}, targets = {{t = "index"}}}
+            local body = {st}
+            local n = 32
+            for i = 1, n do
+                node.caps[i] = {kind = "reg", r = i}
+                body = {{t = "fornum", reg = i + n, body = body}}
+            end
+            local loops = P.shapeLoopsOf(body)[st]
+            D.captures, D.loops = 0, 0
+            local printer = {shapeUpvalResolve = function() return false end}
+            for r = 1, n do
+                local ev = P.eventsFor(cache, 1, st)[1]
+                assert(P.captureRegs(ev, p, loops, ctx, cache)[r][1] == r)
+                assert(not P.shapeNestedEvents(printer, p, st, 1, r, cache, {}, {}, {}, function() end,
+                    {100}, nil, nil, loops, nil, nil, true, nil, ctx))
+            end
+            return D.captures, D.loops
+        """)
+        self.assertEqual(tuple(probe()), (32, 32))
+
+    def test_multitarget_upvalue_store_order(self):
+        # Source multiple returns may lower through register temporaries.
+        # Exercise the two indexed targets in one statement independently.
+        probe = self.vm.load_chunk("""
+            local q = {code = {}}
+            local chunk = {protos = {[0] = q}}
+            local lift = D.lifter.new(chunk, q, "main")
+            local function target(up, key)
+                return {t = "index", obj = {t = "upval", i = up}, key = {t = "k", kind = "number", v = key}}
+            end
+            lift:emit({t = "assign", targets = {target(1, 2), target(0, 1)},
+                values = {{t = "call", fn = {t = "reg", r = 0}, args = {}, multret = true}}})
+            q.ast = lift.stmts
+            local stores = D.printer.new(chunk, {}):upvalStores(0)
+            return stores[1][1].arrK, stores[0][1].arrK, stores[1][1].seq < stores[0][1].seq
+        """)
+        self.assertEqual(tuple(probe()), (2, 1, True))
+
+    def test_items_prepass_ignores_old_store_marks(self):
+        probe = self.vm.load_chunk("""
+            local p = {code = {}}
+            local printer = D.printer.new({protos = {p}}, {})
+            local t = {t = "table", ntB = 2, ntAux = 0, items = {{k = {t = "k", kind = "string", v = "a"}}}}
+            local r = {t = "reg", r = 0}
+            local field = {t = "index", obj = r, key = {t = "k", kind = "string", v = "b"}, shapeBracket = true}
+            local stmts = {
+                {t = "assign", pc = 0, targets = {r}, values = {t}},
+                {t = "assign", pc = 1, targets = {field}, values = {{t = "k", kind = "number", v = 1}}},
+            }
+            printer:shapePrepass(p, {}, stmts, true)
+            return t.predLocalHash, field.shapeBracket
+        """)
+        self.assertEqual(tuple(probe()), (1, True))
+
+
 class HarnessExecution(unittest.TestCase):
+    def test_mixed_table_reservation(self):
+        from bundle.luaubc import OP
+
+        # Give empty literals the input capacities directly, without any
+        # placeholder stores. Compare both the printed operands and the VM
+        # trace, including iteration before and after a boundary insertion.
+        sizes = range(1, 33)
+        src = """
+local function observe(t, n)
+    print(#t, rawlen(t), next(t))
+    t.kind = 1
+    t.h = 2
+    t.level = 3
+    for k in pairs(t) do print(k) end
+    t[n] = 1
+    t[n + 1] = 2
+    print(#t, rawlen(t))
+    for k in pairs(t) do print(k) end
+end
+""" + "\n".join(f"observe({{}}, {aux})" for aux in sizes)
+        dec = H.Decompiler(str(BUILD))
+        probe, offsets = H.code_offsets(BUILD.read_text())
+        for o in range(3):
+            bc = H.compile_src(src, o, 1)
+            sites = [k for k in offsets(bc) if bc[k] == OP["NEWTABLE"]]
+            self.assertEqual(len(sites), len(sizes))
+            for b in range(1, 9):
+                with self.subTest(O=o, B=b):
+                    control = bytearray(bc)
+                    for k, aux in zip(sites, sizes):
+                        control[k + 2] = b
+                        control[k + 4:k + 8] = aux.to_bytes(4, "little")
+                    status, detail, text = H.check(dec, src, o, 1, bc=bytes(control))
+                    self.assertEqual(status, "pass", detail)
+                    printed = Chunk(H.compile_src(text, o, 1))
+                    actual = [(size, aux) for p in printed.protos for _, op, _, size, _, _, aux in p.code
+                              if op == OP["NEWTABLE"]]
+                    self.assertEqual(actual, [(b, aux) for aux in sizes])
+
+    def test_split_table_seed_traces(self):
+        dec = H.Decompiler(str(BUILD))
+        dispatch = H.Decompiler(str(BUILD), ", forceDispatch=true")
+        probe, offsets = H.code_offsets(BUILD.read_text())
+        for gen, seeds in ((fuzz_r5.gen, (2313521, 2312921, 2301225, 3113865, 3115969)),
+                           (fuzz_r10.gen, (151, 168, 10643, 182, 1000830))):
+            for seed in seeds:
+                src = gen(seed)
+                for o, g in H.CONFIGS:
+                    bc = H.compile_src(src, o, g)
+                    for mode, decompiler, encoded in (("normal", dec, bc), ("forced", dispatch, bc),
+                                                      ("roblox", dec, H.roblox_encode(bc, offsets(bc)))):
+                        with self.subTest(seed=seed, O=o, g=g, mode=mode):
+                            status, detail, _ = H.check(decompiler, src, o, g, bc=bc, decomp_input=encoded)
+                            self.assertEqual(status, "pass", detail)
+
     def check_identity(self, src, expected):
         for o, g in ((1, 1), (2, 2)):
             with self.subTest(expected=expected, O=o, g=g):

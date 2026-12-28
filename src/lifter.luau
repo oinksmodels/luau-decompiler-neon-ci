@@ -114,7 +114,29 @@ function Lifter:materialize(r)
 		self:pushStmt({ t = "assign", targets = { Reg(r) }, values = { pack }, pc = pe.pc, materialized = true })
 		return
 	end
+	local split = pe.ctorRiskSplit
+	if split then
+		local items = pe.e.items
+		for n = #items, split.itemCount + 1, -1 do
+			items[n] = nil
+		end
+		pe.e.arrayCount = split.arrayCount
+		pe.ctorRiskSplit = nil
+	end
 	self:pushStmt({ t = "assign", targets = { Reg(r) }, values = { pe.e }, pc = pe.pc, materialized = true })
+	if split then
+		-- The whole constructor's summary already ordered these stores above.
+		-- Replay them once, before any statements waiting for the next field.
+		for _, entry in split.tail do
+			if entry.i then
+				local i, vals = entry.i, entry.vals
+				local grow = self:setlistMayResize(i, i.aux + #vals - 1)
+				self:pushStmt(self:fixedSetlistStmt(i, Reg(r), vals, grow))
+			else
+				self:pushStmt({ t = "assign", targets = { Index(Reg(r), entry.k) }, values = { entry.v }, pc = entry.storePc })
+			end
+		end
+	end
 	if pe.ctorBuf then
 		for _, st in pe.ctorBuf do
 			self:pushStmt(st)
@@ -314,7 +336,7 @@ function Lifter:get(r, conditional)
 			end
 			return { t = "groupcont" }
 		end
-		if conditional and (pe.sum.side or pe.sum.mem) then
+		if pe.ctorRiskSplit or (conditional and (pe.sum.side or pe.sum.mem)) then
 			self:materialize(r)
 			return Reg(r)
 		end
@@ -2012,7 +2034,23 @@ local function liftClosure(self, i, A, op, p)
 		unusedHome = unusedHome, keepBinding = keepBinding })
 end
 
+function Lifter:fixedSetlistStmt(i, tbl, vals, grow)
+	local items = {}
+	for _, v in vals do
+		table.insert(items, { v = v, positional = true })
+	end
+	-- v16k fix-r4a: `__rt.move` = table.move (see materialize; regress R4A_E1)
+	self.p.rtHelpers = true
+	local call = { t = "call", fn = { t = "helper", name = grow and "setlistgrow" or "move" },
+		args = { { t = "table", items = items }, K(1, "number"), K(#vals, "number"), K(i.aux, "number"), tbl },
+		setlistMulti = { index = i.aux, vals = vals, target = tbl } }
+	return { t = "callstmt", call = call, pc = i.pc }
+end
+
 local function liftSetList(self, i, A, B, C)
+	if not i.aux then
+		error("missing SETLIST index at pc " .. i.pc, 0)
+	end
 	local pend = i.ctor and self.pending[A]
 	if pend and pend.ctorBuf then
 		self:materialize(A)
@@ -2020,7 +2058,7 @@ local function liftSetList(self, i, A, B, C)
 	end
 	local last = C == 0 and i.mr or (B + C - 2)
 	local vals = self:args(B, last)
-	if pend and pend.e.t == "table" then
+	if pend and self.pending[A] == pend and pend.e.t == "table" then
 		local tbl = pend.e
 		local arrayCount = tbl.arrayCount
 		if not arrayCount then
@@ -2031,6 +2069,10 @@ local function liftSetList(self, i, A, B, C)
 				end
 			end
 		end
+		-- Padding after this list could overwrite a key or regrow the array.
+		-- Remember the first unsafe cut, but keep folding until materialization:
+		-- a complete literal needs neither a temporary nor any replay.
+		local beforeItems, beforeArray = #tbl.items, arrayCount
 		for n, v in vals do
 			local index = i.aux + n - 1
 			if index == arrayCount + 1 then
@@ -2042,6 +2084,12 @@ local function liftSetList(self, i, A, B, C)
 			summarize(v, pend.sum, self.known)
 		end
 		tbl.arrayCount = arrayCount
+		if C == 0 or (tbl.ntAux and arrayCount >= tbl.ntAux) then
+			pend.ctorRiskSplit = nil
+		elseif #vals > 0 and (pend.ctorRiskSplit or (pend.ctorMaxIndex and arrayCount < pend.ctorMaxIndex)) then
+			pend.ctorRiskSplit = pend.ctorRiskSplit or { itemCount = beforeItems, arrayCount = beforeArray, tail = {} }
+			table.insert(pend.ctorRiskSplit.tail, { i = i, vals = vals })
+		end
 		pend.depth = math.max(pend.depth or 1, (self.consumedDepth or 0) + 1)
 	else
 		local tbl = self:get(A)
@@ -2082,16 +2130,7 @@ local function liftSetList(self, i, A, B, C)
 						setlist = true })
 				end
 			else
-				local items = {}
-				for _, v in vals do
-					table.insert(items, { v = v, positional = true })
-				end
-				-- v16k fix-r4a: `__rt.move` = table.move (see materialize; regress R4A_E1)
-				self.p.rtHelpers = true
-				local call = { t = "call", fn = { t = "helper", name = grow and "setlistgrow" or "move" },
-					args = { { t = "table", items = items }, K(1, "number"), K(#vals, "number"), K(i.aux, "number"), tbl },
-					setlistMulti = { index = i.aux, vals = vals, target = tbl } }
-				self:emit({ t = "callstmt", call = call, pc = i.pc })
+				self:emit(self:fixedSetlistStmt(i, tbl, vals, grow))
 			end
 		end
 	end
@@ -2101,6 +2140,11 @@ local function liftCtorField(self, i, A, op, p, pend)
 	local key = stmtKey(p, op, i, self)
 	local child = self.pending[A]
 	local v = self:get(A)
+	if self.pending[i.b] ~= pend then
+		-- Reading a split child can also materialize its older parent.
+		self:emit({ t = "assign", targets = { Index(Reg(i.b), key) }, values = { v }, pc = i.pc, ctorStop = i.ctorStop })
+		return
+	end
 	if v.t == "closure" and #pend.e.items == 0 and pend.e.ntB and self.mode == "main" then
 		-- The printer may need this store kept separate to preserve NEWTABLE allocation.
 		v.ctorStore = i.pc
@@ -2128,7 +2172,19 @@ local function liftCtorField(self, i, A, op, p, pend)
 	end
 	-- v16k read2 BT: retain store syntax evidence for same-config constructor prediction (R22).
 	-- Keyed items never change the positional count cached by SETLIST.
-	table.insert(pend.e.items, { k = key, v = v, storeOp = op, storePc = i.pc })
+	local item = { k = key, v = v, storeOp = op, storePc = i.pc }
+	table.insert(pend.e.items, item)
+	if pend.ctorRiskSplit then
+		table.insert(pend.ctorRiskSplit.tail, item)
+	end
+	local aux = pend.e.ntAux
+	if aux and aux > 0 and self.mode == "main" then
+		if key.t ~= "k" then
+			pend.ctorMaxIndex = math.huge
+		elseif key.kind == "number" and key.v >= 1 and key.v <= aux + 1 and key.v == math.floor(key.v) then
+			pend.ctorMaxIndex = math.max(pend.ctorMaxIndex or 0, key.v)
+		end
+	end
 	pend.depth = math.max(pend.depth or 1, (self.consumedDepth or 0) + 1)
 	summarize(key, pend.sum, self.known)
 	summarize(v, pend.sum, self.known)
@@ -2247,7 +2303,8 @@ function Lifter:lift1(i)
 		local pe = self.pending[B]
 		-- v16j names: canInline gets the moved value (without debug info an update of a variable stays an
 		-- assignment); clobber keeps it pending (it reads A's old value but runs before A is written)
-		if self.mode == "main" and pe and not pe.group and pe.e.t ~= "self" and pe.e.t ~= "method" and self:canInline(i, A, pe.e) then
+		if self.mode == "main" and pe and not pe.group and not pe.ctorRiskSplit
+			and pe.e.t ~= "self" and pe.e.t ~= "method" and self:canInline(i, A, pe.e) then
 			-- moving a pending value keeps its identity (and evaluation position)
 			self:clobber(A, pe)
 			-- clobber may have had to write this very value out (v16j names: it is older than a value clobber

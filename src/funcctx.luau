@@ -19,6 +19,68 @@ function FuncCtx.new(printer, p, parent, upNames)
 	return self
 end
 
+function FuncCtx:upNameSet()
+	if not self.upSet then
+		local set = {}
+		for _, u in self.upNames do
+			set[u] = true
+		end
+		self.upSet = set
+	end
+	return self.upSet
+end
+
+-- Persistent sets use the printer's dense name IDs, eight branches per
+-- digit. Only the path to a new name is copied; misses never add entries.
+function FuncCtx.hasName(ids, root, name)
+	local id = ids[name]
+	if not id then
+		return false
+	end
+	while id > 0 do
+		root = root[id % 8 + 1]
+		if not root then
+			return false
+		end
+		id = id // 8
+	end
+	return root[0] == true
+end
+
+function FuncCtx.addName(ids, root, name)
+	local id = ids[name]
+	if not id then
+		id = ids[1] + 1
+		ids[1], ids[name] = id, id
+	elseif FuncCtx.hasName(ids, root, name) then
+		return root
+	end
+	local result = table.clone(root)
+	local node = result
+	while id > 0 do
+		local slot = id % 8 + 1
+		local child = node[slot] and table.clone(node[slot]) or {}
+		node[slot] = child
+		node = child
+		id = id // 8
+	end
+	node[0] = true
+	return result
+end
+
+-- Parents do not change while a child prints. A thawed parent supplies
+-- its own sequence-filtered root instead of exposing later bindings.
+function FuncCtx:closureIndex()
+	if not self.closureRoot then
+		local root = self.parent and self.parent:closureIndex() or EMPTY_LIST
+		for _, v in self.closureVars do
+			root = FuncCtx.addName(self.printer.nameIds, root, v.name)
+		end
+		self.closureRoot = root
+	end
+	return self.closureRoot
+end
+
 function FuncCtx:isTaken(name)
 	if name == "_" then
 		return false
@@ -31,22 +93,16 @@ function FuncCtx:isTaken(name)
 	end
 	local c = self
 	while c do
-		if (c.counts[name] or 0) > 0 then
-			return true
-		end
-		-- upNames never change after the context is created: look them up in a set
-		local set = c.upSet
-		if not set then
-			set = {}
-			for _, u in c.upNames do
-				set[u] = true
+		if c.frozenRoot then
+			if FuncCtx.hasName(self.printer.nameIds, c.frozenRoot, name) then
+				return true
 			end
-			c.upSet = set
-		end
-		if set[name] then
+			c = c.liveParent
+		elseif (c.counts[name] or 0) > 0 or (c.upSet or c:upNameSet())[name] then
 			return true
+		else
+			c = c.parent
 		end
-		c = c.parent
 	end
 	return false
 end
@@ -81,21 +137,8 @@ function FuncCtx:canShadow(name, debugName, reg)
 			return false
 		end
 	end
-	for _, u in self.upNames do
-		if u == name then
-			return false
-		end
-	end
-	local c = self.parent
-	while c do
-		for _, v in c.closureVars do
-			if v.name == name then
-				return false
-			end
-		end
-		c = c.parent
-	end
-	return true
+	return not self:upNameSet()[name]
+		and not (self.parent and FuncCtx.hasName(self.printer.nameIds, self.parent:closureIndex(), name))
 end
 
 function FuncCtx:uniqueName(base, numbered)
@@ -139,7 +182,11 @@ function FuncCtx:uniqueName(base, numbered)
 					n = math.max(n, inherited)
 					break
 				end
-				ancestor = ancestor.parent
+				if ancestor.frozenRoot then
+					ancestor = ancestor.liveParent
+				else
+					ancestor = ancestor.parent
+				end
 			end
 		end
 	end
@@ -239,6 +286,14 @@ end
 -- v16j: bind when the closure is assigned, never by a register's stale or later web (regress RDI08)
 function FuncCtx:bindClosure(e, var)
 	if e.bindPc then
+		if self.closureRoot then
+			local old = self.closureVars[e.bindPc]
+			if old and old.name ~= var.name then
+				self.closureRoot = nil
+			else
+				self.closureRoot = FuncCtx.addName(self.printer.nameIds, self.closureRoot, var.name)
+			end
+		end
 		self.closureVars[e.bindPc] = var
 	end
 end
