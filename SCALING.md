@@ -10138,3 +10138,46 @@ A/A: identical build bytes; relative timing differences are noise.
 | split_setlist_tail | O2g1 | 20000 | 2.199 | 2.247 | 2.160 | 2.160 |
 
 </details>
+
+## [Run 52195043517 · attempt 1](https://github.com/oinksmodels/luau-decompiler-neon-ci/actions/runs/52195043517/attempts/1)
+
+- Base: `main:builds/LuauDecompiler_v17_wip.luau` @ `cc178a99ecd68438205e9b7dd6b06617ff4a20ee` (sha256 `d1ceda46c4ec`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `9e1e7337c240825ff4e2d7d2835b9af08410afa6` (sha256 `2adcc2d79a1a`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| deinline_methods #192 | O2g1 | 512 | 1.122 | 1.099 | 0.986 | 1.004 | 1.004 | same | XPASS  |
+| deinline_methods #192 | O2g2 | 512 | 1.122 | 1.140 | 1.022 | 1.004 | 1.004 | same | XPASS  |
+| dn #41 | O1g2 | 32 | 1.014 | 1.004 | 1.031 | 1.268 | 1.268 | same | XPASS  |
+| dn #41 | O2g0 | 32 | 1.077 | 1.079 | 1.008 | 1.087 | 1.087 | same | XPASS  |
+| nested_functions #95 | O1g2 | 128 | 1.240 | 1.238 | 0.995 | 1.734 | 1.734 | same | XFAIL bytes |
+| nested_functions #95 | O2g0 | 128 | 1.311 | 1.299 | 1.006 | 1.734 | 1.734 | same | XFAIL bytes |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| deinline_methods | O2g1 | 64 | 1.929 | 1.894 | 1.972 | 1.972 |
+| deinline_methods | O2g1 | 128 | 1.968 | 2.046 | 1.994 | 1.994 |
+| deinline_methods | O2g1 | 256 | 2.169 | 2.082 | 2.008 | 2.008 |
+| deinline_methods | O2g1 | 512 | 2.183 | 2.204 | 2.004 | 2.004 |
+| deinline_methods | O2g2 | 64 | 2.047 | 2.059 | 1.968 | 1.968 |
+| deinline_methods | O2g2 | 128 | 1.924 | 1.880 | 1.993 | 1.993 |
+| deinline_methods | O2g2 | 256 | 2.199 | 2.185 | 2.008 | 2.008 |
+| deinline_methods | O2g2 | 512 | 2.155 | 2.222 | 2.004 | 2.004 |
+| dn | O1g2 | 8 | 1.724 | 1.723 | 2.022 | 2.022 |
+| dn | O1g2 | 16 | 1.919 | 1.907 | 2.294 | 2.294 |
+| dn | O1g2 | 32 | 2.126 | 2.108 | 2.528 | 2.528 |
+| dn | O2g0 | 8 | 2.209 | 2.224 | 3.618 | 3.618 |
+| dn | O2g0 | 16 | 2.179 | 2.151 | 1.976 | 1.976 |
+| dn | O2g0 | 32 | 2.042 | 2.076 | 2.284 | 2.284 |
+| nested_functions | O1g2 | 16 | 1.838 | 1.777 | 2.478 | 2.478 |
+| nested_functions | O1g2 | 32 | 2.068 | 2.061 | 2.815 | 2.815 |
+| nested_functions | O1g2 | 64 | 2.328 | 2.343 | 3.174 | 3.174 |
+| nested_functions | O1g2 | 128 | 2.394 | 2.374 | 3.484 | 3.484 |
+| nested_functions | O2g0 | 16 | 1.714 | 1.707 | 2.478 | 2.478 |
+| nested_functions | O2g0 | 32 | 1.862 | 1.900 | 2.815 | 2.815 |
+| nested_functions | O2g0 | 64 | 2.217 | 2.192 | 3.174 | 3.174 |
+| nested_functions | O2g0 | 128 | 2.777 | 2.762 | 3.484 | 3.484 |
+
+</details>
