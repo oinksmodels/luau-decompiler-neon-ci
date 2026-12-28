@@ -1784,6 +1784,77 @@ local function apply(k) flag = true local r = k() return r end
 local function use() return apply(f) == f end
 return pcall(use)
 """
+        b7_mid_local_clear = (
+            'local function note() return debug.info(2, "f") end\n'
+            "local M = {}\nlocal n = ...\n"
+            "local function map(k) local r = k() return r end M.map = map n = nil "
+            "M.use = function() return map(note) end\n"
+            "print(M.use() == M.use)\nreturn M, n\n"
+        )
+        b8_shared_hdr_child = """debug = debug
+pcall = pcall
+local level = #{true}
+local flag
+local function f() flag = nil return debug.info(level, "f") end
+local function use() local function apply(k)
+flag = true
+local r = k()
+return r
+end
+return apply(f) == f
+end
+return pcall(use)
+"""
+        b8_shared_hdr_chi = b8_shared_hdr_child.replace("local r = k()\nreturn r", "return k()")
+        sonnet_v6_note = 'local function note() return debug.info(1, "f") end '
+        sonnet_v6_b1a_reassign = sonnet_v6_note + (
+            "local function other() return 1 end "
+            "local function g(c) local h = other h = note return h() == note end "
+            "local function p() return g(true) end local r = p() return r\n"
+        )
+        sonnet_v6_b1a_ifelse = sonnet_v6_note + (
+            "local function other() return 1 end "
+            "local function g(c) local h if c then h = note else h = other end return h() == note end "
+            "local function p() return g(true) end local r = p() return r\n"
+        )
+        sonnet_v6_b1a_ifexpr = sonnet_v6_note + (
+            "local function other() return 1 end "
+            "local function g(c) local h = if c then note else other return h() == note end "
+            "local function p() return g(true) end local r = p() return r\n"
+        )
+        sonnet_v6_b1a_ifthen = sonnet_v6_note + (
+            "local function other() return 1 end "
+            "local function g(c) local h = other if c then h = note end return h() == note end "
+            "local function p() return g(true) end local r = p() return r\n"
+        )
+        sonnet_v6_b1b_or = sonnet_v6_note + (
+            "local function g(cb, dflt) local h = cb or dflt return h() == dflt end "
+            "local function p() return g(nil, note) end local r = p() return r\n"
+        )
+        sonnet_v6_b1b_and = sonnet_v6_note + (
+            "local function g(flag, dflt) local h = flag and dflt return h() == dflt end "
+            "local function p() return g(true, note) end local r = p() return r\n"
+        )
+        sonnet_v6_b1b_call = (
+            'local function note() return debug.info(1, "f") end\n'
+            "local function id(x) return x end\n"
+            "local function g(w, cb)\n"
+            " local h = w(cb)\n"
+            " return h() == cb\n"
+            "end\n"
+            "local function p() return g(id, note) end\n"
+            "local r = p() return r\n"
+        )
+        sonnet_v6_b2_2line = (
+            'local function f() return debug.info(1, "f") end '
+            "local function w1() local r = f() == f return r end\n"
+            "local function w2() local r = w1() return r end "
+            "local function w3() local r = w2() return r end "
+            "local function w4() local r = w3() return r end "
+            "local function w5() local r = w4() return r end "
+            "local function w6() local r = w5() return r end "
+            "local t = {} t.a = w6 local r = t.a() return r\n"
+        )
         b5_1line_chain = (
             'local function note() local d = 0 while debug.info(d + 1, "f") do d += 1 end return d end '
             "local obj = setmetatable({}, { __mul = note }) "
@@ -1830,6 +1901,7 @@ print(pcall(use, setmetatable({}, mt)))
             ("B1_lower_write_sametable", b1_lower_write_cb.replace("local t = {use = function(x) local y = apply(f, x) return y end}", "sink.use = function(x) local y = apply(f, x) return y end").replace("t.use", "sink.use")),
             ("Sonnet_A1", sonnet_a1),
             ("Sonnet_A_ifret", sonnet_a_ifret),
+            ("B7_mid_local_clear", b7_mid_local_clear),
             ("B2_branch_import", b2_branch),
             ("B2_branch_global", "print = print\n" + b2_branch),
             ("B3_fwd_3line", b3_fwd),
@@ -1844,9 +1916,17 @@ print(pcall(use, setmetatable({}, mt)))
             ("Sonnet_B2", sonnet_b2),
             ("Sonnet_B3", sonnet_b3),
             ("B5_partial_tail", b5_partial_tail),
-            ("B5_1line_chain", b5_1line_chain),
-            ("Sonnet_v5_B1", sonnet_v5_b1),
             ("B6_no_opt_nonrec", b6_no_opt_nonrec),
+            ("B8_shared_hdr_child", b8_shared_hdr_child),
+            ("B8_shared_hdr_chi", b8_shared_hdr_chi),
+            ("Sonnet_v6_B1a_reassign", sonnet_v6_b1a_reassign),
+            ("Sonnet_v6_B1a_ifelse", sonnet_v6_b1a_ifelse),
+            ("Sonnet_v6_B1a_ifexpr", sonnet_v6_b1a_ifexpr),
+            ("Sonnet_v6_B1a_ifthen", sonnet_v6_b1a_ifthen),
+            ("Sonnet_v6_B1b_or", sonnet_v6_b1b_or),
+            ("Sonnet_v6_B1b_and", sonnet_v6_b1b_and),
+            ("Sonnet_v6_B1b_call", sonnet_v6_b1b_call),
+            ("Sonnet_v6_B2_2line", sonnet_v6_b2_2line),
             ("N7_multi_alias", n7_multi_alias),
         ):
             for g in (1, 2):
@@ -1868,9 +1948,14 @@ print(pcall(use, setmetatable({}, mt)))
             ("B3_branchless_1line", b3_branchless_1line),
             ("B3_branchless_stmt", b3_branchless_stmt),
             ("B5_partial_tail", b5_partial_tail),
-            ("B5_1line_chain", b5_1line_chain),
-            ("Sonnet_v5_B1", sonnet_v5_b1),
             ("B6_no_opt_nonrec", b6_no_opt_nonrec),
+            ("B7_mid_local_clear", b7_mid_local_clear),
+            ("B8_shared_hdr_child", b8_shared_hdr_child),
+            ("B8_shared_hdr_chi", b8_shared_hdr_chi),
+            ("Sonnet_v6_B1a_reassign", sonnet_v6_b1a_reassign),
+            ("Sonnet_v6_B1b_or", sonnet_v6_b1b_or),
+            ("Sonnet_v6_B1b_call", sonnet_v6_b1b_call),
+            ("Sonnet_v6_B2_2line", sonnet_v6_b2_2line),
             ("S12_refcap_behav", s12_refcap_behav),
         ):
             for g in (1, 2):
@@ -1941,6 +2026,28 @@ print(big(2))
         )
         s13_print = "local function note() return 1 end\nlocal function f() local function g() end print(g) end print(note()) return f\n"
         s13_ret = "local function note() return 1 end\nlocal function f() local function g() end return g end print(note()) return f\n"
+        s14_xv = (
+            "local function f(x) return x.v end "
+            "local function g1(x) return x.v + 1 end local function g2(x) return x.v + 2 end "
+            "local function g3(x) return x.v + 3 end local function g4(x) return x.v + 4 end "
+            "print(f({v = 3})) return g1, g2, g3, g4\n"
+        )
+        s15_ret2 = "local function note() return 1 end\nlocal function f()\nlocal function g() return 2 end print(g)\nend print(note()) return f\n"
+        s15_vararg = "local function note() return 1 end\nlocal function f()\nlocal function g(...) end print(g)\nend print(note()) return f\n"
+        s16_o0 = "local function f() return true end\nlocal function g(k)\n return k() end print(f()) return g\n"
+        sonnet_v6_o1_mutual = (
+            "local n = 0 local function note() n += 1 end "
+            "local function a() note() return 1 end "
+            "local function b() note() return 2 end "
+            "local function c() note() return 3 end "
+            "return a(), b(), c(), n\n"
+        )
+        sonnet_v6_nit1_getters = (
+            "local function no() return false end "
+            "local function g0() return false end local function g1() return false end "
+            "local function g2() return false end local function g3() return false end "
+            "return no(), g0, g1, g2, g3\n"
+        )
         sonnet_namecall = "local t = { Kick = function(self) return 1 end } local function onAdded(p) return p:Kick() end print(onAdded(t))\n"
         for label, src, opt, forbid in (
             ("O1_table_lit_mt", o1_mt, 1, "(nil or "),
@@ -1952,6 +2059,14 @@ print(big(2))
             ("S11_trailing_branch", s11_branch, 1, "(nil or "),
             ("S13_empty_child_print", s13_print, 1, "(nil or "),
             ("S13_empty_child_ret", s13_ret, 1, "(nil or "),
+            ("S14_b5_1line_O1", b5_1line_chain, 1, "(nil or "),
+            ("S14_sonnet_v5_b1_O1", sonnet_v5_b1, 1, "(nil or "),
+            ("S14_xv_O1", s14_xv, 1, "(nil or "),
+            ("S15_ret2", s15_ret2, 1, "(nil or "),
+            ("S15_vararg", s15_vararg, 1, "(nil or "),
+            ("S16_o0_closing", s16_o0, 0, "(nil or "),
+            ("Sonnet_v6_O1_mutual", sonnet_v6_o1_mutual, 1, "(nil or "),
+            ("Sonnet_v6_NIT1_getters", sonnet_v6_nit1_getters, 1, "(nil or "),
             ("Sonnet_namecall_1line", sonnet_namecall, 1, "(nil or "),
             ("S4_long_global", o1_long_global, 1, "(nil or "),
             ("S4_local_global", o1_local_global, 1, "(nil or "),
@@ -1967,26 +2082,47 @@ print(big(2))
                     self.assertNotIn(forbid, text)
                     ok1, got, _ = H.run_program(text, opt, g)
                     self.assertTrue(ok1 and got == exp, got)
-        # Deterministic visit-count scaling checks (Astra S5, S9, S10; Sonnet v5 S1):
+        # Opus C12 one-line zero-guard pins (no helper-count cliff): N=20 O1g1, R029 one-line O1g1, N=160 O2g1.
+        for label, n, opt in (("C12_N20_O1g1", 20, 1), ("C12_N160_O2g1", 160, 2)):
+            with self.subTest(case=label):
+                funcs = " ".join(f"local function f{i}(a, b) return a + b + {i % 3} end" for i in range(n))
+                calls = " ".join(f"total += f{i}(total, {i})" for i in range(n))
+                src = f"local total = 0 {funcs} {calls} print(total)\n"
+                bc = H.compile_src(src, opt, 1)
+                okd, text, errs = dec_plain.decompile(bc)
+                self.assertTrue(okd and errs == 0, text)
+                self.assertNotIn("(nil or ", text)
+        r029_src = dict(H.load_cases(TESTS / "regress.luau"))["R029_deep_call_accumulator"]
+        r029_1line = " ".join(
+            ln.strip() for ln in r029_src.splitlines() if ln.strip() and not ln.strip().startswith("--")
+        )
+        okd, r029_text, errs = dec_plain.decompile(H.compile_src(r029_1line, 1, 1))
+        self.assertTrue(okd and errs == 0, r029_text)
+        self.assertNotIn("(nil or ", r029_text)
+        # Deterministic visit-count scaling checks (Astra S5, S9, S10, S17; Sonnet v5 S1):
         # - S5: computeCallTargets linear on straight-line and loop local global aliases;
         # - S9 / Sonnet S1: pointByLine 3-rep cap keeps parameterized and 0-arg minified table callbacks O(N);
-        # - S10: protoSharesLine pair memoization avoids rescanning large callees per call (O(1) repeat).
+        # - S10: protoSharesLine pair memoization avoids rescanning large callees per call (O(1) repeat);
+        # - S17: hasForeignChildLine precomputes spans once per parent -> O(N) O0 child visits, not O(N^2).
         import pluau
         bundle_src = BUILD.read_text()
         m_s5_blk = "for _, ins in blk.insns do"
         m_s5_str = "if ins.op == OP.CALL then\n\t\t\t\t\trecordCallTarget("
         m_s9 = "for _, owner in pts do\n\t\t\tif owner ~= callee and not isAncestorOf("
         m_s10 = "for ln in small.set do"
+        m_s17 = "for _, cid in p.p do\n\t\t\t\tlocal c = idx.chunk.protos[cid]"
         self.assertEqual(bundle_src.count(m_s5_blk), 2)
         self.assertEqual(bundle_src.count(m_s5_str), 2)
         self.assertEqual(bundle_src.count(m_s9), 1)
         self.assertEqual(bundle_src.count(m_s10), 1)
+        self.assertEqual(bundle_src.count(m_s17), 1)
         inst_src = (
             bundle_src
             .replace(m_s5_blk, "for _, ins in blk.insns do _G.__S5_VISITS = (_G.__S5_VISITS or 0) + 1")
             .replace(m_s5_str, "_G.__S5_VISITS = (_G.__S5_VISITS or 0) + 1\n\t\t\t\tif ins.op == OP.CALL then\n\t\t\t\t\trecordCallTarget(", 1)
             .replace(m_s9, "for _, owner in pts do\n\t\t\t_G.__S9_VISITS = (_G.__S9_VISITS or 0) + 1\n\t\t\tif owner ~= callee and not isAncestorOf(", 1)
             .replace(m_s10, "for ln in small.set do _G.__S10_VISITS = (_G.__S10_VISITS or 0) + 1", 1)
+            .replace(m_s17, "for _, cid in p.p do\n\t\t\t\t_G.__S17_VISITS = (_G.__S17_VISITS or 0) + 1\n\t\t\t\tlocal c = idx.chunk.protos[cid]", 1)
         )
         vm = pluau.Lua()
         inst_dec = vm.load_chunk(inst_src, name="=scale_dec")()[0].get("decompile")
@@ -2030,6 +2166,14 @@ print(big(2))
             vm.globals().set("__S10_VISITS", 0)
             inst_dec(vm.create_string(bc))
             self.assertLessEqual(vm.globals().get("__S10_VISITS"), 4, f"S10 n={n} rescanned")
+        s17_visits = []
+        for n in (8, 16, 32, 64):
+            s = "local function f() return true end\nlocal t={" + ",".join("function() end" for _ in range(n)) + "}\n" + "f()\n" * n + "return t\n"
+            bc = H.compile_src(s, 0, 1)
+            vm.globals().set("__S17_VISITS", 0)
+            inst_dec(vm.create_string(bc))
+            s17_visits.append(vm.globals().get("__S17_VISITS"))
+        self.assertEqual(s17_visits, [n + 1 for n in (8, 16, 32, 64)], f"S17 O0 visits: {s17_visits}")
         # Astra S12: ref-captured local initialized from GETIMPORT must not be treated as definitely-global.
         s12_prog = (
             "local function f(x, k)\n\tlocal a = print\n\tlocal function change() a = k end\n"

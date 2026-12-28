@@ -124,9 +124,16 @@ Both are optional and independently applicable. Modes are whitespace-separated `
 
 `tests/held_guards.luau` preserves cases from after the k55 snapshot:
 five RV_AOD register-pressure cases (k62), twelve large control-flow cases
-G04–G15 (k67), and fifteen DL and R4A_NEW23 cases (k74).
+G04–G15 (k67), fifteen DL and R4A_NEW23 cases (k74), and thirteen repeated-
+creation closure-identity counterparts (`DL_IDENT_*`/`DLR_IDENT_*`, v17.1 PR F)
+verifying `rawequal` identity across `normal`, `forced`, and `roblox`.
 The two R4A_NEW23 programs also have gated ledger copies under their `DL_` names.
 The other thirteen DL, DLR and DLP fixtures remain deferred.
+Unlike these ungated held guards, `tests/frames_f0b.luau` is actively gated in
+both PR CI (`ci.yml` `lint`) and `gate.yml` (`frames_f0b_gate.py`): all 250
+non-`O2g0` cells must pass and all 20 `O2g0` `normal`/`roblox` cells must fail
+strictly with `mismatch` (an unexpected pass fails the gate to trigger promotion
+into `regress.d`).
 Since #58 threads every long-jump trampoline, G04–G07, G11, G14 and G15 are
 structured instead of printed as a state machine. They stay held rather than
 gated: each compiles to 130–166 KB of bytecode per configuration, so gating all
