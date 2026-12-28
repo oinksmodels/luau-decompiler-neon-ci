@@ -14171,54 +14171,156 @@ end
 
 -- v17.1 PR F: guard a bytecode CALL to an immutable local function (or immutable local/upvalue alias)
 -- whose recompile could inline it away when the original bytecode kept a real call frame:
--- 1) On optimized input, any external CALL to a self-recursive local function (or immutable alias) is
---    wrapped directly so retiring DL R23 `protect` (`local f; function f(...)`) never loses a frame
---    at g0, on own-line calls (e.g. `(nil or f)(x)` second round-trip), or on import-free chunks.
+-- 1) Any external CALL to a self-recursive local function (or immutable alias) is wrapped directly,
+--    independent of the optimization heuristic or line ownership, so retiring DL R23 `protect`
+--    (`local f; function f(...)`) never loses a frame at g0, on own-line calls (`(nil or f)(x)`
+--    second round-trip), or on chunks without positive optimized-opcode evidence.
 -- 2) At g1/g2 on optimized input, any CALL to a non-vararg local function whose line is owned by a
 --    non-ancestor, non-vararg, non-callee proto (skipping closure literals passed as arguments to this
---    call) is wrapped when that owner has a CALL at that line, has an inlined body (line outside its
---    emitted range or inside a child span), or when another proto inlines a line from that owner.
---    Owner spans are extended across an inlined-away owner's gap up to the next sibling definition so
---    multiline depth-limit residual calls are preserved.
--- All ownership queries use an O(log P) skip-pointer interval index + Euler-tour tree ancestry (O(1)
--- per check on tree-structured chunks) with per-line caching and deferred write-invalidation (`\18`).
+--    call) is wrapped when that owner has a CALL at that line, has an inlined body (line below its
+--    definition or inside a child span), or when another proto inlines a line from that owner.
+--    Owner spans are extended across an inlined-away owner's gap up to the next lexical sibling
+--    definition so multiline and nested depth-limit residual calls are preserved.
+-- Ownership queries use a direct point-line map (`lo == hi`) + a presorted centered interval tree
+-- (`lo < hi`) built in O(P log P + code log C) with O(log P + K) stabbing (zero expired intervals
+-- visited), Euler-tour tree ancestry (O(1) on trees; bounded DFS fallback on DAGs where O2 shares a
+-- child proto across multiple callers), an AST Euler-interval closure index (O(1) per argument
+-- membership query on tree ASTs with memoized DAG fallback), per-proto reaching-definition global
+-- callee analysis for `selfCallLines`, and deferred write-invalidation (`\18`) so late local/upvalue
+-- writes never leave stale guards.
 -- `(nil or f)(args)` compiles to exact GETUPVAL/MOVE + CALL at O1/O2 with zero runtime cost and
 -- preserves DUPCLOSURE closure identity (`rawequal`).
 local optimizedInput
 
-local function collectArgClosures(e, out, seen, memo)
-	if type(e) ~= "table" or seen[e] then
+-- Index closure proto occurrences in argument ASTs via an iterative Euler tour (`tin[node]..tout[node]`
+-- + monotonically sorted `pos[pid]`), giving O(1) positive and negative membership queries on tree ASTs
+-- with zero repeated traversals across deeply nested calls; any DAG-shared subtree falls back to a
+-- per-(node, targetId) memoized check.
+local function indexArgAst(root, argIdx)
+	if argIdx.tin[root] ~= nil then
 		return
 	end
-	seen[e] = true
-	if e.t == "closure" and e.proto then
-		out[e.proto] = true
-		return
-	end
-	local cached = memo[e]
-	if cached ~= nil then
-		if cached ~= false then
-			for pid in cached do
-				out[pid] = true
+	local tin, tout, pos, dag = argIdx.tin, argIdx.tout, argIdx.pos, argIdx.dag
+	local stack = { { node = root, kids = nil, idx = 0, hasDag = false } }
+	argIdx.timer += 1
+	tin[root] = argIdx.timer
+	while #stack > 0 do
+		local top = stack[#stack]
+		local node = top.node
+		if top.kids == nil then
+			local kids = {}
+			if node.t == "closure" and node.proto then
+				argIdx.timer += 1
+				local list = pos[node.proto]
+				if not list then
+					list = {}
+					pos[node.proto] = list
+				end
+				table.insert(list, argIdx.timer)
+			else
+				for k, v in node do
+					if type(v) == "table" and k ~= "caps" and k ~= "scope" and k ~= "var" and k ~= "fctx"
+						and k ~= "p" and k ~= "orderParent" then
+						table.insert(kids, v)
+					end
+				end
+			end
+			top.kids = kids
+		end
+		top.idx += 1
+		local child = top.kids[top.idx]
+		if child then
+			if child.t == "closure" and child.proto then
+				argIdx.timer += 1
+				local list = pos[child.proto]
+				if not list then
+					list = {}
+					pos[child.proto] = list
+				end
+				table.insert(list, argIdx.timer)
+			elseif tin[child] ~= nil then
+				top.hasDag = true
+			else
+				argIdx.timer += 1
+				tin[child] = argIdx.timer
+				table.insert(stack, { node = child, kids = nil, idx = 0, hasDag = false })
+			end
+		else
+			tout[node] = argIdx.timer
+			if top.hasDag then
+				dag[node] = true
+			end
+			table.remove(stack)
+			if top.hasDag and #stack > 0 then
+				stack[#stack].hasDag = true
 			end
 		end
-		return
 	end
-	local sub = {}
+end
+
+local function listHasInRange(list, lo, hi)
+	local a, b = 1, #list
+	while a <= b do
+		local mid = (a + b) // 2
+		local v = list[mid]
+		if v < lo then
+			a = mid + 1
+		elseif v > hi then
+			b = mid - 1
+		else
+			return true
+		end
+	end
+	return false
+end
+
+local function argHasClosureDag(e, targetId, visiting, hitMemo)
+	if type(e) ~= "table" or visiting[e] then
+		return false
+	end
+	if e.t == "closure" then
+		return e.proto == targetId
+	end
+	local byId = hitMemo[e]
+	if byId then
+		local cached = byId[targetId]
+		if cached ~= nil then
+			return cached
+		end
+	end
+	visiting[e] = true
+	local found = false
 	for k, v in e do
 		if type(v) == "table" and k ~= "caps" and k ~= "scope" and k ~= "var" and k ~= "fctx"
 			and k ~= "p" and k ~= "orderParent" then
-			collectArgClosures(v, sub, seen, memo)
+			if argHasClosureDag(v, targetId, visiting, hitMemo) then
+				found = true
+				break
+			end
 		end
 	end
-	if next(sub) then
-		memo[e] = sub
-		for pid in sub do
-			out[pid] = true
-		end
-	else
-		memo[e] = false
+	visiting[e] = nil
+	if not byId then
+		byId = {}
+		hitMemo[e] = byId
 	end
+	byId[targetId] = found
+	return found
+end
+
+local function argHasClosure(args, targetId, argIdx)
+	if type(args) ~= "table" then
+		return false
+	end
+	indexArgAst(args, argIdx)
+	local list = argIdx.pos[targetId]
+	if list and listHasInRange(list, argIdx.tin[args], argIdx.tout[args]) then
+		return true
+	end
+	if not argIdx.dag[args] then
+		return false
+	end
+	return argHasClosureDag(args, targetId, {}, argIdx.hit)
 end
 
 local function protoMaxLine(chunk, q, endLine)
@@ -14259,9 +14361,153 @@ local function sortActiveIntervals(a, b)
 	if a.lo ~= b.lo then
 		return a.lo < b.lo
 	end
+	if a.hi ~= b.hi then
+		return a.hi < b.hi
+	end
 	return a.p.id < b.p.id
 end
 
+-- Centered interval tree over multi-line active intervals (`lo < hi`):
+-- Presorts `byLo`, `byHi`, and tagged endpoints once before recursing, then partitions linearly at
+-- each level: true O(P log P) build, O(log P + K) stabbing query visiting ONLY intervals that
+-- actually contain `line` (zero expired intervals are ever visited).
+local function sortByHiDesc(a, b)
+	if a.hi ~= b.hi then
+		return a.hi > b.hi
+	end
+	return a.p.id < b.p.id
+end
+
+local function sortTaggedPoint(a, b)
+	return a.x < b.x
+end
+
+local function buildIntervalTreeRec(byLo, byHi, pts)
+	if #byLo == 0 then
+		return nil
+	end
+	local mid = pts[(#pts + 1) // 2].x
+	local leftLo, rightLo, midLo = {}, {}, {}
+	for _, iv in byLo do
+		if iv.hi < mid then
+			table.insert(leftLo, iv)
+		elseif iv.lo > mid then
+			table.insert(rightLo, iv)
+		else
+			table.insert(midLo, iv)
+		end
+	end
+	local leftHi, rightHi, midHi = {}, {}, {}
+	for _, iv in byHi do
+		if iv.hi < mid then
+			table.insert(leftHi, iv)
+		elseif iv.lo > mid then
+			table.insert(rightHi, iv)
+		else
+			table.insert(midHi, iv)
+		end
+	end
+	local leftPts, rightPts = {}, {}
+	for _, pt in pts do
+		if pt.iv.hi < mid then
+			table.insert(leftPts, pt)
+		elseif pt.iv.lo > mid then
+			table.insert(rightPts, pt)
+		end
+	end
+	return {
+		mid = mid,
+		byLo = midLo,
+		byHi = midHi,
+		left = buildIntervalTreeRec(leftLo, leftHi, leftPts),
+		right = buildIntervalTreeRec(rightLo, rightHi, rightPts),
+	}
+end
+
+local function buildIntervalTree(list)
+	if #list == 0 then
+		return nil
+	end
+	local byLo = table.clone(list)
+	local byHi = table.clone(list)
+	table.sort(byLo, sortActiveIntervals)
+	table.sort(byHi, sortByHiDesc)
+	local pts = {}
+	for _, iv in list do
+		table.insert(pts, { x = iv.lo, iv = iv })
+		table.insert(pts, { x = iv.hi, iv = iv })
+	end
+	table.sort(pts, sortTaggedPoint)
+	return buildIntervalTreeRec(byLo, byHi, pts)
+end
+
+-- Exact reaching-definition proof over `q.origCode`: returns true iff EVERY control-flow path
+-- reaching `callPc` defines `reg` from OP.GETIMPORT or OP.GETGLOBAL (through zero or more MOVEs),
+-- never from a parameter, upvalue, table read, or closure. Used to decide whether a CALL inside a
+-- helper `q` can target a passed-in function parameter (`f(..., f, ...)` inlined -> `k(...)`).
+local function buildProtoPreds(q, code)
+	local preds = {}
+	local pc = 0
+	while pc < q.sizecode do
+		local ins = code[pc]
+		if ins then
+			for _, nxt in successors(q, ins) do
+				local list = preds[nxt]
+				if not list then
+					list = {}
+					preds[nxt] = list
+				end
+				table.insert(list, pc)
+			end
+			pc += ins.size
+		else
+			pc += 1
+		end
+	end
+	return preds
+end
+
+local function isGlobalCallee(code, preds, callPc, reg)
+	local seen = {}
+	local stack = { { pc = callPc, r = reg } }
+	while #stack > 0 do
+		local item = table.remove(stack)
+		local cur, r = item.pc, item.r
+		local key = cur * 256 + r
+		if seen[key] then
+			continue
+		end
+		seen[key] = true
+		if cur == 0 then
+			return false
+		end
+		local ps = preds[cur]
+		if not ps then
+			return false
+		end
+		for _, prevPc in ps do
+			local prev = code[prevPc]
+			if not prev then
+				return false
+			end
+			local op = prev.op
+			if op == OP.GETIMPORT or op == OP.GETGLOBAL then
+				if prev.a ~= r then
+					table.insert(stack, { pc = prevPc, r = r })
+				end
+			elseif op == OP.MOVE and prev.a == r then
+				table.insert(stack, { pc = prevPc, r = prev.b })
+			elseif table.find(writesOf(prev), r) then
+				return false
+			else
+				table.insert(stack, { pc = prevPc, r = r })
+			end
+		end
+	end
+	return true
+end
+
+-- p.p is 0-based (src/bytecode.luau), so child index 0 is valid even when #p.p == 0.
 local function eulerTourProto(root, chunk, tin, tout, timer)
 	local stack = { { p = root, i = 0 } }
 	while #stack > 0 do
@@ -14270,8 +14516,8 @@ local function eulerTourProto(root, chunk, tin, tout, timer)
 			timer += 1
 			tin[top.p] = timer
 		end
-		top.i += 1
 		local cid = top.p.p[top.i]
+		top.i += 1
 		if cid ~= nil then
 			local ch = chunk.protos[cid]
 			if ch and not tin[ch] then
@@ -14303,6 +14549,7 @@ end
 
 local function buildNoInlineOwnerIndex(chunk)
 	local parents, endLine, inlinedTarget = {}, {}, {}
+	local homeParent = {}
 	local isTree = true
 	for id = 0, #chunk.protos do
 		local q = chunk.protos[id]
@@ -14313,10 +14560,12 @@ local function buildNoInlineOwnerIndex(chunk)
 				table.insert(ps, q)
 			else
 				parents[cid] = { q }
+				homeParent[cid] = q
 			end
 		end
 	end
-	-- O(P) Euler tour when the proto graph is a tree (always true for valid Luau chunks) -> O(1) isAncestor.
+	-- O(P) Euler tour on trees -> O(1) isAncestor. On O2 DAGs where an inner child proto is copied
+	-- into multiple callers, pick the earliest enclosing parent (smallest proto id) as its lexical home.
 	local tin, tout
 	if isTree then
 		tin, tout = {}, {}
@@ -14334,40 +14583,42 @@ local function buildNoInlineOwnerIndex(chunk)
 	for id = 0, #chunk.protos do
 		protoMaxLine(chunk, chunk.protos[id], endLine)
 	end
-	-- Build per-parent sorted child linedefined list so an owner whose own body was completely
-	-- inlined away (lines < linedefined) still covers lines up to the next sibling definition.
+	-- Group each proto under its lexical home parent (smallest enclosing proto id) so copied child
+	-- protos in an O2 inline chain do not truncate an owner's sibling gap.
+	local homeKids = {}
+	for cid, par in homeParent do
+		local ch = chunk.protos[cid]
+		if ch and ch.linedefined and ch.linedefined > 0 then
+			local list = homeKids[par]
+			if not list then
+				list = {}
+				homeKids[par] = list
+			end
+			table.insert(list, ch)
+		end
+	end
 	local nextSibLine = {}
-	for id = 0, #chunk.protos do
-		local par = chunk.protos[id]
-		if #par.p > 0 then
-			local kids = {}
-			for _, cid in par.p do
-				local ch = chunk.protos[cid]
-				if ch and ch.linedefined and ch.linedefined > 0 then
-					table.insert(kids, ch)
-				end
+	for par, kids in homeKids do
+		table.sort(kids, sortProtoByLine)
+		local nextDistinct = {}
+		local nx = nil
+		for i = #kids, 1, -1 do
+			if i < #kids and kids[i + 1].linedefined > kids[i].linedefined then
+				nx = kids[i + 1].linedefined
 			end
-			table.sort(kids, sortProtoByLine)
-			local nextDistinct = {}
-			local nx = nil
-			for i = #kids, 1, -1 do
-				if i < #kids and kids[i + 1].linedefined > kids[i].linedefined then
-					nx = kids[i + 1].linedefined
-				end
-				nextDistinct[i] = nx
-			end
-			for i, ch in kids do
-				local lim = nextDistinct[i] and (nextDistinct[i] - 1) or endLine[par]
-				if lim and (not nextSibLine[ch] or lim < nextSibLine[ch]) then
-					nextSibLine[ch] = lim
-				end
+			nextDistinct[i] = nx
+		end
+		for i, ch in kids do
+			local lim = nextDistinct[i] and (nextDistinct[i] - 1) or endLine[par]
+			if lim and (not nextSibLine[ch] or lim < nextSibLine[ch]) then
+				nextSibLine[ch] = lim
 			end
 		end
 	end
-	-- Pre-classify each non-vararg proto once (O(total instructions)):
-	--   inlinedLines: lines belonging to foreign protos that appear inside some other proto's bytecode.
+	-- Pre-classify each proto once:
+	--   inlinedTarget[ln]: lines belonging to foreign/child protos that appear inlined in some proto.
 	--   callLines[q]: true (owner contains an inlined body) or table { [line] = true } of CALL lines.
-	local callLines, intervals = {}, {}
+	local callLines, selfCallLines, intervals = {}, {}, {}
 	for id = 0, #chunk.protos do
 		local q = chunk.protos[id]
 		local lo, hi = q.linedefined, endLine[q]
@@ -14375,7 +14626,7 @@ local function buildNoInlineOwnerIndex(chunk)
 			local code = q.origCode or q.code
 			local qLines = q.lines
 			local childSpans
-			if #q.p > 0 then
+			if q.p[0] ~= nil then
 				local raw = {}
 				for _, cid in q.p do
 					local c = chunk.protos[cid]
@@ -14399,30 +14650,44 @@ local function buildNoInlineOwnerIndex(chunk)
 					end
 				end
 			end
-			local hasInlined, calls = false, nil
-			local hasBelow = false
+			local hasInlined, calls, selfCalls = false, nil, nil
+			local hasOwnLine = false
+			local qPreds
 			for pc, ins in code do
 				local ln = qLines[pc]
 				if ln then
-					if ln < lo or ln > hi then
+					if ln < lo then
 						hasInlined = true
 						inlinedTarget[ln] = true
-						if ln < lo then
-							hasBelow = true
-						end
 					elseif ins.op == OP.CALL then
 						calls = calls or {}
 						calls[ln] = true
-					elseif childSpans and ins.op ~= OP.NEWCLOSURE and ins.op ~= OP.DUPCLOSURE and ins.op ~= OP.CAPTURE
-						and lineInSpans(childSpans, ln) then
-						hasInlined = true
-						inlinedTarget[ln] = true
+						hasOwnLine = true
+						-- Can this CALL target a passed-in function parameter (`f(..., f, ...)` inlined ->
+						-- `k(t, 1)` on `f`'s own line)? Skip only when exact reaching definitions prove
+						-- EVERY path to `pc` loads `ins.a` from GETIMPORT/GETGLOBAL (through MOVEs).
+						if q.numparams > 0 then
+							qPreds = qPreds or buildProtoPreds(q, code)
+							if not isGlobalCallee(code, qPreds, pc, ins.a) then
+								selfCalls = selfCalls or {}
+								selfCalls[ln] = true
+							end
+						end
+					elseif childSpans and lineInSpans(childSpans, ln) then
+						if ins.op ~= OP.NEWCLOSURE and ins.op ~= OP.DUPCLOSURE and ins.op ~= OP.CAPTURE then
+							hasInlined = true
+							inlinedTarget[ln] = true
+						end
+					else
+						hasOwnLine = true
 					end
 				end
 			end
 			if not q.isvararg and q ~= chunk.main then
 				local effHi = hi
-				if hasBelow and nextSibLine[q] and nextSibLine[q] > effHi then
+				-- If every emitted instruction of q came from an inlined body (no own lines survived),
+				-- q's true closing line is unknown and can extend up to its next lexical sibling.
+				if hasInlined and not hasOwnLine and nextSibLine[q] and nextSibLine[q] > effHi then
 					effHi = nextSibLine[q]
 				end
 				if hasInlined then
@@ -14430,42 +14695,116 @@ local function buildNoInlineOwnerIndex(chunk)
 				elseif calls then
 					callLines[q] = calls
 				end
+				if selfCalls then
+					selfCallLines[q] = selfCalls
+				end
 				table.insert(intervals, { p = q, lo = lo, hi = effHi })
 			end
 		end
 	end
-	-- Keep only intervals that can actually emit a CALL or whose span holds an inlined target line
-	-- (depth-limit single-line sibling whose own body was replaced by same-line arithmetic from an
-	-- inner helper, while another proto inlines a line from this span).
-	local active = {}
-	for _, iv in intervals do
-		local q = iv.p
-		if callLines[q] then
-			table.insert(active, iv)
-		elseif iv.lo == iv.hi and inlinedTarget[iv.lo] then
-			callLines[q] = true
-			table.insert(active, iv)
+	-- Identify single-line anonymous table-literal callbacks (`{ __lt = function() ... end,
+	-- __le = function() ... end }`): a closure created into a temporary register `R` that is
+	-- immediately stored into a constructor table (`ctor` SETTABLEKS/SETTABLE/SETTABLEN/SETLIST)
+	-- AND whose register `R` is immediately overwritten (not kept as a local slot across subsequent
+	-- allocations, and not named by a debug local at g2). Excluding these ONLY when matching a
+	-- same-line non-child sibling (`owner.lo == owner.hi == p.linedefined == line`) keeps O1
+	-- table-field callbacks (`cmp_neg2`) unwrapped while preserving every `local function` whose
+	-- only remaining bytecode use is an immediate store (`sink.apply = apply`, `sink[1] = apply`,
+	-- `stored = apply`, same-proto & ref-capture variants).
+	local tableLitCb, notTableLitCb = {}, {}
+	for id = 0, #chunk.protos do
+		local q = chunk.protos[id]
+		local code = q.origCode or q.code
+		local pc = 0
+		while pc < q.sizecode do
+			local ins = code[pc]
+			if not ins then
+				pc += 1
+				continue
+			end
+			local pid
+			if ins.op == OP.NEWCLOSURE then
+				pid = q.p[ins.d]
+			elseif ins.op == OP.DUPCLOSURE then
+				local k = q.k[ins.d]
+				pid = k and k.proto
+			end
+			if pid then
+				local nxtPc = pc + ins.size
+				while code[nxtPc] and code[nxtPc].op == OP.CAPTURE do
+					nxtPc += code[nxtPc].size
+				end
+				local nxt = code[nxtPc]
+				local isCtorStore = nxt and nxt.a == ins.a and (
+					((nxt.op == OP.SETTABLEKS or nxt.op == OP.SETTABLEN) and nxt.b == ins.a - 1)
+					or (nxt.op == OP.SETTABLE and nxt.b == ins.a - 2 and nxt.c == ins.a - 1)
+				)
+				local isTempReg = false
+				if isCtorStore and not liveLocvar(q, ins.a, nxtPc) then
+					local afterPc = nxtPc + nxt.size
+					local after = code[afterPc]
+					while after and (after.op == OP.FASTCALL or after.op == OP.FASTCALL1
+						or after.op == OP.FASTCALL2 or after.op == OP.FASTCALL2K
+						or after.op == OP.FASTCALL3 or after.op == OP.NOP) do
+						afterPc += after.size
+						after = code[afterPc]
+					end
+					if not after or after.op == OP.RETURN then
+						isTempReg = true
+					else
+						local aw = writesOf(after)
+						for _, w in aw do
+							if w <= ins.a then
+								isTempReg = true
+								break
+							end
+						end
+					end
+				end
+				if isTempReg then
+					tableLitCb[pid] = true
+				else
+					notTableLitCb[pid] = true
+				end
+			end
+			pc += ins.size
 		end
 	end
-	table.sort(active, sortActiveIntervals)
-	-- Skip-pointer interval index (same O(log P + K) stabbing structure as bqOwnerIndex).
-	for k, iv in active do
-		local j = k - 1
-		while j > 0 and active[j].hi < iv.lo do
-			j = active[j].skip or 0
+	for pid in notTableLitCb do
+		tableLitCb[pid] = nil
+	end
+	local active, pointByLine = {}, {}
+	for _, iv in intervals do
+		local q = iv.p
+		if not callLines[q] and iv.lo == iv.hi and inlinedTarget[iv.lo] then
+			callLines[q] = true
 		end
-		iv.skip = if j > 0 then j else nil
+		if callLines[q] then
+			if iv.lo == iv.hi then
+				local list = pointByLine[iv.lo]
+				if not list then
+					list = {}
+					pointByLine[iv.lo] = list
+				end
+				table.insert(list, q)
+			else
+				table.insert(active, iv)
+			end
+		end
 	end
 	return {
 		parents = parents,
-		anc = {},
 		tin = tin,
 		tout = tout,
 		endLine = endLine,
+		inlinedTarget = inlinedTarget,
 		callLines = callLines,
-		active = active,
-		atLine = {},
-		argMemo = {},
+		selfCallLines = selfCallLines,
+		tableLitCb = tableLitCb,
+		pointByLine = pointByLine,
+		ivTree = buildIntervalTree(active),
+		argIdx = { tin = {}, tout = {}, pos = {}, dag = {}, hit = {}, timer = 0 },
+		selfEvidence = {},
 	}
 end
 
@@ -14478,83 +14817,206 @@ local function isAncestorOf(idx, maybeAnc, p)
 		local aIn, pIn = tin[maybeAnc], tin[p]
 		return aIn ~= nil and pIn ~= nil and aIn <= pIn and idx.tout[p] <= idx.tout[maybeAnc]
 	end
-	local anc = idx.anc[p]
-	if not anc then
-		anc = { [p] = true }
-		local stack = { p }
-		while #stack > 0 do
-			local cur = table.remove(stack)
-			for _, par in idx.parents[cur.id] or EMPTY_LIST do
-				if not anc[par] then
-					anc[par] = true
-					table.insert(stack, par)
-				end
-			end
-		end
-		idx.anc[p] = anc
-	end
-	return anc[maybeAnc] == true
-end
-
-function Printer:inlineOwnerIndex()
-	local idx = self.noInlineIdx
-	if not idx then
-		idx = buildNoInlineOwnerIndex(self.chunk)
-		self.noInlineIdx = idx
-	end
-	return idx
-end
-
-function Printer:inlinedCallAtLine(p, line, args, callee)
-	local idx = self:inlineOwnerIndex()
-	local cands = idx.atLine[line]
-	if cands == nil then
-		local active = idx.active
-		local lo, hi, k = 1, #active, nil
-		while lo <= hi do
-			local mid = (lo + hi) // 2
-			if active[mid].lo <= line then
-				k, lo = mid, mid + 1
-			else
-				hi = mid - 1
-			end
-		end
-		local found = {}
-		while k do
-			local iv = active[k]
-			if iv.hi >= line then
-				local cl = idx.callLines[iv.p]
-				if cl == true or cl[line] == true then
-					table.insert(found, iv.p)
-				end
-			end
-			k = iv.skip
-		end
-		cands = #found > 0 and found or false
-		idx.atLine[line] = cands
-	end
-	if not cands then
-		return false
-	end
-	-- Fast check: if any candidate is non-ancestor and non-callee and not an argument closure, match.
-	-- Collect argument closures lazily once (memoized per AST node) only when a viable candidate exists.
-	local argClosures
-	for _, owner in cands do
-		if owner ~= callee and not isAncestorOf(idx, owner, p) then
-			if not argClosures then
-				argClosures = {}
-				collectArgClosures(args, argClosures, {}, idx.argMemo)
-			end
-			if not argClosures[owner.id] then
+	-- Bounded DFS on DAGs without caching O(depth^2) full ancestor tables.
+	local visited = { [p] = true }
+	local stack = { p }
+	while #stack > 0 do
+		local cur = table.remove(stack)
+		for _, par in idx.parents[cur.id] or EMPTY_LIST do
+			if par == maybeAnc then
 				return true
+			end
+			if not visited[par] then
+				visited[par] = true
+				table.insert(stack, par)
 			end
 		end
 	end
 	return false
 end
 
+function Printer:inlineOwnerIndex()
+	local box = self.noInlineIdxBox
+	if not box then
+		box = {}
+		self.noInlineIdxBox = box
+	end
+	local idx = box.idx
+	if not idx then
+		idx = buildNoInlineOwnerIndex(self.chunk)
+		box.idx = idx
+	end
+	return idx
+end
+
+-- Per-proto cache of backward-line-jump PCs (`maxPrev > ln`) and lines carrying a branch/jump.
+local function protoLineEvidence(idx, p)
+	local cache = idx.selfEvidence[p]
+	if not cache then
+		cache = {}
+		idx.selfEvidence[p] = cache
+		local code = p.origCode or p.code
+		local pLines = p.lines
+		local maxPrev = -1
+		local hasBranchOrJump = {}
+		local pc = 0
+		while pc < p.sizecode do
+			local ins = code[pc]
+			if ins then
+				local ln = pLines and pLines[pc]
+				if ln then
+					if maxPrev > ln then
+						cache[pc] = true
+					end
+					if ln > maxPrev then
+						maxPrev = ln
+					end
+					if jumpTarget(ins) ~= nil then
+						hasBranchOrJump[ln] = true
+					end
+				end
+				pc += ins.size
+			else
+				pc += 1
+			end
+		end
+		cache._jumps = hasBranchOrJump
+	end
+	return cache
+end
+
+-- Positive bytecode evidence that a single-line call `f(..., f, ...)` in `p` at `callPc` is an
+-- inlined residual body of `f` (`owner`) rather than an un-inlined O1 outer call:
+-- 1) `p` executed an instruction on a line `> line` before `callPc` (backward line jump back to
+--    `owner`'s definition line, as in `local function f(...) ... end\n...\nprint(f(x, f, 1))`), OR
+-- 2) `p` contains a branch/jump attributed to `line` AND `owner` itself contains a branch/jump
+--    (all-on-one-line inlined `f(x, k, n)` whose guarded body sits on `line`).
+local function hasSameLineSelfInlineEvidence(idx, p, owner, callPc, line)
+	local cache = protoLineEvidence(idx, p)
+	if cache[callPc] then
+		return true
+	end
+	if cache._jumps[line] then
+		local ocode = owner.origCode or owner.code
+		local opc = 0
+		while opc < owner.sizecode do
+			local oins = ocode[opc]
+			if oins then
+				if jumpTarget(oins) ~= nil then
+					return true
+				end
+				opc += oins.size
+			else
+				opc += 1
+			end
+		end
+	end
+	return false
+end
+
+local function ownerAllowsCallee(idx, p, owner, callee, line, e)
+	if owner ~= callee then
+		if idx.tableLitCb[owner.id] and idx.tableLitCb[p.id] and owner.linedefined == line
+			and (idx.endLine[owner] or owner.linedefined) == line
+			and p.linedefined == line and not isAncestorOf(idx, p, owner) then
+			return false
+		end
+		-- Lines past `endLine[owner]` only match via `effHi` sibling-gap extension; require positive
+		-- foreign-line or backward-line evidence so a trailing sibling never claims unrelated parent
+		-- statements after it (Sonnet SF2).
+		if line > (idx.endLine[owner] or owner.linedefined) then
+			if not idx.inlinedTarget[line] and not (e and e.callPc and protoLineEvidence(idx, p)[e.callPc]) then
+				return false
+			end
+		end
+		local cl = idx.callLines[owner]
+		return cl == true or (cl ~= nil and cl[line] == true)
+	end
+	-- A non-recursive callee `f` can own an inlined CALL to `f` itself (`df8` / F0b, or self-
+	-- forwarding `f(x, k, n)`) when `f` takes a function parameter and calls a non-global callee on
+	-- `line`. For a single-line `f` sharing its line with an O1 outer call `f(..., f, ...)`, skip
+	-- calls passing `e.fn` itself ONLY when `p` lacks positive inlining evidence at `callPc`.
+	local sc = idx.selfCallLines[owner]
+	if not (sc and sc[line]) then
+		return false
+	end
+	if owner.linedefined < (idx.endLine[owner] or owner.linedefined) then
+		return true
+	end
+	local fn = e and e.fn
+	if fn and e.args then
+		local passesSelf = false
+		for _, a in e.args do
+			if a.t == fn.t and ((fn.t == "reg" and a.r == fn.r) or (fn.t == "upval" and a.i == fn.i)) then
+				passesSelf = true
+				break
+			end
+		end
+		if passesSelf and not hasSameLineSelfInlineEvidence(idx, p, owner, e.callPc, line) then
+			return false
+		end
+	end
+	return true
+end
+
+function Printer:inlinedCallAtLine(p, line, args, callee, e)
+	local idx = self:inlineOwnerIndex()
+	local argIdx = idx.argIdx
+	-- 1) Check point intervals (`lo == hi == line`) directly in O(1) lookup.
+	local pts = idx.pointByLine[line]
+	if pts then
+		for _, owner in pts do
+			if ownerAllowsCallee(idx, p, owner, callee, line, e) and not isAncestorOf(idx, owner, p)
+				and not argHasClosure(args, owner.id, argIdx) then
+				return true
+			end
+		end
+	end
+	-- 2) Check multi-line active intervals (`lo <= line <= hi`) via centered interval tree:
+	-- O(log P + K) touching only intervals that strictly contain `line` (0 expired visits).
+	local node = idx.ivTree
+	while node do
+		local mid = node.mid
+		if line < mid then
+			for _, iv in node.byLo do
+				if iv.lo > line then
+					break
+				end
+				local owner = iv.p
+				if ownerAllowsCallee(idx, p, owner, callee, line, e) and not isAncestorOf(idx, owner, p)
+					and not argHasClosure(args, owner.id, argIdx) then
+					return true
+				end
+			end
+			node = node.left
+		elseif line > mid then
+			for _, iv in node.byHi do
+				if iv.hi < line then
+					break
+				end
+				local owner = iv.p
+				if ownerAllowsCallee(idx, p, owner, callee, line, e) and not isAncestorOf(idx, owner, p)
+					and not argHasClosure(args, owner.id, argIdx) then
+					return true
+				end
+			end
+			node = node.right
+		else
+			for _, iv in node.byLo do
+				local owner = iv.p
+				if ownerAllowsCallee(idx, p, owner, callee, line, e) and not isAncestorOf(idx, owner, p)
+					and not argHasClosure(args, owner.id, argIdx) then
+					return true
+				end
+			end
+			break
+		end
+	end
+	return false
+end
+
 function Printer:noInlineCallee(e, fctx)
-	if not e.callPc or e.fastcall or fctx.dispatch or not optimizedInput(self.chunk) then
+	if not e.callPc or e.fastcall or fctx.dispatch then
 		return nil
 	end
 	local fn = e.fn
@@ -14570,23 +15032,30 @@ function Printer:noInlineCallee(e, fctx)
 	if not callee or callee.isvararg then
 		return nil
 	end
+	-- Luau cannot inline a function into itself or any lexically nested closure inside it (Sonnet SF4).
+	local anc = fctx
+	while anc and anc.p ~= callee do
+		anc = anc.parent
+	end
+	if anc then
+		return nil
+	end
 	local p = fctx.p
-	-- External calls to a self-recursive local function (or immutable alias) are guarded at all debug
-	-- levels so retiring DL R23 `protect` preserves frames on g0, own-line calls (`(nil or f)(x)`
-	-- second round-trip), and import-free chunks without breaking DUPCLOSURE sharing.
-	if var.selfRef and protoId ~= p.id then
+	-- External calls to an immutable self-recursive local function (or immutable alias) are guarded
+	-- unconditionally — independent of optimizedInput() and line ownership — so retiring DL R23
+	-- `protect` preserves frames on g0, own-line calls (`(nil or f)(x)` second round-trip), and
+	-- chunks lacking positive optimized-opcode evidence without breaking DUPCLOSURE sharing.
+	if var.selfRef then
 		return var
 	end
-	if not p.lines then
+	if not p.lines or not optimizedInput(self.chunk) then
 		return nil
 	end
 	local line = p.lines[e.callPc]
 	if not line then
 		return nil
 	end
-	-- Fast O(1) tree check: if `line` falls outside `p`'s own [linedefined, endLine], it is foreign.
-	-- Otherwise only check viable call-bearing non-ancestor non-callee owners at `line`.
-	if self:inlinedCallAtLine(p, line, e.args, callee) then
+	if self:inlinedCallAtLine(p, line, e.args, callee, e) then
 		return var
 	end
 	return nil
@@ -14929,6 +15398,7 @@ function Printer:shapeDry(stmts, fctx)
 	self.upvalStoreCache = self.upvalStoreCache or {}
 	self.upvalArrCache = self.upvalArrCache or {}
 	self.hasItemsCache = self.hasItemsCache or {}
+	self.noInlineIdxBox = self.noInlineIdxBox or {}
 	local shadow = setmetatable(table.clone(self), Printer)
 	local ch = table.clone(self.chunk)
 	ch.outerSkip, ch.ctorSkip = copy(self.chunk.outerSkip), copy(self.chunk.ctorSkip)
@@ -14936,7 +15406,7 @@ function Printer:shapeDry(stmts, fctx)
 	shadow.fixfSites, shadow.fixfVars, shadow.singleResultSites = {}, {}, {}
 	shadow.fixfLibUnsafe = table.clone(self.fixfLibUnsafe)
 	shadow.rtUsed = self.rtUsed and table.clone(self.rtUsed)
-	shadow.dgPending, shadow.runtimeCalls, shadow.overLimit, shadow.emptyPlans = nil, nil, nil, nil
+	shadow.dgPending, shadow.runtimeCalls, shadow.noInlineSites, shadow.overLimit, shadow.emptyPlans = nil, nil, nil, nil, nil
 	shadow.retryCtor, shadow.retryOuter, shadow.specTable, shadow.specClosure, shadow.fixfMemberOf = nil, nil, nil, nil, nil
 	local map = {}
 	local function cv(v)
@@ -20853,13 +21323,23 @@ function Printer:declareTargets(s, fctx, out, targets, values, valueStr)
 	local multi = #targets > 1 and #values == 1 and multiNames(values[1]) or nil
 	local vars = {}
 	-- v16k fix-f: Luau types the n-th local by the n-th value (a call only its first local); before they exist
-	local fxs = {}
+	local fxs, srcVars = {}, {}
 	for n in targets do
 		fxs[n] = self:fixfInit(values[n], fctx)
+		local v = values[n]
+		if v and (v.t == "reg" or v.t == "upval") then
+			srcVars[n] = if v.t == "reg" then fctx:lookup(v.r) else (fctx.fixfUp and fctx.fixfUp[v.i])
+		end
 	end
 	for n, tg in targets do
 		names[n] = self:newLocalName(fctx, tg.r, s.pc, #targets == 1 and values[1] or nil, multi and multi[n])
 		vars[n] = fctx:declare(tg.r, names[n])
+		local srcVar = srcVars[n]
+		local srcProto = srcVar and (srcVar.inlineProto or srcVar.aliasProto)
+		if srcProto then
+			vars[n].aliasProto = srcProto
+			vars[n].selfRef = srcVar.selfRef
+		end
 		noteWeb(fctx, tg.r, s.pc, #targets == 1 and values[1] or nil)
 		names[n] ..= self:fixfMark(vars[n], fxs[n])
 	end
@@ -21937,16 +22417,14 @@ do
 					body = table.concat(out)
 					break
 				end
-				local j = string.find(body, "\19", i + 1, true)
-				local k = j and string.find(body, "\20", j + 1, true)
-				if k then
+				local first, last, id, fn = string.find(body, "^\18(%d+)\19([^\20]+)\20", i)
+				if first then
 					if i > pos then
 						table.insert(out, string.sub(body, pos, i - 1))
 					end
-					local var = noInlineSites[tonumber(string.sub(body, i + 1, j - 1))]
-					local fn = string.sub(body, j + 1, k - 1)
+					local var = noInlineSites[tonumber(id)]
 					table.insert(out, var and not var.fixfWritten and ("(nil or " .. fn .. ")") or fn)
-					pos = k + 1
+					pos = last + 1
 				else
 					table.insert(out, string.sub(body, pos, i))
 					pos = i + 1

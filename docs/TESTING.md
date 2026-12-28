@@ -283,18 +283,31 @@ Cross runs ignore `known` and report keys like
   [non-gating exception in SUITES.md](SUITES.md#adding-regression-cases) (#14).
 
 **Call-site no-inline guard `(nil or f)(args)` & O2g0 interim exception.**
-Where optimized bytecode keeps a real `CALL` to an immutable local function
-(or immutable alias) either on a foreign inlined line at g1/g2 or as an
-external call to a self-recursive local function at g0–g2, the printer emits
-`(nil or f)(args)` (wrapped in `do ... end` at statement start by `guardLine`)
-so recompiling at O2 preserves the call frame without breaking `DUPCLOSURE`
-closure identity (`rawequal`).
-At O2g0 (no line information), non-recursive higher-order inlined call sites
-(`F0`/`F0b`: 2/18 on the focused cases, 8/72 on the broader matrix, frame-depth
-only) remain an owner-accepted interim exception; fix planned (F2 g0 trigger or
-v17.2). Similarly, short unrolled creation loops that duplicate a `DUPCLOSURE`
-at two distinct lexical sites (`S5`) remain a pre-existing O2 limitation
-tracked separately from single-site R23 closure sharing.
+Where bytecode keeps a real `CALL` to an immutable local function (or immutable
+alias) either on an owner-attributed inlined line at g1/g2 (optimized input) or
+as an external call to a self-recursive local function at g0–g2, the printer
+emits `(nil or f)(args)` (wrapped in `do ... end` at statement start by
+`guardLine`) so recompiling at O2 preserves the call frame without breaking
+`DUPCLOSURE` closure identity (`rawequal`).
+- **O2g0 non-recursive interim exception (owner decision pending on measured
+  breadth; fix planned in a follow-up g0 trigger or v17.2):** At O2g0 (no line
+  information), non-recursive higher-order inlined call sites remain unguarded
+  (unchanged vs `main`):
+  - Focused cases (`tests/frames_f0b.luau`): 2/18 (`F0`) + 8/72 (`F0b`),
+    frame-depth only (owner-accepted scope);
+  - Measured generator breadth (O2g0 fails; pending explicit owner decision
+    before v17.1 promotion): `inline_hunt 1–500`: `v16j = 17`, `main = 452`,
+    PR F = `452` (~87% higher-order O2g0 frame loss vs `v16j`, unchanged by
+    PR #53); `inline_hunt_alias 1–300`: `v16j = 9`, `main = 268`, PR F = `268`;
+    `inline_hunt_p4 1–300`: `v16j = 10`, `main = 268`, PR F = `268`.
+- **Two other documented limits (not regressions):**
+  - Second-generation round-tripping of a *non-recursive* guarded own-line call
+    (`(nil or f)(x)` recompiled at O2 produces bytecode byte-identical to plain
+    `f(x)` compiled at O1, so no bytecode witness distinguishes it on a second
+    decompile; self-recursive guards remain idempotent across round trips).
+  - Short unrolled creation loops that duplicate a `DUPCLOSURE` at two distinct
+    lexical sites (`S5`) remain a pre-existing O2 limitation tracked separately
+    from single-site R23 closure sharing.
 
 Below seed 500000, `fuzz_r4` cycles through the original six families: compound proxy writes with protected
 errors, coroutine resume/yield with nil-bearing tuples, interpolation with
