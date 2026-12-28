@@ -13193,3 +13193,28 @@ A/A: identical build bytes; relative timing differences are noise.
 | upvalues | O2g0 | 192 | 2.252 | 1.869 | 2.494 | 2.153 |
 
 </details>
+
+## [Run 52217350858 · attempt 1](https://github.com/oinksmodels/luau-decompiler-neon-ci/actions/runs/52217350858/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `7e4ae1efd084c56d3b10c9dd785dfe911a9b232e` (sha256 `9f81ae725d84`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `7e4ae1efd084c56d3b10c9dd785dfe911a9b232e` (sha256 `3661f66f6b53`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| nested_captures | O1g2 | 1024 | 1.059 | 1.064 | 1.068 | 0.975 | 0.976 | DIFF | PASS  |
+| nested_captures | O2g0 | 1024 | 1.089 | 1.076 | 1.010 | 0.978 | 0.979 | DIFF | PASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| nested_captures | O1g2 | 128 | 1.800 | 1.741 | 1.840 | 1.844 |
+| nested_captures | O1g2 | 256 | 1.942 | 1.933 | 1.913 | 1.916 |
+| nested_captures | O1g2 | 512 | 2.017 | 2.031 | 1.954 | 1.956 |
+| nested_captures | O1g2 | 1024 | 2.152 | 2.153 | 1.977 | 1.977 |
+| nested_captures | O2g0 | 128 | 1.808 | 1.744 | 1.856 | 1.861 |
+| nested_captures | O2g0 | 256 | 1.921 | 1.941 | 1.922 | 1.925 |
+| nested_captures | O2g0 | 512 | 2.067 | 2.072 | 1.960 | 1.961 |
+| nested_captures | O2g0 | 1024 | 2.189 | 2.144 | 1.979 | 1.980 |
+
+</details>
