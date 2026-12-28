@@ -1898,6 +1898,12 @@ return pcall(use)
         )
         s7_move_closure = 'local function other() return 1 end local function g(c) local h = other h = function() return debug.info(1, "f") end return h() == h end local function p() return g(true) end local r = p() return r\n'
         s7_info_reassigned_upval = sonnet_v6_note + "local function other() return 1 end local h = other h = note local function g() return h() == note end local r = g() return r\n"
+        # PR #53 v9 regressions (Astra v8 B14-B17): shared-child DAG join, ref-captured enclosing
+        # upval reassignment, capture-stripped 0-param child copy, and inlined 1-hop producer.
+        b14_shared_child_join = 'local function note() return debug.info(1,"f") end local function outer() local function g(c) local h = if c then note else print return h()==note end local r=g(true) return r end local a=outer() return a\n'
+        b15_refcap_upval = 'local function note() return debug.info(1,"f") end\nlocal function parent() local h=print h=note local function g() return h() == note end local r=g() return r end\nreturn pcall(parent)\n'
+        b16_zero_param_cap = 'debug = debug\nlocal level = #{true}\nlocal flag\nlocal function f() flag = nil return debug.info(level, "f") end\nlocal function apply()\n flag=true local h=false h=f return h()\nend\nreturn apply() == f\n'
+        b17_inlined_producer = 'local function note() return debug.info(1,"f") end\nlocal function parent() local function pick() return note end local function g() local h=pick() return h()==note end local r=g() return r end\nreturn pcall(parent)\n'
         b5_1line_chain = (
             'local function note() local d = 0 while debug.info(d + 1, "f") do d += 1 end return d end '
             "local obj = setmetatable({}, { __mul = note }) "
@@ -1980,6 +1986,10 @@ print(pcall(use, setmetatable({}, mt)))
             ("Sonnet_v7_S2_2", s7_s2_2),
             ("Sonnet_v7_N1_vararg_b2", s7_n1_vararg_b2),
             ("N7_multi_alias", n7_multi_alias),
+            ("B14_shared_child_join", b14_shared_child_join),
+            ("B16_zero_param_cap", b16_zero_param_cap),
+            ("B16_zero_param_cap_nil", b16_zero_param_cap.replace("local h=false", "local h=nil")),
+            ("B17_inlined_producer", b17_inlined_producer),
         ):
             for g in (1, 2):
                 with self.subTest(case=label, config=f"O2g{g}"):
@@ -1990,7 +2000,7 @@ print(pcall(use, setmetatable({}, mt)))
                     self.assertIn("(nil or ", text)
                     ok1, got, _ = H.run_program(text, 2, g)
                     self.assertTrue(ok1 and got == exp, f"{label} O2g{g}: exp={exp!r} got={got!r}\n{text}")
-        # Also gate B1 lower-write + B3 branchless cases across roblox and forced modes (all 9 forced + O2g1/O2g2 roblox).
+        # Also gate key behaviour cases across normal O2g1/g2, roblox O2g1/g2, and forced O2g0 (Astra v8 NIT 2).
         dec_forced = H.Decompiler(str(BUILD), ", forceDispatch=true")
         _vm, code_offsets = H.code_offsets(BUILD.read_text())
         for label, src in (
@@ -2012,6 +2022,10 @@ print(pcall(use, setmetatable({}, mt)))
             ("B11_header_flag", b11_header_flag),
             ("B12_param_once", b12_param_once),
             ("B13_unres_upval", b13_unres_upval),
+            ("B14_shared_child_join", b14_shared_child_join),
+            ("B15_refcap_upval", b15_refcap_upval),
+            ("B16_zero_param_cap", b16_zero_param_cap),
+            ("B17_inlined_producer", b17_inlined_producer),
             ("Sonnet_v7_S2_1", s7_s2_1),
             ("Sonnet_v7_N1_vararg_b2", s7_n1_vararg_b2),
             ("Sonnet_v7_MOVE_closure", s7_move_closure),
@@ -2104,6 +2118,12 @@ print(big(2))
         s21_dyn_first = 'local function note() return debug.info(1,"f") end local function f() return 1 end local t={function() local h=print h=note return h()==note end,function() note() end,function() note() end,function() note() end} print(f()) return t\n'
         s23_print = 'local function note() return 1 end\nlocal function f()\nlocal function g() print("xyz") end print(g)\nend print(note()) return f\n'
         s23_ret2 = "local function note() return 1 end\nlocal function f()\nlocal function g() return 2 end print(2)\nend print(note()) return f\n"
+        s27_o0_store = "local function f() return 1 end\nlocal function g(k)\n return k() end local a = {x=f(),y=\n 1}\n return a,g\n"
+        s28_lone_import = "local function note() return 1 end\nlocal function f()\nlocal function g() return print end local a=print\nreturn a end print(note()) return f\n"
+        sv8_s2b_jump = "local function a() return 1 end local function b() return 2 end local function mk() return function() return 3 end end if a() then end a() b() local h = mk() local function use() return h() end local function c() return a() + b() end return use(), c()\n"
+        sv8_na_print = 'local function note() return 1 end local function a() print("x") local y = 1 local h = note return h(), y end local function b() return note() end return a(), b()\n'
+        n7_apply_tostring = "local function apply(g, v) return g(v) end return apply(tostring, 1)\n"
+        n7_f_print = "local function f(x) x() end f(print)\n"
         s7_forloop = "local function note() return 1 end local function a(t) for _, v in t do end local function y() return 2 end return y(), 1 end local function b() return note() end return a({}), b()\n"
         s7_ifblock = "local function note() return 1 end local function a(c) if c then local t = {} print(t ~= nil) end local function y() return 2 end return y(), 1 end local function b() return note() end return a(true), b()\n"
         s7_wrapcall = "local function note() return 1 end local function a() return note() end local function b() return coroutine.wrap(note)() end return a(), b()\n"
@@ -2151,6 +2171,13 @@ print(big(2))
             ("S21_dyn_first", s21_dyn_first, 1, "(nil or "),
             ("S23_print", s23_print, 1, "(nil or "),
             ("S23_ret2", s23_ret2, 1, "(nil or "),
+            ("S27_o0_store", s27_o0_store, 0, "(nil or "),
+            ("S27_o0_store_call", s27_o0_store.replace("\n 1}", "\n f()}"), 0, "(nil or "),
+            ("S28_lone_import", s28_lone_import, 1, "(nil or "),
+            ("Sonnet_v8_S2b_jump", sv8_s2b_jump, 1, "(nil or "),
+            ("Sonnet_v8_Na_print", sv8_na_print, 1, "(nil or "),
+            ("Sonnet_v8_N7_apply", n7_apply_tostring, 1, "(nil or "),
+            ("Sonnet_v8_N7_f_print", n7_f_print, 1, "(nil or "),
             ("Sonnet_v7_forloop", s7_forloop, 1, "(nil or "),
             ("Sonnet_v7_ifblock", s7_ifblock, 1, "(nil or "),
             ("Sonnet_v7_wrapcall", s7_wrapcall, 1, "(nil or "),
@@ -2194,6 +2221,66 @@ print(big(2))
         _, t_last, _ = dec_plain.decompile(H.compile_src(s21_perm_last, 1, 1))
         self.assertEqual(t_first.count("(nil or "), t_last.count("(nil or "))
         self.assertEqual(t_first.count("(nil or "), 1)
+        # Astra S26: >4 point bucket splits representatives by owner shape (single-line vs multiline)
+        # so 3 single-line callbacks never evict a multiline callback from the same table literal.
+        s26_src = (
+            "local function note() return 1 end\n"
+            "local t={function() return note() end,function(k) k() end,function(k) k() end,"
+            "function(k) k() end,function(k) k()\nreturn 1 end} return t\n"
+        )
+        for g in (1, 2):
+            _, s26_txt, _ = dec_plain.decompile(H.compile_src(s26_src, 1, g))
+            self.assertEqual(s26_txt.count("(nil or "), 1, s26_txt)
+        # Sonnet v8 S2a: self-capture (`DUPCLOSURE R; CAPTURE VAL R`) must resolve to `fact`, not stale
+        # scratch `note` (only 1 self-recursive guard on `fact`, 0 on `note`).
+        for lbl, s2a_src in (
+            ("SV8_S2a_andor", "local function note() return 1 end note() note() local function fact(n) return n == 0 and 1 or fact(n - 1) end local function b() return note() end return fact(3), b()\n"),
+            ("SV8_S2a_if", "local function note() return 1 end note() note() local function fact(n) if n == 0 then return 1 end return fact(n - 1) end local function b() return note() end return fact(3), b()\n"),
+        ):
+            for g in (1, 2):
+                _, s2a_txt, _ = dec_plain.decompile(H.compile_src(s2a_src, 1, g))
+                self.assertEqual(s2a_txt.count("(nil or "), 1, f"{lbl} O1g{g}: {s2a_txt}")
+                self.assertNotIn("(nil or note)", s2a_txt)
+        # Astra S25 & Opus v8 cliff pins: exact parameter/result-slot CFG return summaries + no `-4`
+        # wildcard overflow on 17-way dispatchers (0 unrelated helpers wrapped).
+        s25_base = "local function f0() return 1 end local function f1() return 2 end local function f2() return 3 end "
+        s25_tail = " return f0(),f1(),f2(),run(4)\n"
+        for lbl, mid, exp_g in (
+            ("S25_unused_param", "local function pick(x,y) return x end local function run(c) local h=pick(f0,c) return h() end", ["f0"]),
+            ("S25_slot2", "local function pick() return f0,f1 end local function run() local _,h=pick() return h() end", ["f1"]),
+            ("S25_cfg_join", "local function pick(c) local v=f0 if c then v=f1 end return v end local function run() local h=pick(false) return h() end", ["f0", "f1"]),
+            ("S25_multret_prefix", "local function pick(x,y) return x end local function run(c) local h=pick(f0,math.random()) return h() end", ["f0"]),
+        ):
+            for g in (1, 2):
+                _, s25_txt, _ = dec_plain.decompile(H.compile_src(s25_base + mid + s25_tail, 1, g))
+                got_g = sorted(re.findall(r"\(nil or ([A-Za-z0-9_]+)\)", s25_txt))
+                self.assertEqual(got_g, exp_g, f"{lbl} O1g{g}: {s25_txt}")
+        # Opus C13 exact-count O1g1/O1g2 readability ceilings (`OPUS_dyn_or_N4 = 2`,
+        # `SV8_Na_settableks_temp = 1`, alongside `S25_retparam_merge = 1` & `S26_bucket_pool = 1`
+        # above) and `cliff_v8.py` pins (`S25_acc20_pick_unused = 1`, `overflow_disp17_unrel20 = 0`).
+        opus_dyn_or_n4 = (
+            " ".join(f"local function f{i}(a, b) return a + b + {i % 3} end" for i in range(4))
+            + " local function run(c) local h = (c and f1) or f2 return h(1, 2) end local s = 0 "
+            + " ".join(f"s = f{i}(s, {i})" for i in range(4))
+            + " print(run(true)) print(s) return s\n"
+        )
+        sv8_na_settableks = 'local function note() return 1 end local function a(t) t.x = "s" local h = note return h() end local function b() return note() end return a({}), b()\n'
+        acc20_defs = " ".join(f"local function f{i}(a, b) return a + b + {i % 3} end" for i in range(20))
+        acc20_body = " ".join(f"s = f{i}(s, {i})" for i in range(20))
+        s25_acc20 = f"{acc20_defs} local function pick(x,y) return x end local function run(c) local h=pick(f0,c) return h(1,2) end local s = 0 {acc20_body} print(run(4)) print(s) return s\n"
+        d17_defs = " ".join(f"local function d{i}(a, b) return a * b + {i} end" for i in range(17))
+        d17_br = " ".join(f"elseif c == {i} then h = d{i}" for i in range(1, 17))
+        d17_src = f"{acc20_defs} {d17_defs} local function run(c) local h if c == 0 then h = d0 {d17_br} end return h(1, 2) end local s = 0 {acc20_body} print(run(3)) print(s) return s\n"
+        for lbl, csrc, exact_g in (
+            ("C13_OPUS_dyn_or_N4", opus_dyn_or_n4, 2),
+            ("C13_SV8_Na_settableks_temp", sv8_na_settableks, 1),
+            ("C13_cliff_S25_acc20_pick_unused", s25_acc20, 1),
+            ("C13_cliff_overflow_disp17_unrel20", d17_src, 0),
+        ):
+            for g in (1, 2):
+                with self.subTest(case=lbl, config=f"O1g{g}"):
+                    _, ctxt, _ = dec_plain.decompile(H.compile_src(csrc, 1, g))
+                    self.assertEqual(ctxt.count("(nil or "), exact_g, ctxt)
         # Opus v8 dynamic-callee scoping pin: on one-line N=20 accumulators with a dynamic trigger
         # (`cowrap` = 0, `or`/`join` <= 2, `reassign`/`callres` <= 1), unrelated helpers stay unwrapped.
         for trig_name, trig_def, trig_call, max_g in (
@@ -2236,26 +2323,40 @@ print(big(2))
         #   O0 empty children AND O2 zero-opt-witness multiline children (both loops counted).
         import pluau
         bundle_src = BUILD.read_text()
-        m_s5_blk = "for _, ins in blk.insns do"
+        m_s5_blk1 = "\tstepCallTarget(idx, q, refCap, multiWrite, cur, ins, mrBase)"
         m_s5_str = "if ins.op == OP.CALL then\n\t\t\t\t\trecordCallTarget("
         m_s9 = "for _, owner in list do\n\t\tif owner ~= callee and not isAncestorOf("
         m_s10 = "for ln in small.set do"
         m_s17 = "for _, cid in p.p do\n\t\t\t\tlocal c = idx.chunk.protos[cid]"
         m_s20 = "for _, ch in kids do\n\t\t\tlocal clo, chi = ch.clo, ch.chi"
-        self.assertEqual(bundle_src.count(m_s5_blk), 2)
+        m_s29 = "while pc < q.sizecode do\n\t\t\tlocal ins = code[pc]\n\t\t\tif ins then\n\t\t\t\tlocal ln = qLines[pc]"
+        m_s30_for = "for i = 1, nq do\n\t\tlocal qi = qSeq[i]"
+        m_s30_wh = "while j > 0 and cSeq[j + 1] ~= qi do"
+        m_ac_for = "for i = 1, nq do\n\t\tlocal tok = qSeq[i]"
+        m_ac_wh = "while st ~= 1 and not gotoTbl[st][tok] do"
+        self.assertEqual(bundle_src.count(m_s5_blk1), 3)
         self.assertEqual(bundle_src.count(m_s5_str), 2)
         self.assertEqual(bundle_src.count(m_s9), 1)
         self.assertEqual(bundle_src.count(m_s10), 1)
         self.assertEqual(bundle_src.count(m_s17), 1)
         self.assertEqual(bundle_src.count(m_s20), 1)
+        self.assertEqual(bundle_src.count(m_s29), 1)
+        self.assertEqual(bundle_src.count(m_s30_for), 1)
+        self.assertEqual(bundle_src.count(m_s30_wh), 1)
+        self.assertEqual(bundle_src.count(m_ac_for), 1)
+        self.assertEqual(bundle_src.count(m_ac_wh), 1)
         inst_src = (
             bundle_src
-            .replace(m_s5_blk, "for _, ins in blk.insns do _G.__S5_VISITS = (_G.__S5_VISITS or 0) + 1")
-            .replace(m_s5_str, "_G.__S5_VISITS = (_G.__S5_VISITS or 0) + 1\n\t\t\t\tif ins.op == OP.CALL then\n\t\t\t\t\trecordCallTarget(", 1)
+            .replace(m_s5_blk1, "\t_G.__S5_VISITS = (_G.__S5_VISITS or 0) + 1\n\t\t\t" + m_s5_blk1)
             .replace(m_s9, "for _, owner in list do\n\t\t_G.__S9_VISITS = (_G.__S9_VISITS or 0) + 1\n\t\tif owner ~= callee and not isAncestorOf(", 1)
             .replace(m_s10, "for ln in small.set do _G.__S10_VISITS = (_G.__S10_VISITS or 0) + 1", 1)
             .replace(m_s17, "for _, cid in p.p do\n\t\t\t\t_G.__S17_VISITS = (_G.__S17_VISITS or 0) + 1\n\t\t\t\tlocal c = idx.chunk.protos[cid]", 1)
             .replace(m_s20, "for _, ch in kids do\n\t\t\t_G.__S20_VISITS = (_G.__S20_VISITS or 0) + 1\n\t\t\tlocal clo, chi = ch.clo, ch.chi", 1)
+            .replace(m_s29, "while pc < q.sizecode do\n\t\t\t_G.__S29_VISITS = (_G.__S29_VISITS or 0) + 1\n\t\t\tlocal ins = code[pc]\n\t\t\tif ins then\n\t\t\t\tlocal ln = qLines[pc]", 1)
+            .replace(m_s30_for, "for i = 1, nq do\n\t\t_G.__S30_VISITS = (_G.__S30_VISITS or 0) + 1\n\t\tlocal qi = qSeq[i]", 1)
+            .replace(m_s30_wh, "while j > 0 and cSeq[j + 1] ~= qi do _G.__S30_VISITS = (_G.__S30_VISITS or 0) + 1", 1)
+            .replace(m_ac_for, "for i = 1, nq do\n\t\t_G.__AC_VISITS = (_G.__AC_VISITS or 0) + 1\n\t\tlocal tok = qSeq[i]", 1)
+            .replace(m_ac_wh, "while st ~= 1 and not gotoTbl[st][tok] do _G.__AC_VISITS = (_G.__AC_VISITS or 0) + 1", 1)
         )
         vm = pluau.Lua()
         inst_dec = vm.load_chunk(inst_src, name="=scale_dec")()[0].get("decompile")
@@ -2340,7 +2441,27 @@ print(big(2))
             s20_inner.append(vm.globals().get("__S20_VISITS"))
         self.assertEqual(s20_outer, [4, 8, 16, 32, 64], f"S20 outer visits: {s20_outer}")
         self.assertEqual(s20_inner, [4, 8, 16, 32, 64], f"S20 inner visits: {s20_inner}")
-        # Astra S12: ref-captured local initialized from GETIMPORT must not be treated as definitely-global.
+        # Astra S29 / S30 & Sonnet v8 S1: per-line sequence extraction (shared O(|code|) pass),
+        # KMP single-child matching, and Aho-Corasick multi-child matching must all scale linearly.
+        for label, gen, opt, key in (
+            ("S29_cand", lambda n: "local function note() return 1 end\nlocal function f()\n" + "do local function g() return 2 end print(g) end\n" * n + "end print(note()) return f", 1, "__S29_VISITS"),
+            ("S29_foreign", lambda n: "local function note() return 1 end\n" + "do local function g()\nreturn 2 end print(g) end\n" * n + "print(note())", 0, "__S29_VISITS"),
+            ("S30_kmp", lambda n: "local function note() return 1 end\nlocal function f()\nlocal function g() " + "print(1) " * n + " print(2) end " + "print(1) " * (2 * n) + " print(g)\nend print(note()) return f", 1, "__S30_VISITS"),
+            ("SV8_S1_ac", lambda n: "local function note() return 1 end local function setup(M)\n" + " ".join(f"M.f{i} = function(t) t.a = {{{i}}} end" for i in range(n)) + " return M end print(note()) return setup\n", 1, "__AC_VISITS"),
+        ):
+            visits = []
+            for n in (4, 8, 16, 32, 64):
+                bc = H.compile_src(gen(n), opt, 1)
+                vm.globals().set(key, 0)
+                inst_dec(vm.create_string(bc))
+                visits.append(vm.globals().get(key))
+            for i in range(1, len(visits)):
+                self.assertLessEqual(
+                    visits[i] / max(visits[i - 1], 1), 2.1,
+                    f"{label} non-linear visit growth: {visits}",
+                )
+        # Astra S12 & S31: ref-captured local initialized from GETIMPORT must not be treated as
+        # definitely-global, AND CALL transfer must stay monotone (`-3`) across >= 17 protos.
         s12_prog = (
             "local function f(x, k)\n\tlocal a = print\n\tlocal function change() a = k end\n"
             "\tpcall(change)\n\treturn a(x)\nend\nlocal function k(x) return x * 2 end\nreturn f(2, k)\n"
@@ -2348,21 +2469,35 @@ print(big(2))
         repo_root = TESTS.parent
         p_txt = (repo_root / "src/printer.luau").read_text()
         fn_src = p_txt[p_txt.index("local function buildUpvalCreators("):p_txt.index("-- Check along all control-flow paths")]
-        s12_probe = vm.load_chunk(
+        s12_s31_mod = vm.load_chunk(
             (repo_root / "src/header.luau").read_text() + "\n"
             + (repo_root / "src/bytecode.luau").read_text() + "\n"
             + (repo_root / "src/analysis.luau").read_text() + "\n"
-            + "local function dominatesCreation() return false end\n"
             + fn_src
-            + "\nreturn function(raw)\n\tlocal c = parseChunk(raw, {})\n\tlocal f = c.protos[1]\n"
-            + "\tlocal idx = { chunk = c, upvalTargetCache = {}, protoRegWrites = {}, protoRetSummary = {} }\n"
-            + "\tlocal r = computeCallTargets(idx, f, f.code, f.lines, f.linedefined)\n"
-            + "\treturn r and r.param and r.param[5] == true or false\nend\n",
-            name="=s12probe",
+            + "\nreturn {\n"
+            + "\ts12 = function(raw)\n\t\tlocal c = parseChunk(raw, {})\n\t\tlocal f = c.protos[1]\n"
+            + "\t\tlocal idx = { chunk = c, upvalTargetCache = {}, upvalInProg = {}, protoRegWrites = {}, protoRetSummary = {} }\n"
+            + "\t\tlocal r = computeCallTargets(idx, f, f.code, f.lines, f.linedefined)\n"
+            + "\t\treturn r and r.param and r.param[5] == true or false\n\tend,\n"
+            + "\ts31 = function(raw)\n\t\tlocal c = parseChunk(raw, {})\n\t\tlocal idx = { chunk = c, upvalTargetCache = {}, upvalInProg = {}, protoRegWrites = {}, protoRetSummary = {} }\n"
+            + "\t\tlocal ins = { op = OP.CALL, a = 0, b = 2, c = 2, pc = 0 }\n"
+            + "\t\tlocal fnv = { [0] = true }\n"
+            + "\t\tfor k = 1, 20 do\n\t\t\tlocal cur = { [0] = fnv, [1] = -3 }\n"
+            + "\t\t\tstepCallTarget(idx, c.main, nil, nil, cur, ins, nil)\n"
+            + "\t\t\tif cur[0] ~= -3 then return false end\n"
+            + "\t\t\tfnv = joinCallVal(fnv, k)\n\t\tend\n\t\treturn true\n\tend,\n"
+            + "}\n",
+            name="=s12s31probe",
         )()[0]
+        s12_probe = s12_s31_mod.get("s12")
+        s31_probe = s12_s31_mod.get("s31")
         for opt in (1, 2):
             bc = H.compile_src(s12_prog, opt, 1)
             self.assertTrue(s12_probe(vm.create_string(bc))[0], f"S12 O{opt}g1 treated ref-captured local as global")
+        self.assertTrue(
+            s31_probe(vm.create_string(H.compile_src("local function id(x) return x end return id\n", 1, 1)))[0],
+            "S31 CALL transfer dropped -3 provenance above 16 protos",
+        )
         # Sonnet SF4: lexically nested callback inside a recursive function must not wrap calls to its ancestor.
         sf4_walk = """local function each(t, f)
 	for i = 1, #t do f(t[i]) end

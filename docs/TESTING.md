@@ -315,9 +315,9 @@ emits `(nil or f)(args)` (wrapped in `do ... end` at statement start by
     programs that define higher-order parameter-calling helpers on line 1: on
     150 `fuzz_r2` seeds (`3600000..3600149`, classifying `(nil or NAME)` as
     self-recursive iff `NAME` matches generator recursion names `rec<N>`):
-    - one-line `O1g1`: `22/150` programs (`44` non-recursive guards; `41/150`
+    - one-line `O1g1`: `21/150` programs (`42` non-recursive guards; `40/150`
       including `rec<N>`);
-    - one-line `O2g1`: `40/150` programs (`80` non-recursive guards; `53/150`
+    - one-line `O2g1`: `29/150` programs (`58` non-recursive guards; `45/150`
       including `rec<N>`);
     - original multi-line `O1g1`: `0/150` non-recursive (`26/150` with `rec<N>`);
     - original multi-line `O2g1`: `2/150` programs (`4` non-recursive guards on
@@ -336,6 +336,14 @@ emits `(nil or f)(args)` (wrapped in `do ... end` at statement start by
     Sonnet v6 `B3` variants (`H1`/`H2`/`H4`/`H11`/`H12`) share the same limit
     (`B9`, `B10`, and `H1`/`H2`/`H4` are moot because the Step 4 body-copy
     heuristic was removed).
+  - Two additional pre-existing pure GAPs fail identically on `v16j`, `main`,
+    and PR #53 `v4–v9` and are committed verbatim in `tests/open_bugs.luau`
+    for F2 / v17.2 (C13, pending owner review):
+    `PRF_OPEN_INFO_DYN_ONLY_REASSIGN` (dynamically reached `t[1](print)`
+    function reassigning its callee internally, fails O2g1) and
+    `PRF_OPEN_B17_OWNLINE_4LINES` (first-generation own-line producer
+    `local h = pick(); return h() == note` inlined directly into `main` with
+    no separate `g` owner, fails O2g1/O2g2).
   - Short unrolled creation loops that duplicate a `DUPCLOSURE` at two distinct
     lexical sites (`S5`) remain a pre-existing O2 limitation tracked separately
     from single-site R23 closure sharing.

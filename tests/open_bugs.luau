@@ -10719,3 +10719,17 @@ local function note() local d = 0 while debug.info(d + 1, "f") do d += 1 end ret
 -- PR #53 (C12, Astra v6 B10, tracked for F2 / v17.2): single-line depth-5 chain prefixed by 28 unrelated functions on line 1.
 -- Fails O2g0-g2 normal/roblox identically on v16j, main, and PR #53 (B10 moot since Step 4 was removed).
 local function note() local d = 0 while debug.info(d + 1, "f") do d += 1 end return d end local obj = setmetatable({}, { __mul = note }) local function g0() return 0 end local function g1() return 1 end local function g2() return 2 end local function g3() return 3 end local function g4() return 4 end local function g5() return 5 end local function g6() return 6 end local function g7() return 7 end local function g8() return 8 end local function g9() return 9 end local function g10() return 10 end local function g11() return 11 end local function g12() return 12 end local function g13() return 13 end local function g14() return 14 end local function g15() return 15 end local function g16() return 16 end local function g17() return 17 end local function g18() return 18 end local function g19() return 19 end local function g20() return 20 end local function g21() return 21 end local function g22() return 22 end local function g23() return 23 end local function g24() return 24 end local function g25() return 25 end local function g26() return 26 end local function g27() return 27 end local function h0(x) return x * 2 end local function h1(x) return h0(x) end local function h2(x) return h1(x) end local function h3(x) return h2(x) end local function h4(x) return h3(x) end local function h5(x) return h4(x) end print(h5(obj))
+
+--== PRF_OPEN_INFO_DYN_ONLY_REASSIGN
+-- PR #53 (C13, Sonnet v7 Informational, tracked for F2 / v17.2): function reached only dynamically (`t[1](print)`)
+-- that reassigns its parameter callee internally (`h = note`). Fails O2g1 identically on v16j, main, and PR #53 v4-v9.
+local function note() return debug.info(1, "f") end local function g(h) h = note return h() == note end local t = {g} local r = t[1](print) return r
+
+--== PRF_OPEN_B17_OWNLINE_4LINES
+-- PR #53 (C13, Astra v8 B17 own-line variant, tracked for F2 / v17.2): first-generation own-line producer
+-- (`local h = pick(); return h() == note`) inlined directly into main with no separate `g` owner.
+-- Fails O2g1/O2g2 identically on v16j, main, and PR #53 v4-v9.
+local function note() return debug.info(1,"f") end
+local function pick() return note end
+local h=pick()
+return h()==note
