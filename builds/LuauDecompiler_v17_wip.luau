@@ -14329,12 +14329,10 @@ function Printer.shapeArrayExact(v)
 	return (v.predShapeArr or 0) == (v.predLocalArr or 0)
 end
 
--- #272: how the later write of register r at flat index m relates to the table r got at
--- statement st (flat index n), following otherWeb in Printer:assign. "same": the printed local is
--- reassigned (one web, or a write the printer keeps on that local: dispatch, an open by-reference
--- capture, a deeper block, a live debug local, or a value that reads r), and TableShape keeps
--- counting its stores. "next": another local (a sequential web in st's block, or after it ended).
--- "nested": a nested local shadows st's until the end of the write's block. nil when unknown. scope[k] = { depth, last flat index of k's statement list }.
+-- #272 (main's rule, used only when the binding dry run did not run: dispatch, or a failed dry run): how the later write
+-- of register r at flat index m relates to the table r got at statement st (flat index n). "same": one web, or a write
+-- the printer keeps on that local; "next": a sequential web in st's block, or after it ended; "nested": a confined
+-- nested local shadowing st's until the end of the write's block; nil when unknown.
 function Printer.reassignKind(p, fctx, flat, scope, n, m, r)
 	local st, x = flat[n], flat[m]
 	local old = p.webOf and st.pc and p.webOf(st.pc, r)
@@ -14346,11 +14344,8 @@ function Printer.reassignKind(p, fctx, flat, scope, n, m, r)
 	elseif not (p.websSequential and p.websSequential(old, new)) then
 		return nil
 	elseif m > scope[n][2] then
-		return "next" -- st's block has ended
+		return "next"
 	elseif scope[m][1] ~= scope[n][1] then
-		-- A deeper block: otherWeb (D2b) declares a nested local, shadowing st's only until that block
-		-- ends, when the new web stays inside the block's pc range, as do r's other definitions there,
-		-- and none of its keep-the-local guards applies. Never "same" across block depths.
 		local rng = scope[m][3]
 		local lo, hi
 		if rng and p.webSpan then
@@ -14369,6 +14364,1260 @@ function Printer.reassignKind(p, fctx, flat, scope, n, m, r)
 	return "next"
 end
 
+-- v14 (#272): TableShape follows one AstLocal: the printed local an empty sized literal initializes. Which printed local
+-- each statement, store and capture uses is decided by Printer:block alone (otherWeb, freshDebugLocal, loopTableSplit,
+-- by-value captures, closes, undoIfBranch, hoists, uniqueName ...), never by the shape marks: Printer.shapeDry runs it
+-- once on copies of the printer and context state (no child function is printed) and records the exact variable
+-- objects. rec.w[stmt][r]: the variable register r's write in stmt printed as; rec.read[regExpr]: the variable a
+-- register read printed as (a store target's object); rec.cap[closure][up]: the variable a by-register capture names.
+-- A node printed as two different variables records false (unknown).
+function Printer.dryNote(rec, kind, node, var, extra)
+	local map = rec[kind]
+	if var then
+		rec.lastK[var] = rec.k
+	end
+	if kind == "read" then
+		local old = map[node]
+		map[node] = (old == nil or old == var) and var or false
+		return
+	end
+	local byKey = map[node]
+	if not byKey then
+		byKey = {}
+		map[node] = byKey
+	end
+	local old = byKey[extra]
+	byKey[extra] = (old == nil or old == var) and (var or false) or false
+end
+
+-- v14 (#272): the binding dry run of function body stmts (Printer.dryNote), or nil if it failed. One extra
+-- Printer:block render per enabled functionBody, on a shadow printer (its own chunk retry state, fix-f / dg / runtime
+-- registries) and a shadow context (scopes, variables, names copied; references and unknown code are not noted, scope
+-- wraps are not planned). Closures print as stubs after their captures are named (Printer:closure): no child body is
+-- rendered, but the printer's helpers keep their usual costs (methodSelfConflict scans a method's descendants) and
+-- shared idempotent caches (seedKey, paramHints, an ancestor's upSet) may be filled. Never runs under dispatch.
+function Printer:shapeDry(stmts, fctx)
+	local copy = Printer.copyAttemptState
+	local rec = { w = {}, read = {}, cap = {}, at = {}, lastK = {}, k = 0, elided = {}, alias = {}, aliasUp = {}, child = {},
+		childRec = {} }
+	-- v20 (review S1): chunk-lifetime caches are shared with the shadow (created here so the clone holds them)
+	self.mayAliasCache = self.mayAliasCache or {}
+	self.loopSelfCache = self.loopSelfCache or {}
+	self.upvalStoreCache = self.upvalStoreCache or {}
+	self.upvalArrCache = self.upvalArrCache or {}
+	self.frozenNames = self.frozenNames or {}
+	self.hasItemsCache = self.hasItemsCache or {}
+	local shadow = setmetatable(table.clone(self), Printer)
+	local ch = table.clone(self.chunk)
+	ch.outerSkip, ch.ctorSkip = copy(self.chunk.outerSkip), copy(self.chunk.ctorSkip)
+	shadow.chunk, shadow.dryRec, shadow.errors = ch, rec, 0
+	shadow.fixfSites, shadow.fixfVars, shadow.singleResultSites = {}, {}, {}
+	shadow.fixfLibUnsafe = table.clone(self.fixfLibUnsafe)
+	shadow.rtUsed = self.rtUsed and table.clone(self.rtUsed)
+	shadow.dgPending, shadow.runtimeCalls, shadow.overLimit, shadow.emptyPlans = nil, nil, nil, nil
+	shadow.retryCtor, shadow.retryOuter, shadow.specTable, shadow.specClosure, shadow.fixfMemberOf = nil, nil, nil, nil, nil
+	local map = {}
+	local function cv(v)
+		if type(v) ~= "table" then
+			return v
+		end
+		local c = map[v]
+		if not c then
+			c = table.clone(v)
+			c.fixfAssigned = v.fixfAssigned and table.clone(v.fixfAssigned)
+			map[v] = c
+		end
+		return c
+	end
+	local dry = table.clone(fctx)
+	dry.noteRef, dry.noteUnknown, dry.printer = Printer.dryNoop, Printer.dryNoop, shadow
+	dry.counts, dry.nameHint = table.clone(fctx.counts), fctx.nameHint and copy(fctx.nameHint)
+	dry.scopes = {}
+	for k, sc in fctx.scopes do
+		local s2 = table.clone(sc)
+		map[sc] = s2
+		dry.scopes[k] = s2
+	end
+	for _, s2 in dry.scopes do
+		local vars, list, pl = {}, {}, {}
+		for r, v in s2.vars do
+			vars[r] = cv(v)
+		end
+		for k, v in s2.list or EMPTY_LIST do
+			list[k] = cv(v)
+		end
+		for k, v in s2.printedLocals or EMPTY_LIST do
+			pl[k] = cv(v)
+		end
+		s2.vars, s2.list, s2.printedLocals, s2.names = vars, s2.list and list, pl, table.clone(s2.names)
+		s2.namePos, s2.namePosLen = nil, nil -- v21: the copy's own name index (Printer.frozenCount)
+	end
+	for _, c in map do
+		if c.scope and map[c.scope] then
+			c.scope = map[c.scope]
+		end
+	end
+	local closureVars, printed = {}, {}
+	for pc, v in fctx.closureVars do
+		closureVars[pc] = cv(v)
+	end
+	for k, v in fctx.printedLocals do
+		printed[k] = cv(v)
+	end
+	dry.closureVars, dry.printedLocals = closureVars, printed
+	if fctx.fixfUp then
+		local up = {}
+		for i, v in fctx.fixfUp do
+			up[i] = cv(v)
+		end
+		dry.fixfUp = up
+	end
+	if fctx.selfAliasOf then
+		local al = {}
+		for key, known in fctx.selfAliasOf do
+			al[cv(key)] = { out = known.out, var = cv(known.var) }
+		end
+		dry.selfAliasOf = al
+	end
+	dry.windows = fctx.windows and table.clone(fctx.windows)
+	dry.blockStack, dry.blockNode, dry.capLog, dry.closeLog, dry.loopCarry = nil, nil, nil, nil, nil
+	if not pcall(shadow.block, shadow, stmts, dry, {}, true) then
+		return nil
+	end
+	-- the variables recorded are the shadow's copies: map them back where they are copies of fctx's own
+	local back = {}
+	for v, c in map do
+		back[c] = v
+	end
+	for _, kind in { "w", "cap" } do
+		for _, byKey in rec[kind] do
+			for k, v in byKey do
+				if v and back[v] then
+					byKey[k] = back[v]
+				end
+			end
+		end
+	end
+	for node, v in rec.read do
+		if v and back[v] then
+			rec.read[node] = back[v]
+		end
+	end
+	local lastK = {}
+	for v, k in rec.lastK do
+		lastK[back[v] or v] = k
+	end
+	rec.lastK = lastK
+	return rec
+end
+
+function Printer.dryNoop() end
+
+-- v19 (review S1): does proto id, or a function nested in it, define a method (Printer.methodAliasCandidate), where
+-- Printer:selfAliases may copy captures into alias locals? Memoized per chunk.
+function Printer.protoMayAlias(self, id)
+	local memo = self.mayAliasCache
+	if not memo then
+		memo = {}
+		self.mayAliasCache = memo
+	end
+	if memo[id] ~= nil then
+		return memo[id]
+	end
+	memo[id] = false
+	local q = self.chunk.protos[id]
+	local found = false
+	if q and q.ast then
+		local acc = {}
+		local seen = {}
+		for _, st in q.ast do
+			Printer.shapeStmtEvents(st, acc, seen, true)
+		end
+		for _, ev in acc do
+			if ev.k == "closure" and (Printer.methodAliasCandidate(self, ev.c, ev.st)
+				or Printer.protoMayAlias(self, ev.c.proto)) then
+				found = true
+				break
+			end
+		end
+	end
+	memo[id] = found
+	return found
+end
+
+-- v18/v20: the names context fctx takes at this point of a binding dry run, as a lazy snapshot: its active scopes with
+-- their current lengths (a dry run only appends to scope name lists), the print sequence (closure variables bound so
+-- far). The ancestors are linked, not copied: they do not change while the dry run lasts (the live
+-- enclosing contexts of the function body, or snapshots already materialized). O(scope depth) per closure.
+function Printer.frozenCtx(fctx)
+	local lens = {}
+	for k, sc in fctx.scopes do
+		lens[k] = { sc, #sc.names }
+	end
+	-- no name hints: FuncCtx:uniqueName only starts its search there (every candidate is still checked with isTaken)
+	return { lazyOf = fctx, lens = lens, seq = fctx.seq or 0 }
+end
+
+-- v20: a FuncCtx answering FuncCtx:isTaken / canShadow / uniqueName (for a child context) as fctx did when frozen.
+-- v21 (review S1): nothing is copied. Its counts are looked up in the frozen scope prefixes (Printer.frozenCount), its
+-- closure variables read through to fctx's (those bound by the frozen sequence), and Printer.dryIsTaken memoizes its
+-- whole-chain answers (takenMemo: it and its ancestors no longer change)
+function Printer.thawCtx(fz)
+	if not fz or not fz.lazyOf then
+		return fz
+	end
+	local fctx = fz.lazyOf
+	local lens, src, seq = fz.lens, fctx.closureVars, fz.seq
+	local any = fctx.printer.frozenNames
+	for _, l in lens do
+		Printer.indexScope(l[1], any)
+	end
+	for _, u in fctx.upNames do
+		any[u] = true
+	end
+	local counts = setmetatable({}, { __index = function(t, name)
+		local n = Printer.frozenCount(lens, name)
+		t[name] = n
+		return n
+	end })
+	local function bound(v)
+		return v ~= nil and (v.declSeq or 0) <= seq
+	end
+	local closureVars = setmetatable({}, {
+		__index = function(_, pc)
+			local v = src[pc]
+			return bound(v) and v or nil
+		end,
+		__iter = function()
+			return function(_, k)
+				local v
+				repeat
+					k, v = next(src, k)
+				until k == nil or bound(v)
+				return k, v
+			end, nil, nil
+		end,
+	})
+	-- the first live (not thawed) context above the frozen chain
+	local up = fctx.parent
+	local liveParent = up
+	if up and up.takenMemo then
+		liveParent = up.liveParent
+	end
+	return setmetatable({ p = fctx.p, printer = fctx.printer, counts = counts, upNames = fctx.upNames, upSet = fctx.upSet,
+		closureVars = closureVars, scopes = {}, parent = up, takenMemo = {}, liveParent = liveParent }, FuncCtx)
+end
+
+-- v21 (review S1): how many times name is declared in the frozen scope prefixes lens ({ scope, length }). A dry run's
+-- scope name lists only grow: each scope indexes its names' positions once, shared by every snapshot of it
+function Printer.frozenCount(lens, name)
+	local n = 0
+	for _, l in lens do
+		local at = Printer.indexScope(l[1])[name]
+		if at then
+			-- positions ascend: how many are within the frozen length (binary search)
+			local lo, hi = 0, #at
+			while lo < hi do
+				local mid = (lo + hi + 1) // 2
+				if at[mid] <= l[2] then
+					lo = mid
+				else
+					hi = mid - 1
+				end
+			end
+			n += lo
+		end
+	end
+	return n
+end
+
+-- v21: scope sc's name positions (name -> ascending positions in sc.names), extended to its current names, each also
+-- entered in the set any (every name a frozen snapshot may hold)
+function Printer.indexScope(sc, any)
+	local pos = sc.namePos
+	if not pos then
+		pos = {}
+		sc.namePos, sc.namePosLen = pos, 0
+	end
+	local names = sc.names
+	for k = sc.namePosLen + 1, #names do
+		local nm = names[k]
+		local at = pos[nm]
+		if not at then
+			at = {}
+			pos[nm] = at
+		end
+		table.insert(at, k)
+		if any then
+			any[nm] = true
+		end
+	end
+	sc.namePosLen = #names
+	return pos
+end
+
+-- v21 (review S1): FuncCtx:isTaken for a dry run's contexts below a thawed snapshot: the same answer, but the
+-- snapshots' (immutable) chains are each looked up once per name
+function Printer.dryIsTaken(c, name)
+	if name == "_" then
+		return false
+	end
+	-- the checks that do not depend on any context (a reserved or global name)
+	if FuncCtx.isTaken({ counts = EMPTY_LIST, upNames = EMPTY_LIST, upSet = EMPTY_LIST, printer = c.printer }, name) then
+		return true
+	end
+	local x = c
+	while x and not x.takenMemo do
+		if Printer.frameTaken(x, name) then
+			return true
+		end
+		x = x.parent
+	end
+	if not x then
+		return false
+	end
+	if not c.printer.frozenNames[name] then
+		-- no frozen snapshot holds it: past them (one link), the live enclosing contexts
+		local lp = x.liveParent
+		return lp ~= nil and FuncCtx.isTaken(lp, name)
+	end
+	local path, taken = {}, nil
+	while x do
+		if not x.takenMemo then
+			taken = FuncCtx.isTaken(x, name) -- a live enclosing context
+			break
+		end
+		taken = x.takenMemo[name]
+		if taken ~= nil then
+			break
+		end
+		table.insert(path, x)
+		if Printer.frameTaken(x, name) then
+			taken = true
+			break
+		end
+		x = x.parent
+	end
+	taken = taken == true
+	for _, y in path do
+		y.takenMemo[name] = taken
+	end
+	return taken
+end
+
+-- v21: FuncCtx:isTaken's lookup in context c alone
+function Printer.frameTaken(c, name)
+	if (c.counts[name] or 0) > 0 then
+		return true
+	end
+	local set = c.upSet
+	if not set then
+		set = {}
+		for _, u in c.upNames do
+			set[u] = true
+		end
+		c.upSet = set
+	end
+	return set[name] == true
+end
+
+-- v18: the exact binding record (Printer:shapeDry) of closure occurrence e's body, given the record rec of the function
+-- printing e (its frozen child context), or nil (unknown: not recorded, recorded twice, printed through dispatch, or
+-- the dry run failed). Cached on rec.
+function Printer:childDry(e, rec)
+	if not rec then
+		return nil
+	end
+	local got = rec.childRec[e]
+	if got ~= nil then
+		return got or nil
+	end
+	rec.childRec[e] = false
+	local ctx = rec.child[e]
+	if ctx then
+		ctx.parent = Printer.thawCtx(ctx.parent) -- v20 (review B3/S2): materialized on demand only
+	end
+	local q = ctx and self.chunk.protos[e.proto]
+	if not q or not q.ast or q.failed or (q.structErrors or 0) > 0 or self.options.forceDispatch then
+		return nil
+	end
+	local stmts = q.ast
+	local last = stmts[#stmts]
+	if last and last.t == "return" and #last.values == 0 then
+		stmts = table.clone(stmts)
+		table.remove(stmts)
+	end
+	-- v20 (Neon B2/B3): this body's literal-with-items predictions, as its real print computes them first, so the dry
+	-- run takes the same Printer:replayNamedPrefix decisions (no marks, no dry run). v21 (review B1): for this
+	-- occurrence (its inherited loop bounds, ctx.upLoopBound): another occurrence of the proto may predict otherwise.
+	-- Only a body with such a literal has any
+	if Printer.protoHasItems(self, q) then
+		self:shapePrepass(q, ctx, stmts, true)
+	end
+	local res = self:shapeDry(stmts, ctx)
+	rec.childRec[e] = res or false
+	return res
+end
+
+-- v21: does proto q's body (outside nested functions) initialize a single local with a table literal with items,
+-- the literals Printer:shapePrepass predicts with onlyItems? Memoized per chunk.
+function Printer.protoHasItems(self, q)
+	local memo = self.hasItemsCache
+	if not memo then
+		memo = {}
+		self.hasItemsCache = memo
+	end
+	local got = memo[q]
+	if got == nil then
+		local function walk(list)
+			for _, st in list do
+				if st.t == "assign" and #st.targets == 1 and #st.values == 1 then
+					local v = Printer.shapeTableOf(st.values[1])
+					if v and #v.items > 0 then
+						return true
+					end
+				end
+				for _, k in { "thenB", "elseB", "body" } do
+					if type(st[k]) == "table" and walk(st[k]) then
+						return true
+					end
+				end
+			end
+			return false
+		end
+		got = walk(q.ast)
+		memo[q] = got
+	end
+	return got
+end
+
+-- v15 (Neon B3): the binding dry run's print position moves past the statement just printed (node: a statement printed
+-- without Printer:stmt, an elseif, gets that position)
+function Printer.dryTick(rec, node)
+	if rec then
+		rec.k += 1
+		if node then
+			rec.at[node] = rec.at[node] or rec.k
+		end
+	end
+end
+
+-- v15 (Neon S2): do constructor items contain an inlined call's statements (which may declare locals)? Walked like
+-- Printer.shapeStmtEvents (each node once), which lists every statement of an inlined call
+function Printer.hasIife(items)
+	for _, ev in Printer.shapeStmtEvents({ t = "callstmt", call = { t = "table", items = items } }, {}, {}, false) do
+		if ev.k == "stmt" then
+			return true
+		end
+	end
+	return false
+end
+
+-- v17.1 D1 (review B2/F4; v18: also with debug locals, no live one at the write: Printer:assign): an empty sized table written into the register of a local declared
+-- in the same block, inside a loop or branch (pc range rng), starts a local of its own when the old web ends before
+-- the new one starts and both stay inside rng (with r's other definitions there): no read after the write (in this
+-- block, after it or around the loop) can see the old value, so the new local is the same program; TableShape then
+-- predicts it as a declaration. (A loop spanning both webs keeps otherWeb's websSequential from deciding this.)
+function Printer.loopTableSplit(p, fctx, old, new, r, rng, v)
+	if fctx.dispatch or not (rng and p.webSpan and old and new and old ~= new and v and v.t == "table")
+		or #v.items > 0 or not ((v.ntB or 0) > 0 or (v.ntAux or 0) > 0) or (p.refCaptured and p.refCaptured[r]) then
+		return false
+	end
+	local olo, ohi = p.webSpan(old)
+	local nlo, nhi = p.webSpan(new)
+	return olo ~= nil and ohi ~= nil and nlo ~= nil and nhi ~= nil and olo >= rng[1] and ohi < nlo and nhi < rng[2]
+		and fctx:defsWithin(r, rng[1], rng[2])
+end
+
+-- #272: the table literal a value initializes (itself, or setmetatable's first argument), else nil.
+function Printer.shapeTableOf(v)
+	if v.t == "call" and v.fn and v.fn.t == "global" and v.fn.name == "setmetatable" and #v.args == 2 then
+		v = v.args[1]
+	end
+	return v.t == "table" and v or nil
+end
+
+-- v17.1 D1: does statement x bind register r to a local of its own without listing it as an assignment target? A
+-- loop when it starts (visible in its body): FORNPREP uses A (limit), A + 1 (step), A + 2 (index, s.reg); FORGPREP
+-- A .. A + 2 (generator, state, control) and the variables from A + 3 (s.regs, contiguous and ascending as the
+-- structurer builds them). A cglocal block (`local tbl = ...` and its stores) declares register x.r; cglocal only
+-- occurs in the dispatch fallback's block statements, never in p.ast, so that case is a dispatch-only no-op here.
+function Printer.bindsReg(x, r)
+	if x.t == "cglocal" then
+		return x.r == r
+	elseif x.t == "fornum" then
+		return type(x.reg) == "number" and r >= x.reg - 2 and r <= x.reg
+	elseif x.t == "forin" then
+		local regs = x.regs
+		return regs ~= nil and #regs > 0 and r >= regs[1] - 3 and r <= regs[#regs]
+	end
+	return false
+end
+
+-- v17.1 D1 (review B3/B5/F5): TableShape's visit order of the expressions of one statement. Appends to acc, in that
+-- order: { k = "closure", c = node } for a closure, and for an inlined call's statements (iife: they print in place,
+-- `(function() ... end)()`, and TableShape visits them there) { k = "stmt", st = node } followed by that statement's
+-- own events, its child lists included ({ k = "enter", st } / { k = "leave" } around a numeric loop body). A flat
+-- statement (full = false) lists its own expressions only: its child lists are flat entries of their own, and a
+-- repeat's condition is the "repcond" entry after its body. Each node is walked once (seen).
+function Printer.shapeStmtEvents(st, acc, seen, full)
+	local function ex(e)
+		if type(e) ~= "table" or seen[e] then
+			return
+		end
+		seen[e] = true
+		local t = e.t
+		if t == nil then
+			for k = 1, #e do
+				ex(e[k])
+			end
+		elseif t == "closure" then
+			if e.caps then
+				table.insert(acc, { k = "closure", c = e, st = st })
+			end
+		elseif t == "iife" then
+			for _, s in e.stmts or EMPTY_LIST do
+				Printer.shapeStmtEvents(s, acc, seen, true)
+			end
+			ex(e.value)
+		elseif t == "table" then
+			for _, it in e.items or EMPTY_LIST do
+				ex(it.k)
+				ex(it.v)
+			end
+		elseif t == "call" then
+			ex(e.fn)
+			ex(e.obj)
+			ex(e.args)
+		elseif t == "rawcall" then
+			ex(e.args)
+		elseif t == "index" then
+			ex(e.obj)
+			ex(e.key)
+		elseif t == "bin" then
+			ex(e.l)
+			ex(e.r)
+		elseif t == "un" then
+			ex(e.e)
+		elseif t == "ife" then
+			ex(e.c)
+			ex(e.a)
+			ex(e.b)
+		elseif t == "method" then
+			ex(e.obj)
+		elseif t == "k" or t == "reg" or t == "regref" or t == "global" or t == "upval" or t == "outerlocal"
+			or t == "vararg" or t == "helper" or t == "self" or t == "groupcont" or t == "raw" then
+			return
+		else
+			for k, v in e do
+				if type(v) == "table" and k ~= "proto" then
+					ex(v)
+				end
+			end
+		end
+	end
+	if full then
+		table.insert(acc, { k = "stmt", st = st })
+	end
+	local t = st.t
+	if t == "assign" then
+		-- review R2-F2 (checked against Compiler/src/TableShape.cpp): visit(AstStatAssign) calls assign() on each
+		-- target and visits only the values (it returns false), so a closure in a target's object or key is never
+		-- visited and its stores never counted; walking the targets would over-predict
+		ex(st.values)
+	elseif t == "callstmt" then
+		ex(st.call)
+	elseif t == "return" then
+		ex(st.values)
+	elseif t == "if" or t == "while" then
+		ex(st.cond)
+	elseif t == "fornum" then
+		ex(st.start)
+		ex(st.limit)
+		ex(st.step)
+	elseif t == "forin" then
+		ex(st.exprs)
+	elseif t == "repcond" then
+		ex(st.cond)
+	elseif t ~= "repeat" and t ~= "break" and t ~= "continue" and t ~= "comment" and t ~= "close" and t ~= "rebox" then
+		for k, v in st do
+			if type(v) == "table" and k ~= "body" and k ~= "thenB" and k ~= "elseB" and k ~= "hoist" and k ~= "targets" then
+				ex(v)
+			end
+		end
+	end
+	if full then
+		if t == "fornum" then
+			table.insert(acc, { k = "enter", st = st })
+		end
+		for _, key in { "thenB", "elseB", "body" } do
+			if type(st[key]) == "table" then
+				for _, s in st[key] do
+					Printer.shapeStmtEvents(s, acc, seen, true)
+				end
+			end
+		end
+		if t == "fornum" then
+			table.insert(acc, { k = "leave" })
+		elseif t == "repeat" then
+			ex(st.cond) -- after the body: Luau visits a repeat's body first
+		end
+	end
+	return acc
+end
+
+-- v17.1 D1 (review B6/F1): TableShape also counts `t.k = v` in nested functions, where t is the same AstLocal (an
+-- upvalue). Per function proto id, per upvalue index, in visit order, only what that function itself does with the
+-- upvalue: { tg, x, ti } an identifier-keyed store (target ti of assignment x); an array store TableShape may count
+-- (v3, review B1/B2/R2-F1): { arrK = k } a positive integer constant key, { arrLoop = K } the index of a bounded
+-- `for i = 1, K` loop of this function, { arrUp = u } an upvalue key (an enclosing function's loop index, resolved
+-- along the captures); and { edge = node, proto, up, loops } a closure (node) capturing the upvalue again as its
+-- upvalue `up` (loops: this function's numeric loops around it, innermost first, { reg, bound, prev }). Nothing is
+-- copied from nested functions: Printer:upvalArr (memoized reachability) and Printer:shapeUpvalResolve (budgeted
+-- expansion) follow the edges. Each function's AST is walked once per chunk.
+-- v16: does register r hold a debug local named `self` anywhere in p (also a hoisted `local self; self = {}`)?
+function Printer.anySelfLocvar(p, r, cache)
+	local set = cache.selfRegs
+	if not set then
+		set = {} -- v17 (review S1): built once per function body
+		for _, lv in p.locvars or EMPTY_LIST do
+			if lv.name == "self" then
+				set[lv.reg] = true
+			end
+		end
+		cache.selfRegs = set
+	end
+	return set[r] == true
+end
+
+-- v16 (review B2, Neon B1): proto of closure c when statement x prints it as a `function a:b()` method definition
+-- (Printer:assignFunctionPath: a named function path with a debug `self` parameter), else nil
+function Printer.methodAliasCandidate(self, c, x)
+	if not (x and x.t == "assign" and #x.targets == 1 and #x.values == 1 and x.values[1] == c) then
+		return nil
+	end
+	local tg = x.targets[1]
+	local q = self.chunk.protos[c.proto]
+	if not (q and q.locvars and tg.t == "index" and tg.key.t == "k" and tg.key.kind == "string" and q.numparams >= 1
+		and self:isFuncPath(tg) and self:namedDef(q, tg.key.v)) then
+		return nil
+	end
+	local startPc = Printer.paramStartPc(q)
+	for _, lv in q.locvars do
+		if lv.reg == 0 and lv.startpc == startPc and lv.name == "self" then
+			return q
+		end
+	end
+	return nil
+end
+
+function Printer:upvalStores(id)
+	local cache = self.upvalStoreCache
+	if not cache then
+		cache = {}
+		self.upvalStoreCache = cache
+	end
+	if cache[id] then
+		return cache[id]
+	end
+	local res = {}
+	cache[id] = res
+	local q = self.chunk.protos[id]
+	if not (q and q.ast) or q.failed then
+		return res
+	end
+	local seq = 0 -- v17 (review B6): visit order across upvalue indices (one printed local may have several)
+	local function add(i, rec)
+		res[i] = res[i] or {}
+		rec.seq = rec.seq or seq
+		table.insert(res[i], rec)
+	end
+	local acc, seen = {}, {}
+	for _, st in q.ast do
+		Printer.shapeStmtEvents(st, acc, seen, true)
+	end
+	local loops = nil
+	for _, ev in acc do
+		seq += 1
+		if ev.k == "enter" then
+			loops = { reg = ev.st.reg, bound = Printer.shapeLoopBound(ev.st), prev = loops, st = ev.st }
+		elseif ev.k == "leave" then
+			loops = loops and loops.prev
+		elseif ev.k == "closure" then
+			-- v16/v17 (review B2/B3, Neon B1): a `function a:b()` definition (mq: its proto) may read captures printed
+			-- `self` through alias locals Printer:selfAliases declares here (Printer:shapeUpvalResolve decides)
+			-- v17: one record per upvalue index it recaptures, with every child upvalue capturing it (ups)
+			local mq = Printer.methodAliasCandidate(self, ev.c, ev.st)
+			local byUp = {}
+			for n, cap in ev.c.caps do
+				if cap.kind == "up" then
+					local rec = byUp[cap.i]
+					if rec then
+						table.insert(rec.ups, n - 1)
+					else
+						rec = { edge = ev.c, proto = ev.c.proto, ups = { n - 1 }, loops = loops, mq = mq }
+						byUp[cap.i] = rec
+						add(cap.i, rec)
+					end
+				end
+			end
+		elseif ev.st.t == "assign" then
+			local x = ev.st
+			for ti, tg in x.targets do
+				seq += 1 -- v17: each target in order (a multi-target assignment)
+				if tg.t == "index" and tg.obj.t == "upval" and not Printer.compoundStore(x, tg) then
+					local key, i = tg.key, tg.obj.i
+					if key.t == "k" and key.kind == "string" then
+						if isIdent(key.v) then
+							add(i, { tg = tg, x = x, ti = ti, nested = true })
+						end
+					elseif key.t == "k" and key.kind == "number" then
+						if key.v >= 1 and key.v % 1 == 0 then
+							add(i, { arrK = key.v, tg = tg })
+						end
+					elseif key.t == "reg" then
+						local bound = Printer.shapeLoopReg(loops, key.r)
+						if bound then
+							add(i, { arrLoop = bound, tg = tg })
+						end
+					elseif key.t == "upval" then
+						add(i, { arrUp = key.i, tg = tg })
+					end
+				end
+			end
+		end
+	end
+	return res
+end
+
+-- v17.1 D1 (v4, review S1/R3-F1): does upvalue i of function proto id lead to an array store, directly or through
+-- recapturing closures? Memoized per chunk; a cycle (only possible in malformed input) answers true while open,
+-- which only fails closed.
+function Printer:upvalArr(id, i)
+	local memo = self.upvalArrCache
+	if not memo then
+		memo = {}
+		self.upvalArrCache = memo
+	end
+	local byId = memo[id]
+	if not byId then
+		byId = {}
+		memo[id] = byId
+	end
+	if byId[i] ~= nil then
+		return byId[i]
+	end
+	byId[i] = true
+	local res = self:upvalStores(id)
+	local found = false
+	for _, rec in res[i] or EMPTY_LIST do
+		if rec.edge then
+			for _, u in rec.ups do
+				found = found or self:upvalArr(rec.proto, u)
+			end
+		else
+			found = rec.arrK ~= nil or rec.arrLoop ~= nil or rec.arrUp ~= nil
+		end
+		if found then
+			break
+		end
+	end
+	byId[i] = found
+	return found
+end
+
+-- v17.1 D1: the bound of the innermost numeric loop (a { reg, bound, prev } list) whose index is register r: K for a
+-- predicting `for i = 1, K`, nil when that loop cannot predict or no loop binds r.
+-- v18 (review B1): the innermost loop record ({ reg, bound, prev, st }) whose index is register r, or nil
+function Printer.shapeLoopOf(loops, r)
+	while loops do
+		if loops.reg == r then
+			return loops
+		end
+		loops = loops.prev
+	end
+	return nil
+end
+
+-- v18 (review B1): is the index of numeric loop statement st of proto q named `self` in the debug info (the first debug
+-- local of its register starting in the loop, as Printer:beginNumericFor names it)? Only then can a method's
+-- Printer:selfAliases rename it. Cached per loop statement.
+function Printer.loopSelfNamed(self, q, st)
+	local cache = self.loopSelfCache
+	if not cache then
+		cache = {}
+		self.loopSelfCache = cache
+	end
+	local named = cache[st]
+	if named == nil then
+		-- v19 (review S2, Neon S1): FuncCtx:debugName's sorted per-register index, as Printer:beginNumericFor names it
+		named = q.locvars ~= nil and FuncCtx.debugName({ p = q }, st.reg, st.pc - 1, st.m) == "self"
+		cache[st] = named
+	end
+	return named
+end
+
+-- v20: the subtable t[k] (created on demand)
+function Printer.trieSub(t, k)
+	local sub = t[k]
+	if not sub then
+		sub = {}
+		t[k] = sub
+	end
+	return sub
+end
+
+-- v20 (review S3): is a loop of q in the loop list (records { reg, bound, prev, st }) named self? Cached per record.
+function Printer.loopsAnySelf(self, q, loops)
+	local l = loops
+	if not l then
+		return false
+	end
+	if l.anySelf == nil then
+		l.anySelf = (l.st ~= nil and q ~= nil and Printer.loopSelfNamed(self, q, l.st))
+			or (l.prev ~= nil and Printer.loopsAnySelf(self, q, l.prev))
+	end
+	return l.anySelf
+end
+
+-- v19: may a loop index around closure occurrences of this function body (its own loops at, or an enclosing
+-- function's captured loop index) be named `self`?
+function Printer.rootSelfLoop(p, at, fctx, cache)
+	local l = at
+	while l do
+		if Printer.anySelfLocvar(p, l.reg, cache) then
+			return true
+		end
+		l = l.prev
+	end
+	for i in fctx.upLoopBound or EMPTY_LIST do
+		if fctx.upNames[i] == "self" then
+			return true
+		end
+	end
+	return false
+end
+
+function Printer.shapeLoopReg(loops, r)
+	while loops do
+		if loops.reg == r then
+			return loops.bound
+		end
+		loops = loops.prev
+	end
+	return nil
+end
+
+-- v17.1 D1: the nested stores TableShape credits to the local a closure occurrence (node c) captures as its upvalue
+-- `up`, in TableShape's visit order (v3, review S1/R2-F4: each record list is replayed with a cursor, a recapturing
+-- closure's stores in place): identifier stores go to onStore, array stores to onArr (a positive integer k, or a loop
+-- bound K: { k } / { bound }). env(u) is the bound of the loop whose index the occurrence's upvalue u holds (nil:
+-- none). A (proto, upvalue) reached again (visited) prints the same identifier stores, whose keys are already
+-- counted: it is skipped unless it leads to array stores (Printer:upvalArr, memoized reachability), which repeat
+-- in visit order and are expanded again. Every expansion is charged to budget[1] (the records left to expand), so
+-- the work stays bounded even when array-bearing paths repeat; spent: true (unknown).
+-- v17 (review B6): ups is the list of the occurrence's upvalue indices that denote the local (several when one printed
+-- local is captured more than once): their records are replayed merged in visit order, a recapturing closure once with
+-- all its matching upvalues. env(u) returns the loop bound of upvalue u and whether that loop's index is printed `self`.
+-- selfRoot (v16): the local is printed `self` and captured by value. fctx: the context of the function body being
+-- printed (Printer.methodSelfConflict). v17 (review B3/B4): Printer:selfAliases aliases every capture printed `self` of a
+-- method definition, or none (one refused name drops the `:` sugar): stores through the table's aliases are skipped, and
+-- an aliased loop index is no loop index.
+function Printer:shapeUpvalResolve(c, ups, env, visited, onStore, onArr, budget, selfRoot, fctx, rootRec, selfLoop,
+	trie)
+	local unknown = false
+
+	local function recsOf(id, us)
+		local res = self:upvalStores(id)
+		if #us == 1 then
+			return res[us[1]] or EMPTY_LIST
+		end
+		local all = {}
+		for _, u in us do
+			for _, rec in res[u] or EMPTY_LIST do
+				table.insert(all, rec)
+			end
+		end
+		table.sort(all, function(x, y)
+			return x.seq < y.seq
+		end)
+		local out, last = {}, nil
+		for _, rec in all do
+			if rec.edge and last and last.edge == rec.edge then
+				for _, u in rec.ups do
+					if not table.find(last.ups, u) then
+						table.insert(last.ups, u)
+					end
+				end
+			elseif rec.edge then
+				last = { edge = rec.edge, proto = rec.proto, ups = table.clone(rec.ups), loops = rec.loops, mq = rec.mq,
+					seq = rec.seq }
+				table.insert(out, last)
+			else
+				last = nil
+				table.insert(out, rec)
+			end
+		end
+		return out
+	end
+	local function enter(id, us, envOf)
+		local vk = visited[id]
+		if not vk then
+			vk = {}
+			visited[id] = vk
+		end
+		table.sort(us)
+		local key = #us == 1 and us[1] or table.concat(us, ",")
+		if vk[key] then
+			-- v4 (review S1/R3-F1): a function reached again prints the same identifier stores (already counted);
+			-- its array stores (also through recaptures) happen again in visit order: replay them, within budget
+			local arr = false
+			for _, u in us do
+				arr = arr or self:upvalArr(id, u)
+			end
+			if not arr then
+				return nil
+			end
+		end
+		vk[key] = true
+		local recs = recsOf(id, us)
+		budget[1] -= #recs
+		if budget[1] < 0 then
+			unknown = true
+			return nil
+		end
+		-- v19 (review S3): each upvalue's provenance is resolved once per frame (a chain of nested functions asks its
+		-- ancestors once per upvalue, not once per descendant)
+		local memo = {}
+		local function env(u)
+			local m = memo[u]
+			if not m then
+				local b, named = envOf(u)
+				m = { b, named }
+				memo[u] = m
+			end
+			return m[1], m[2]
+		end
+		return { recs = recs, idx = 0, env = env, id = id }
+	end
+	-- v18: the exact binding record of a frame's function occurrence (its node in the enclosing frame's record), on demand
+	local function drecOf(fr)
+		if fr.drec == nil then
+			local parentRec
+			if fr.parent then
+				parentRec = drecOf(fr.parent)
+			else
+				parentRec = rootRec and rootRec()
+			end
+			fr.drec = parentRec and self:childDry(fr.node, parentRec) or false
+		end
+		return fr.drec or nil
+	end
+	local stack = {}
+	local first = enter(c.proto, table.clone(ups), env)
+	if first then
+		first.node, first.selfLoop = c, selfLoop -- v19: whether an enclosing loop index may be named self (else no lookups)
+		first.trie = trie and Printer.trieSub(trie, c)
+		table.insert(stack, first)
+	end
+	while #stack > 0 and not (unknown and budget[1] < 0) do
+		local fr = stack[#stack]
+		fr.idx += 1
+		local rec = fr.recs[fr.idx]
+		if not rec then
+			table.remove(stack)
+		elseif rec.edge then
+			-- the closure's upvalue u: a register of this function (a loop index here?) or this function's upvalue
+			local node, loops, outer = rec.edge, rec.loops, fr.env
+			local childUps = rec.ups
+			local q0 = self.chunk.protos[fr.id]
+			-- v18 (review B1/B3/B4): at a method definition, Printer:selfAliases may read captures through alias locals
+			-- (all of those printed `self`, or none): the exact dry run of this function tells which (rec.aliasUp). Needed
+			-- only when the table may be printed `self` (selfRoot) or the method captures a loop index of this function
+			-- whose debug name is `self`; unknown when that record is not available
+			local renamed = nil
+			-- v20 (review S3): nothing can be aliased unless the table is printed self or a loop index around may be
+			local slot = fr.trie and Printer.trieSub(fr.trie, node)
+			if rec.mq and (selfRoot or fr.selfLoop or Printer.loopsAnySelf(self, q0, loops)) then
+				-- whether a captured loop index may be named self: one decision per occurrence path (slot), shared by
+				-- every tracked table walking it
+				local loopNeed = slot and slot.loopNeed
+				if loopNeed == nil then
+					loopNeed = false
+					for _, cap in node.caps do
+						if cap.kind == "reg" then
+							local lp = not cap.ref and Printer.shapeLoopOf(loops, cap.r)
+							if lp and lp.bound and lp.st and q0 and Printer.loopSelfNamed(self, q0, lp.st) then
+								loopNeed = true
+							end
+						elseif fr.selfLoop then
+							local bound, named = outer(cap.i)
+							loopNeed = loopNeed or (bound ~= nil and named == true) -- an enclosing function's loop index
+						end
+					end
+					if slot then
+						slot.loopNeed = loopNeed
+					end
+				end
+				if selfRoot or loopNeed then
+					local drec = drecOf(fr)
+					if drec then
+						renamed = drec.aliasUp[node] or EMPTY_LIST
+					else
+						unknown = true
+					end
+				end
+			end
+			local keep = childUps
+			if renamed then
+				keep = {}
+				for _, u in childUps do
+					if not renamed[u] then
+						table.insert(keep, u) -- the method reads this capture of the table itself
+					end
+				end
+			end
+			if #keep > 0 then
+				local fr2 = enter(rec.proto, table.clone(keep), function(u)
+					local cap = node.caps[u + 1]
+					if not cap or (renamed and renamed[u]) then
+						return nil -- v17/v18 (review B4): read through an alias local, no loop index
+					elseif cap.kind == "reg" then
+						local lp = Printer.shapeLoopOf(loops, cap.r)
+						if not (lp and lp.bound) then
+							return nil
+						end
+						return lp.bound, not cap.ref and lp.st ~= nil and q0 ~= nil and Printer.loopSelfNamed(self, q0, lp.st)
+					end
+					local bound, named = outer(cap.i)
+					return bound, named and not cap.ref
+				end)
+				if fr2 then
+					fr2.node, fr2.parent, fr2.trie = node, fr, slot
+					fr2.selfLoop = fr.selfLoop or Printer.loopsAnySelf(self, q0, loops) -- v21 (review S2): cached
+					table.insert(stack, fr2)
+				end
+			end
+		elseif rec.arrK then
+			onArr(rec.arrK, nil, rec.tg)
+		elseif rec.arrLoop then
+			onArr(nil, rec.arrLoop, rec.tg)
+		elseif rec.arrUp then
+			local bound = fr.env(rec.arrUp)
+			if bound then
+				onArr(nil, bound, rec.tg)
+			end
+		else
+			onStore(rec)
+		end
+	end
+	return unknown or budget[1] < 0
+end
+
+-- v17.1 D1: TableShape's nested events of flat statement x (index m) for the empty sized literal in register r:
+-- closures capturing r (their nested stores through the upvalue, Printer:shapeUpvalResolve) and an inlined call's
+-- statements storing into r, in visit order. New identifier keys go to onNew, array stores to onArr. loops: the
+-- numeric loops around x ({ reg, bound }, innermost last). Returns true when the prediction is unknown: another
+-- write of r in an inlined call, a binding the exact record does not know, or the work budget is spent. An inlined
+-- call's store with a non-string key goes to onDirectArr (v18; it prints in place, like a direct store). occ(c, u) registers closure
+-- occurrence c's upvalue u (its marks: Printer.shapeOcc). ident: the exact bindings (Printer:shapeDry) when known: only
+-- captures and stores of that printed local count; an unrecorded or ambiguous one is unknown.
+function Printer.shapeNestedEvents(self, p, x, m, r, eventsAt, keyStores, namedKeys, visited, occ, budget, onNew,
+	onArr, loops, ident, selfName, owner, getIdent, fctx, onDirectArr)
+	local evs = eventsAt[m]
+	if not evs then
+		evs = Printer.shapeStmtEvents(x, {}, {}, false)
+		eventsAt[m] = evs
+	end
+	local unknown = false
+	local function onStore(rec)
+		local kv = rec.tg.key.v
+		keyStores[kv] = keyStores[kv] or {}
+		table.insert(keyStores[kv], rec)
+		if not namedKeys[kv] then
+			namedKeys[kv] = true
+			onNew(kv)
+		end
+	end
+	budget[1] -= #evs
+	if budget[1] < 0 then
+		return true
+	end
+	local inner = nil -- numeric loops of inlined statements around the current event ({ reg, bound, prev })
+	for k = 1, #(loops or EMPTY_LIST) do
+		inner = { reg = loops[k].reg, bound = loops[k].bound, prev = inner }
+	end
+	for _, ev in evs do
+		if ev.k == "enter" then
+			inner = { reg = ev.st.reg, bound = Printer.shapeLoopBound(ev.st), prev = inner }
+		elseif ev.k == "leave" then
+			inner = inner and inner.prev
+		elseif ev.k == "closure" then
+			local node, at = ev.c, inner
+			-- v21 (review S2): this occurrence's captures indexed once (every table's walk visits it): the capture
+			-- indexes of each register, and whether one is a loop index that may be printed `self`
+			local byReg = ev.capsByReg
+			if not byReg then
+				byReg = {}
+				ev.selfCap = false
+				for ci, c2 in node.caps do
+					if c2.kind == "reg" then
+						byReg[c2.r] = byReg[c2.r] or {}
+						table.insert(byReg[c2.r], ci)
+					end
+					if (c2.kind == "reg" and Printer.shapeLoopReg(at, c2.r) and Printer.anySelfLocvar(p, c2.r, eventsAt))
+						or (c2.kind == "up" and fctx.upLoopBound and fctx.upLoopBound[c2.i] and fctx.upNames[c2.i] == "self") then
+						ev.selfCap = true
+					end
+				end
+				ev.capsByReg = byReg
+			end
+			-- v17 (review B4): a loop index printed `self` may be renamed by Printer:selfAliases: the exact record decides
+			if ident == nil and getIdent and ev.selfCap then
+				ident = getIdent()
+				selfName = ident and ident.var.name == "self" and fctx or nil
+			end
+			local capVars = ident and ident.rec.cap[node]
+			local ups, byVal = {}, true -- v17 (review B6): every capture of this printed local, resolved together
+			for _, ci in byReg[r] or EMPTY_LIST do
+				local cap = node.caps[ci]
+				-- v14: only a capture of this printed local (Printer.shapeDry); an unrecorded one is unknown
+				local mine = true
+				local cv = capVars and capVars[ci - 1]
+				if mine and ident and cv ~= ident.var then
+					mine = false
+					unknown = unknown or not cv -- v15 (review S1): unrecorded (nil) or ambiguous (false)
+				end
+				if mine then
+					if owner ~= false then
+						occ(node, ci - 1) -- v18 (Neon N1): a claimed walk is dry, no mark sets
+					end
+					table.insert(ups, ci - 1)
+					byVal = byVal and not cap.ref
+				end
+			end
+			local renamed = ident and ident.rec.aliasUp[node]
+			if #ups > 0 and self:shapeUpvalResolve(node, ups, function(u)
+				local c2 = node.caps[u + 1]
+				if c2 and c2.kind == "up" then
+					-- v19 (review B3): an enclosing function's loop index this function captured (FuncCtx.upLoopBound)
+					local ub = fctx.upLoopBound and fctx.upLoopBound[c2.i]
+					if not ub or (renamed and renamed[u]) then
+						return nil, false
+					end
+					local named = fctx.upNames[c2.i] == "self" and fctx.upByVal ~= nil and fctx.upByVal[c2.i] == true
+					if named and not ident then
+						unknown = true -- no exact record for a loop index that Printer:selfAliases may rename
+					end
+					return ub, named
+				end
+				local bound = c2 and c2.kind == "reg" and Printer.shapeLoopReg(at, c2.r)
+				if not bound then
+					return nil, false
+				elseif renamed and renamed[u] then
+					return nil, false -- v17 (review B4): the method reads an alias local, not the loop index
+				end
+				local named = Printer.anySelfLocvar(p, c2.r, eventsAt)
+				if not ident and named then
+					unknown = true -- v17: no exact record for a loop index that Printer:selfAliases may rename
+				end
+				return bound, named and not c2.ref
+			end, visited, onStore, onArr, budget, byVal and selfName or nil, fctx, function()
+				if ident == nil and getIdent then
+					ident = getIdent()
+				end
+				return ident and ident.rec or nil
+			end, Printer.rootSelfLoop(p, at, fctx, eventsAt), Printer.trieSub(eventsAt, "needTrie")) then
+				unknown = true
+			end
+		elseif ev.k == "stmt" then
+			local st = ev.st
+			if Printer.bindsReg(st, r) then
+				unknown = true
+			end
+			for ti, tg in st.targets or EMPTY_LIST do
+				if tg.t == "reg" and tg.r == r then
+					unknown = true
+				elseif tg.t == "index" and tg.obj.t == "reg" and tg.obj.r == r and not Printer.compoundStore(st, tg)
+					and not (ident and ident.rec.read[tg.obj] ~= ident.var and ident.rec.read[tg.obj]) then
+					local key = tg.key
+					if ident and not ident.rec.read[tg.obj] then
+						unknown = true -- v15 (review S1): unrecorded or ambiguous
+					elseif key.t == "k" and key.kind == "string" and isIdent(key.v) then
+						if not tg.shapeBracket or not owner then
+							onStore({ tg = tg, x = st, ti = ti })
+						end
+					elseif not (key.t == "k" and key.kind == "string") and onDirectArr then
+						-- v18 (review B2): an inlined call's store prints in place, in this function: like a direct store
+						-- (a constant, a bounded loop index, or a key that predicts nothing), marked on its own AST
+						onDirectArr(key, inner, tg)
+					elseif not (key.t == "k" and key.kind == "string") then
+						unknown = true
+					end
+				end
+			end
+		end
+	end
+	return unknown
+end
+
+-- v17.1 D1 (review B4, v3 B4): the mark set of one table's bracketed nested stores, registered per closure occurrence
+-- of the function being printed and per captured upvalue of that occurrence (path: occurrence -> upvalue indices).
+-- Printer:closure hands a child only the sets of the upvalues it captures (or recaptures), indexed by its own upvalue
+-- index, so a function that does not capture the table never sees them.
+function Printer.shapeOcc(occOf, path)
+	local set = { marks = {} }
+	for node, ups in path do
+		local byUp = occOf[node]
+		if not byUp then
+			byUp = {}
+			occOf[node] = byUp
+		end
+		for u in ups do
+			byUp[u] = byUp[u] or {}
+			table.insert(byUp[u], set.marks)
+		end
+	end
+	return set
+end
+
+-- v17.1 D1 (review B4): the mark sets of child function occurrence e, per upvalue index of the child: from this
+-- function's own tables (fctx.upMarkOcc) and, along a recapture, from the upvalue it recaptures (fctx.upMarks).
+function Printer.childUpMarks(fctx, e)
+	local own = fctx.upMarkOcc and fctx.upMarkOcc[e]
+	local up = fctx.upMarks
+	if not (own or up) then
+		return nil
+	end
+	local res = nil
+	for n, cap in e.caps do
+		local sets = nil
+		if cap.kind == "reg" then
+			sets = own and own[n - 1]
+		elseif up then
+			sets = up[cap.i]
+		end
+		if sets then
+			res = res or {}
+			res[n - 1] = sets
+		end
+	end
+	return res
+end
+
+-- v17.1 D1 (review B4): does the function being printed print store target e (through its upvalue) bracketed (kind
+-- nil) or with a parenthesized index (kind "paren", v4)?
+function Printer.upMarked(fctx, e, kind)
+	local sets = fctx.upMarks and e.obj.t == "upval" and fctx.upMarks[e.obj.i]
+	for _, set in sets or EMPTY_LIST do
+		local mark = set[e]
+		if mark and (mark == "paren") == (kind == "paren") then
+			return true
+		end
+	end
+	return false
+end
+
 -- #272: `t.k op= v` / `t[k] op= v`, printed as a compound assignment (as in Printer:assign),
 -- which TableShape never counts.
 function Printer.compoundStore(x, tg)
@@ -14378,37 +15627,53 @@ end
 
 -- #272: an empty sized literal's identifier stores name more distinct keys than the input's hash
 -- size (B) holds: the input had some of them bracketed (`t["q"]`), which TableShape never counts.
--- Bracket the stores of the excess keys, latest first, skipping a key that names a function
--- (`function t.k()` keeps its debug name). Applied only when enough keys can be bracketed to
--- reach B exactly. Returns the identifier key count TableShape then predicts.
-function Printer.shapeHashBrackets(chunk, keyOrder, keyStores, named, ntB)
+-- Bracket the stores of the excess keys, latest first, skipping a key one of whose stores prints as a named
+-- function definition (`function t.k()` keeps its debug name; review F6: an anonymous `t["k"] = function` is
+-- bracketed like any other value). Applied only when enough keys can be bracketed to reach B exactly. A nested
+-- store's mark goes to its closure occurrence's mark set (marks), never to the shared AST node (review B4).
+-- Returns the identifier key count TableShape then predicts. dry: only the count, no marks (a claimed reassignment's
+-- own layout, v16 review B1).
+function Printer:shapeHashBrackets(keyOrder, keyStores, named, ntB, marks, dry)
 	local fits = ntB == 0 and 0 or 2 ^ (ntB - 1)
 	if encodedHashSize(fits) ~= ntB then
 		return named
 	end
+	local function namedDefIn(key, stores)
+		for _, st in stores do
+			local x, tg = st.x, st.tg
+			local v = x.values and x.values[st.ti]
+			if v and v.t == "closure" and #x.targets == 1 and #x.values == 1 and self:isFuncPath(tg)
+				and self:namedDef(self.chunk.protos[v.proto], key) then
+				return true
+			end
+		end
+		return false
+	end
 	local picked = {}
-	for n = #keyOrder, 1, -1 do
-		if named - #picked <= fits then
-			break
-		end
-		local key, closure = keyOrder[n], false
-		for _, st in keyStores[key] do
-			local v = st.x.values and st.x.values[1]
-			closure = closure or (v and v.t == "closure")
-		end
-		if not closure then
+	local n = #keyOrder
+	while n >= 1 and named - #picked > fits do
+		local key = keyOrder[n]
+		n -= 1
+		if not namedDefIn(key, keyStores[key]) then
 			table.insert(picked, key)
 		end
 	end
-	if named - #picked > fits or encodedHashSize(named - #picked) ~= ntB then
+	local left = named - #picked
+	if left > fits or encodedHashSize(left) ~= ntB then
 		return named
+	elseif dry then
+		return left -- v16 (review B1): the count the stores another walk spells would leave, no marks
 	end
 	for _, key in picked do
 		for _, st in keyStores[key] do
-			st.tg.shapeBracket = true
+			if st.nested then
+				marks.marks[st.tg] = true
+			else
+				st.tg.shapeBracket = true
+			end
 		end
 	end
-	return named - #picked
+	return left
 end
 
 -- #272: TableShape predicts `t[i]` in `for i = 1, K do` as K array slots when nothing predicted
@@ -14427,6 +15692,11 @@ end
 
 -- #272: map each statement to the numeric loops around it (innermost last). Statements
 -- outside every loop have no entry.
+-- v17 (review B5): the numeric loops around flat entry x (a repeat's condition entry: those around its repeat)
+function Printer.loopsAt(shapeLoops, x)
+	return shapeLoops and (shapeLoops[x] or (x.owner and shapeLoops[x.owner])) or nil
+end
+
 function Printer.shapeLoopsOf(stmts)
 	local loopsOf = {}
 	local function walk(list, loops)
@@ -14454,7 +15724,15 @@ end
 -- given the printed loops around it. Luau predicts from the loop variable itself only
 -- (AstExprLocal), never from a copy. For an empty sized literal (events ~= nil) each store that
 -- can predict is recorded, so Printer.shapeArrayParens can suppress the wrong ones.
-function Printer.shapeArrayStore(key, loops, arr, tg, events)
+function Printer.shapeArrayStore(key, loops, arr, tg, events, upLoopBound)
+	local ub = key.t == "upval" and upLoopBound and upLoopBound[key.i]
+	if ub then
+		-- v19 (review B2): an enclosing function's loop index, like one of this function's loops
+		if events then
+			table.insert(events, { bound = ub, tg = tg })
+		end
+		return arr == 0 and ub or arr
+	end
 	if key.t == "k" then
 		if key.kind == "number" and key.v == key.v then
 			if events then
@@ -14490,10 +15768,26 @@ end
 -- as the first one kept: every store before it that would predict is suppressed, and so is every
 -- later store that would push the count past aux. The first choice whose kept stores reproduce aux
 -- exactly is applied; otherwise nothing changes and the literal is padded as before.
--- Returns the array size Luau then predicts.
-function Printer.shapeArrayParens(events, natural, aux)
+-- Returns the array size Luau then predicts. dry: only the count, no marks (v17).
+function Printer.shapeArrayParens(events, natural, aux, occSet, dry)
 	if natural == aux then
 		return natural
+	end
+	-- the count of all events with every event of a node in off suppressed
+	local function count(off)
+		local arr = 0
+		for _, ev in events do
+			if not (off[ev.tg or false]) then
+				if ev.k then
+					if ev.k == arr + 1 then
+						arr += 1
+					end
+				elseif arr == 0 then
+					arr = ev.bound
+				end
+			end
+		end
+		return arr
 	end
 	local function replay(first)
 		local arr, marks = 0, {}
@@ -14502,7 +15796,7 @@ function Printer.shapeArrayParens(events, natural, aux)
 			if n < first then
 				keep = ev.k and ev.k ~= arr + 1 -- a constant that predicts nothing now stays
 			elseif ev.k then
-				keep = ev.k <= aux
+				keep = ev.k <= aux or ev.k ~= arr + 1 -- v12 (review B3): one that predicts nothing now stays too
 				if keep and ev.k == arr + 1 then
 					arr += 1
 				end
@@ -14516,15 +15810,24 @@ function Printer.shapeArrayParens(events, natural, aux)
 				if not ev.tg then
 					return nil
 				end
-				table.insert(marks, ev.tg)
+				table.insert(marks, ev)
 			end
 		end
-		return arr == aux and #marks > 0 and marks or nil
+		if arr ~= aux or #marks == 0 then
+			return nil
+		end
+		-- v4/v5 (review B1/S1): a shared function's store reached twice is one printed node, suppressed at every
+		-- occurrence: check the emitted set itself, one linear replay with every event of a suppressed node skipped
+		local off = {}
+		for _, ev in marks do
+			off[ev.tg] = true
+		end
+		return count(off) == aux and off or nil
 	end
-	-- A kept first store starts the count from zero: k == 1, or a loop bound within aux (with aux 0,
-	-- every predicting store is suppressed). The earliest event giving a start value dominates later
-	-- ones with the same start, so at most 17 replays run (linear in the stores).
-	local seen = {}
+	-- A kept first store starts the count from zero: k == 1, or a loop bound within aux (with aux 0, every predicting
+	-- store is suppressed). The earliest event giving a start value dominates later ones with the same start: at most
+	-- 17 linear replays.
+	local seen, off = {}, nil
 	for first = 1, #events + 1 do
 		local ev, start = events[first], nil
 		if ev then
@@ -14532,19 +15835,29 @@ function Printer.shapeArrayParens(events, natural, aux)
 		elseif aux == 0 then
 			start = 0
 		end
-		if not start or seen[start] then
-			continue
-		end
-		seen[start] = true
-		local marks = replay(first)
-		if marks then
-			for _, tg in marks do
-				tg.shapeParen = true
+		if start and not seen[start] then
+			seen[start] = true
+			off = replay(first)
+			if off then
+				break
 			end
-			return aux
 		end
 	end
-	return natural
+	if not off then
+		return natural
+	elseif dry then
+		return aux -- v17 (review B2): the count a selection would give, no marks (a claimed reassignment's layout)
+	end
+	for _, ev in events do
+		if not (ev.tg and off[ev.tg]) then
+			continue
+		elseif ev.nested then
+			occSet.marks[ev.tg] = "paren" -- v4: printed `[(k)]` by the capturing occurrences only
+		else
+			ev.tg.shapeParen = true
+		end
+	end
+	return aux
 end
 
 -- v16k read2: a split prefix may reserve its first following store's key only before any
@@ -14696,9 +16009,14 @@ function Printer:outerLocalText(e, fctx)
 		end
 	end
 	if at and not hidden then
-		v.lastUse = c.seq
+		if not self.dryRec then
+			v.lastUse = c.seq
+		end
 		fctx:noteRef(v.name) -- v16k fix_scopes D1
 		return v.name
+	end
+	if self.dryRec then
+		return "__outer" .. e.r
 	end
 	local skip = self.chunk.outerSkip
 	skip[e.caller] = skip[e.caller] or {}
@@ -14957,7 +16275,7 @@ function Printer:constructorLayout(e, fctx, items)
 		if not bracket then
 			-- Every field needs its name. Retry with the first closure bound to a local.
 			local pc = items[recordAt].v.ctorStore
-			if pc then
+			if pc and not self.dryRec then
 				local skip = self.chunk.ctorSkip
 				skip[fctx.p.id] = skip[fctx.p.id] or {}
 				if not skip[fctx.p.id][pc] then
@@ -15040,6 +16358,9 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 		if v then
 			v.lastUse = fctx.seq -- v13b: name printed (scope wrapping)
 			fctx:noteRef(v.name) -- v16k fix_scopes D1
+			if self.dryRec then
+				Printer.dryNote(self.dryRec, "read", e, v)
+			end
 			return v.name
 		end
 		self.errors += 1
@@ -15069,10 +16390,10 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 			self.fixfMemberOf = e.obj -- v16k fix_wx: preserve trust for a plain member read.
 		end
 		local obj = self:prefix(e.obj, fctx)
-		if key.t == "k" and key.kind == "string" and isIdent(key.v) and not e.shapeBracket then
+		if key.t == "k" and key.kind == "string" and isIdent(key.v) and not e.shapeBracket and not Printer.upMarked(fctx, e) then
 			return obj .. "." .. key.v
 		end
-		if e.shapeParen then -- #272: not a loop variable for TableShape (shapeArrayParens)
+		if e.shapeParen or Printer.upMarked(fctx, e, "paren") then -- #272: not a loop variable for TableShape (shapeArrayParens)
 			return obj .. "[(" .. self:expr(key, fctx, 0) .. ")]"
 		end
 		return obj .. "[" .. self:expr(key, fctx, 0) .. "]"
@@ -15156,7 +16477,8 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 		end
 		-- if-expressions swallow everything to their right: parenthesize as operands
 		if l.t == "ife" then
-			ls = "(" .. self:expr(l, fctx, 0) .. ")"
+			-- v19 (review B1): the binding dry run renders every expression once (its text is discarded)
+			ls = "(" .. (self.dryRec and ls or self:expr(l, fctx, 0)) .. ")"
 		end
 		-- v16k fix-f: a left operand of + / * that Luau -O2 folds into a number constant (see fixfFold) stays on the
 		-- left only while Luau cannot type the whole expression a number (see FIXF_BUILTIN): record its type
@@ -15192,7 +16514,7 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 	elseif t == "un" then
 		local inner = self:expr(e.e, fctx, 7)
 		if e.e.t == "ife" then
-			inner = "(" .. self:expr(e.e, fctx, 0) .. ")"
+			inner = "(" .. (self.dryRec and inner or self:expr(e.e, fctx, 0)) .. ")" -- v19 (review B1): once in a dry run
 		end
 		local s
 		if e.op == "not" then
@@ -15236,7 +16558,8 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 		-- "\n" and write only idempotently, besides self.errors): newline-ness and newline-free texts do not depend
 		-- on the indent. closure / iife raise Printer.SPEC_ABORT before any effect: the table is then rendered the
 		-- old way (copy with noSpec).
-		if not self.specTable and not e.reindented and not e.noSpec and #e.items > 0 then
+		-- v19 (review B1, Neon B1): a binding dry run (Printer:shapeDry) renders every item once, its text is discarded
+		if not self.specTable and not e.reindented and not e.noSpec and #e.items > 0 and not self.dryRec then
 			-- v16k perf_c1 (AYC): scopes too: a closure's dispatch wrapper pushes one on this context
 			local errors0, indent0, scopes0 = self.errors, fctx.indent, #fctx.scopes
 			-- v16k perf_c1 (AYC-k): fix_f's cast markers "\3id\4" / "\5id\4" carry id = #self.fixfSites (one registration
@@ -15338,7 +16661,7 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 		if visibleLength <= 100 and not string.find(flat, "\n") then
 			return flat
 		end
-		if string.find(flat, "\n") and not e.reindented then
+		if string.find(flat, "\n") and not e.reindented and not self.dryRec then
 			if spec then
 				-- v16k perf_c1 (AY): `out` = the reindented copy's items; both old passes counted their warnings
 				self.errors += self.errors - errors0
@@ -15533,8 +16856,21 @@ function Printer:capNames(e, fctx, rename)
 		end
 		-- v16k fix-self: a by-value capture read through the alias local declared just before the definition
 		-- (Printer:selfAliases, regress R4B_self_alias_*)
+		local rec = self.dryRec
 		if rename and rename[n - 1] then
 			names[n - 1] = rename[n - 1]
+			if rec then
+				rec.aliasUp[e] = rec.aliasUp[e] or {} -- v17 (review B4): this capture reads an alias local
+				rec.aliasUp[e][n - 1] = true
+			end
+			-- v15 (review B3): the closure reads the alias local, another printed local than the register's
+			if rec and c.kind == "reg" then
+				local tok = rec.alias[rename[n - 1]] or { alias = rename[n - 1] }
+				rec.alias[rename[n - 1]] = tok
+				Printer.dryNote(rec, "cap", e, tok, n - 1)
+			end
+		elseif rec and c.kind == "reg" and vars[n - 1] then
+			Printer.dryNote(rec, "cap", e, vars[n - 1], n - 1)
 		end
 	end
 	return names, vars
@@ -15614,6 +16950,7 @@ local function paramStartPc(p)
 	end
 	return 0
 end
+Printer.paramStartPc = paramStartPc
 
 -- v16k read1: may printed code inside the function of proto p (defined in context fctx), or inside a function nested in
 -- it, mean a `self` other than the method's receiver (review R1, R2)? The receiver is the one binding printed under a
@@ -15697,9 +17034,13 @@ local function methodSelfConflict(printer, p, fctx)
 	end
 	return scan(p)
 end
+Printer.methodSelfConflict = methodSelfConflict
 
 -- v16k deinline2 BQ: monotone site refusals reuse the existing print/reparse retry.
 function Printer:refuseInlineSites(sites)
+	if self.dryRec then
+		return
+	end
 	for _, site in sites or EMPTY_LIST do
 		local skip = self.chunk.outerSkip.inline
 		skip[site.caller] = skip[site.caller] or {}
@@ -15730,7 +17071,12 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 		end
 	end
 	local child = FuncCtx.new(self, p, fctx, upNames)
+	if self.dryRec then
+		child.isTaken = Printer.dryIsTaken -- v21 (review S1): memoized lookups through frozen ancestors
+	end
 	child.fixfUp = upVars -- v16k fix-f
+	-- v17.1 D1 (review B4): this occurrence's bracketed nested stores, and those of the occurrences around it
+	child.upMarks = Printer.childUpMarks(fctx, e)
 	-- v16k fix-self: which upvalues hold a value that never changes (captured by value, also through upvalues of
 	-- upvalues): only those may be copied into an alias local by Printer:selfAliases
 	local upByVal = {}
@@ -15742,6 +17088,25 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 		end
 	end
 	child.upByVal = upByVal
+	-- v19 (review B2/B3): which upvalues are an enclosing function's predicting numeric loop index (their bound), read
+	-- by name: TableShape sees that loop around a nested function's stores. Not one copied into an alias local
+	-- (Printer:selfAliases: rename)
+	local upLoopBound = nil
+	for n, c in e.caps do
+		local bound
+		if rename and rename[n - 1] then
+			bound = nil
+		elseif c.kind == "reg" then
+			bound = upVars[n - 1] and upVars[n - 1].loopBound
+		else
+			bound = fctx.upLoopBound and fctx.upLoopBound[c.i]
+		end
+		if bound then
+			upLoopBound = upLoopBound or {}
+			upLoopBound[n - 1] = bound
+		end
+	end
+	child.upLoopBound = upLoopBound
 	child.indent = fctx.indent + 1
 	child:pushScope()
 	local params = {}
@@ -15781,6 +17146,22 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 	if p.isvararg then
 		table.insert(params, "...")
 	end
+	if self.dryRec then
+		-- v14: a binding dry run (Printer.shapeDry) never prints the body. v18: it keeps the child's context (its
+		-- parameters, upvalue names and the names taken around it, frozen) for an exact dry run of the body on demand
+		-- (Printer:childDry). v19 (review S1): only where a method definition below may alias captures
+		local rec = self.dryRec
+		if not Printer.protoMayAlias(self, e.proto) then
+			return (header or "function") .. "() end"
+		end
+		child.parent = Printer.frozenCtx(fctx)
+		if rec.child[e] == nil then
+			rec.child[e] = child
+		elseif rec.child[e] ~= false then
+			rec.child[e] = false -- two lexical occurrences of one closure node (renders are single in a dry run)
+		end
+		return (header or "function") .. "() end"
+	end
 	local body = self:functionBody(p, child)
 	-- v16k deinline2 BQ: only a structurally printed immutable local function can be re-inlined.
 	if not header or not string.match(header, "^local function ") or p.usedDispatch or p.failed then
@@ -15795,6 +17176,417 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 		return head .. " end"
 	end
 	return head .. "\n" .. body .. string.rep("\t", fctx.indent) .. "end"
+end
+
+-- v16: Luau (-O1+) sizes `local t = {}` from the constant keys assigned to t later in the function. Record
+-- what the printed code will let it predict, so constructor padding is only added when still needed.
+-- v20 (Neon B2/B3): onlyItems: just the literals with items (their predictions decide Printer:replayNamedPrefix), for a
+-- binding dry run of a body whose own prepass does not run (Printer:childDry); never a dry run itself.
+function Printer:shapePrepass(p, fctx, stmts, onlyItems)
+	local flat, lastStore, uncertainStore = {}, {}, {}
+	local hasLoop = false -- #272
+	local scope = {} -- #272: per flat index, { depth, last flat index of its list, pc range of its block }
+	local function walk(list, loop, depth, rng, tail)
+		local entries = {}
+		-- v17.1 D1 (review B3): a repeat's condition is a flat entry of its own after the body, inside the body's
+		-- scope (it sees the body's locals; TableShape visits it after the body)
+		for k = 1, #list + (tail and 1 or 0) do
+			local st = list[k] or tail
+			table.insert(flat, st)
+			local entry = { depth or 0, 0, rng }
+			scope[#flat] = entry
+			table.insert(entries, entry)
+			if st.t == "assign" and not onlyItems then
+				for _, target in st.targets do
+					if target.t == "index" then
+						target.shapeBracket, target.shapeParen = nil, nil
+					end
+				end
+			end
+			-- v3 (review R2-F4): an inlined call's statements print in place: reset their marks with this pass
+			-- (only a buffered register has any, Lifter: p.bufferedStores)
+			if p.bufferedStores and not onlyItems then
+				for _, ev in Printer.shapeStmtEvents(st, {}, {}, false) do
+					if ev.k == "stmt" and ev.st.t == "assign" then
+						for _, target in ev.st.targets do
+							if target.t == "index" then
+								target.shapeBracket, target.shapeParen = nil, nil
+							end
+						end
+					end
+				end
+			end
+			hasLoop = hasLoop or st.t == "fornum"
+			if st.t == "assign" then
+				for _, target in st.targets do
+					if target.t == "index" and target.obj.r ~= nil then
+						local r = target.obj.r
+						lastStore[r] = #flat
+						-- A loop index may predict a range. The padding scan also
+						-- skips parallel assignments and non-register receivers.
+						if loop or #st.targets > 1 or target.obj.t ~= "reg" then
+							uncertainStore[r] = #flat
+						end
+					end
+				end
+			end
+			for _, k in { "thenB", "elseB", "body" } do
+				if type(st[k]) == "table" then
+					walk(st[k], loop or st.t == "fornum" or st.t == "forin", (depth or 0) + 1,
+						st.s and st.m and { st.s, st.m } or nil,
+						st.t == "repeat" and k == "body" and { t = "repcond", cond = st.cond, owner = st } or nil)
+				end
+			end
+		end
+		for _, entry in entries do
+			entry[2] = #flat
+		end
+	end
+	walk(stmts)
+	-- #272: both are built on the first sized initializer only.
+	local captured, shapeLoops
+	-- v17.1 D1: per flat index, TableShape's visit-order events of that statement (built on demand, once);
+	-- per closure occurrence of this function, the marks of the nested stores it prints bracketed (review B4:
+	-- per rendering context, never on the shared nested AST); a work budget over every table's nested events
+	local eventsAt, occOf, budget = {}, {}, { 100000 }
+	local claimed = {} -- v15 (review B1): flat indexes of reassignments an earlier literal's walk continued past
+	if not onlyItems then
+		fctx.upMarkOcc = occOf
+	end
+	-- v19 (Neon B2): literals with items first. Their predictions decide Printer:replayNamedPrefix (`local x = {}`
+	-- before its items' closures), which the binding dry run of an empty literal's walk must already follow; they
+	-- never run that dry run themselves (it is needed only by empty sized literals)
+	local order = {}
+	for pass = 1, 2 do
+		for n, st in flat do
+			local v = st.t == "assign" and #st.targets == 1 and #st.values == 1 and Printer.shapeTableOf(st.values[1])
+			if (pass == 1) == (v ~= nil and v ~= false and #v.items > 0) and not (onlyItems and pass == 2) then
+				table.insert(order, n)
+			end
+		end
+	end
+	for _, n in order do
+		local st = flat[n]
+		local tv = st.t == "assign" and #st.targets == 1 and st.targets[1].t == "reg" and #st.values == 1 and st.values[1]
+		local shapeOnly = false
+		-- v16k read2: Luau also predicts later fields through the builtin setmetatable
+		-- initializer. Only trust imports for sized tables (RD7). For an unsized
+		-- argument we also need to know if the emitted syntax could enable prediction.
+		if tv and tv.t == "call" and tv.fn and tv.fn.t == "global" and tv.fn.name == "setmetatable"
+			and #tv.args == 2 and tv.args[1].t == "table"
+			and ((tv.fn.import and not ENV_DYNAMIC) or (tv.args[1].ntB == 0 and tv.args[1].ntAux == 0)) then
+			-- v16k read2 R29: classify the emitted syntax at O0 too, without granting new RD7 prediction credit.
+			shapeOnly = not tv.fn.import or ENV_DYNAMIC
+			tv = tv.args[1]
+		end
+		if tv and tv.t == "table" and (tv.ntB or tv.ntAux) then
+			local r = st.targets[1].r
+			local keys, ints = {}, {}
+			for _, it in tv.items do
+				if not it.positional and it.k and it.k.t == "k" and it.k.kind == "string" then
+					keys[it.k.v] = true
+				end
+			end
+			local namedKeys = table.clone(keys)
+			local nk, namedHash, localArr, maxArray, extra, namedStores = 0, 0, 0, 0, false, true
+			local lastNamedHashPc
+			local unsized = tv.ntB == 0 and tv.ntAux == 0 and #tv.items == 0
+			local shapeArr, unmodeled = 0, false -- #272: TableShape's array count with loop indices
+			local sized = (tv.ntB or 0) > 0 or (tv.ntAux or 0) > 0
+			-- #272: the predicting stores of an empty sized literal, the only kind Luau predicts.
+			local events = sized and #tv.items == 0 and {} or nil
+			local keyStores, keyOrder = events and {}, nil
+			if sized and not shapeLoops then
+				shapeLoops = hasLoop and Printer.shapeLoopsOf(stmts) or EMPTY_LIST
+			end
+			-- TableShape also visits nested functions. A capture by value or
+			-- reference makes this register's local-only count inconclusive.
+			if not captured then
+				captured = {}
+				for _, i in p.origCode or p.code do
+					if i.op == OP.CAPTURE and i.a ~= 2 then
+						captured[i.b] = true
+					end
+				end
+			end
+			local incomplete = unsized and (captured[r] or (p.bufferedStores and p.bufferedStores[r])
+				or n + 400 < #flat or (uncertainStore[r] or 0) > n)
+			-- v16k read2 BT: natural splits need every later store, not a truncated prediction window (R19).
+			-- v17.1 D1: TableShape visits nested functions (closures capturing r) and inlined calls' statements in
+			-- place; only a captured or buffered register has any (no nested work for the others)
+			local scanNested = keyStores and (captured[r] or (p.bufferedStores and p.bufferedStores[r]))
+			local visited, path = {}, {}
+			local function occ(node, u)
+				path[node] = path[node] or {}
+				path[node][u] = true
+			end
+			local function onNew(kv)
+				namedHash += 1
+				keyOrder = keyOrder or {}
+				table.insert(keyOrder, kv)
+			end
+			-- v4 (review B1/B2/R3-F2): a nested array store joins the direct ones in visit order: TableShape counts
+			-- constant k as the next slot (k == arr + 1) and a bounded loop index while nothing is predicted.
+			-- Printer.shapeArrayParens may suppress it like a direct store, through the occurrence's marks.
+			local function onArr(k, bound, tg)
+				if events then
+					table.insert(events, { k = k, bound = bound, tg = tg, nested = true })
+				end
+				if k and k == shapeArr + 1 then
+					shapeArr += 1
+				elseif bound and shapeArr == 0 then
+					shapeArr = bound
+				end
+			end
+			-- v18 (review B2): a buffered (inlined) store with a non-string key, in visit order (inner: its loops as a
+			-- { reg, bound, prev } list)
+			local function onDirectArr(key, inner, tg)
+				local list = {}
+				while inner do
+					table.insert(list, 1, { reg = inner.reg, bound = inner.bound })
+					inner = inner.prev
+				end
+				shapeArr = Printer.shapeArrayStore(key, list, shapeArr, tg, events, fctx.upLoopBound)
+				if not (key.t == "k" and key.kind == "number" and key.v >= 1 and key.v % 1 == 0) then
+					extra = true
+				end
+			end
+			local continued = false -- the walk went on past a write of r (a reassignment or a nested local)
+			-- v15 (review B1): a reassignment an earlier literal's walk continued past is never predicted by Luau: its
+			-- stores fund that declaration; it only gets its own layout (v16/v17: counts and selections, no marks)
+			local owner = not claimed[n]
+			-- v14: which printed local each later write, store and capture of r uses is known exactly
+			-- (Printer.shapeDry, run at most once per function body render, only when needed): ident =
+			-- { rec, var = the printed local this literal initializes }, false when unknown. Needed (v14-v16) at a
+			-- write or loop binding of r, and before nested events that may see another binding of r: a close of r,
+			-- a hoist, a nested block or loop, an inlined call's statements, a method definition capturing r, or a
+			-- local printed `self` (Printer:selfAliases).
+			local ident = nil
+			local selfName = nil -- v16 (review B2): fctx when the printed local is named `self` (Printer:selfAliases)
+			local function identity()
+				if ident == nil then
+					if eventsAt.dry == nil then
+						eventsAt.dry = not fctx.dispatch and self:shapeDry(stmts, fctx) or false
+					end
+					local w = eventsAt.dry and eventsAt.dry.w[st]
+					ident = w and w[r] and { rec = eventsAt.dry, var = w[r] } or false
+					if eventsAt.dry and not ident then
+						unmodeled = true -- v15 (review S1): a recorded body that has no single binding for it
+					end
+					selfName = ident and ident.var.name == "self" and fctx or nil
+				end
+				return ident
+			end
+			-- v16 (review B2, Neon B1): a local printed `self` captured by value: a method nested anywhere below may read
+			-- it through an alias local; the exact printed name decides
+			if scanNested and (fctx:initDebugName(r, st.pc) == "self" or Printer.anySelfLocvar(p, r, eventsAt)) then
+				identity()
+			end
+			local m = n
+			while m < #flat do
+				m += 1
+				local x = flat[m]
+				local stop = false
+				-- v17.1 D1 (review B7/F8): every continuation stays in the 400-statement window; past it the
+				-- prediction is unknown, never exact
+				if continued and m > n + 400 then
+					unmodeled = unmodeled or events ~= nil
+					break
+				end
+				-- v15 (review B2): a write of r is classified before its own expressions are credited (a recursive
+				-- `local function x() x[1] = 1 end` in r captures the new local, never this one)
+				if events and ident == nil then
+					for _, tg in x.targets or EMPTY_LIST do
+						if tg.t == "reg" and tg.r == r then
+							identity()
+							break
+						end
+					end
+				end
+				-- v15 (Neon B2): a close of r, a hoist or a nested block may end the printed local before the first
+				-- write of r. v16 (Neon S2): loops too (captureHoists, freshLoopRegs), and an inlined call's statements
+				if scanNested and ident == nil and ((x.t == "close" and type(x.r) == "number" and x.r <= r)
+					or (x.hoist and #x.hoist > 0) or x.t == "while" or x.t == "repeat" or x.t == "if"
+					or x.t == "fornum" or x.t == "forin" or (p.bufferedStores and p.bufferedStores[r])) then
+					identity()
+				end
+				-- v15 (review B3): a method definition capturing r may read it through a `self` alias local
+				-- (Printer:selfAliases): only the exact record tells which printed local it stores into
+				if scanNested and ident == nil and x.t == "assign" and #x.targets == 1 and x.targets[1].t ~= "reg"
+					and #x.values == 1 and x.values[1].t == "closure" and x.values[1].caps then
+					for _, cap in x.values[1].caps do
+						if cap.kind == "reg" and cap.r == r then
+							identity()
+							break
+						end
+					end
+				end
+				-- v17.1 D1: a loop header's expressions run before it binds its locals
+				local headerDone = false
+				if scanNested and (x.t == "fornum" or x.t == "forin") then
+					headerDone = true
+					unmodeled = Printer.shapeNestedEvents(self, p, x, m, r, eventsAt, keyStores, namedKeys, visited,
+						occ, budget, onNew, onArr, Printer.loopsAt(shapeLoops, x), ident, selfName, owner, identity, fctx, onDirectArr) or unmodeled
+				end
+				-- v17.1 D1: a loop binds its own locals (a numeric loop's index and hidden limit / step registers,
+				-- a generic loop's variables and hidden iterator / state / control registers), as does a cglocal
+				-- block. They hide this table's register: the old value in r is dead from there on (a later read
+				-- of the table's local cannot share the register), so no later store of r is this table's.
+				-- v14: with exact bindings the walk goes on; the loop's own locals' stores are filtered out below
+				if Printer.bindsReg(x, r) then
+					if not (events and identity()) then
+						incomplete = incomplete or (lastStore[r] or 0) >= m
+						break
+					elseif (ident.rec.lastK[ident.var] or 0) <= (ident.rec.at[x] or 0) then
+						break -- v15 (Neon S1): this printed local is not used after the loop starts
+					end
+					continued = true
+				end
+				for ti, tg in x.targets or {} do
+					if tg.t == "reg" and tg.r == r then
+						stop = true
+					elseif tg.t == "index" and tg.obj.t == "reg" and tg.obj.r == r then
+						local key = tg.key
+						if Printer.compoundStore(x, tg) then
+							continue -- #272: TableShape never predicts a compound assignment
+						end
+						-- v14: a store into another printed local held in r (its own table) is not this one's
+						if ident then
+							local v = ident.rec.read[tg.obj]
+							if v ~= ident.var then
+								unmodeled = unmodeled or (not v and events ~= nil) -- v15 (review S1): nil or false
+								continue
+							end
+						end
+						local loops = Printer.loopsAt(shapeLoops, x)
+						if loops or key.t == "k" or (key.t == "upval" and fctx.upLoopBound) then
+							shapeArr = Printer.shapeArrayStore(key, loops or EMPTY_LIST, shapeArr, tg, events, fctx.upLoopBound)
+						end
+						-- v17.1 D1: a store an earlier table's walk bracketed (the printed local is reassigned, and
+						-- TableShape credits its stores to the declaration) is no identifier store for this table
+						-- v17 (review B1): a claimed reassignment counts its own stores for its independent layout
+						if key.t == "k" and key.kind == "string" and isIdent(key.v) and (not tg.shapeBracket or not owner) then
+							if keyStores then -- #272: the identifier stores of an empty sized literal
+								keyStores[key.v] = keyStores[key.v] or {}
+								table.insert(keyStores[key.v], { tg = tg, x = x, ti = ti })
+							end
+							if not namedKeys[key.v] then
+								namedKeys[key.v] = true
+								namedHash += 1
+								if keyStores then
+									keyOrder = keyOrder or {}
+									table.insert(keyOrder, key.v)
+								end
+								lastNamedHashPc = x.pc
+							end
+							local ins = p.code[x.pc]
+							namedStores = namedStores and ins and ins.op == OP.SETTABLEKS or false
+						elseif key.t == "k" and key.kind == "number" and key.v >= 1 and key.v % 1 == 0 then
+							-- v16k read2 BT: Luau predicts numeric stores in visit order, not as a set (R19b).
+							if key.v == localArr + 1 then
+								localArr += 1
+							end
+							maxArray = math.max(maxArray, key.v)
+						else
+							extra = true
+						end
+					end
+				end
+				-- v17.1 D1: a closure capturing r here: TableShape visits it in place and counts its identifier
+				-- stores through the upvalue as this local's (an input `t["q"]` there was not counted)
+				if scanNested and not headerDone then
+					unmodeled = Printer.shapeNestedEvents(self, p, x, m, r, eventsAt, keyStores, namedKeys, visited,
+						occ, budget, onNew, onArr, Printer.loopsAt(shapeLoops, x), ident, selfName, owner, identity, fctx, onDirectArr) or unmodeled
+				end
+				if stop and events and identity() then
+					-- v14: TableShape follows the printed local (AstLocal) across reassignment: the write keeps it
+					-- (go on), or binds another local in r: go on while this one is used later (a nested local's block,
+					-- an if arm the printer undid, a loop's next iteration), filtering every later event by identity
+					local rec = ident.rec
+					local w = rec.w[x]
+					w = w and w[r]
+					local at = rec.at[x]
+					local elided = rec.elided[x] and rec.elided[x][r]
+					if not at or not (w or elided) then
+						unmodeled = true -- not printed as one register write (unknown)
+						break
+					elseif w ~= ident.var and (rec.lastK[ident.var] or 0) <= at then
+						break -- v15 (review B4): also a write the printer elided (joinResultMoves)
+					end
+					if w == ident.var then
+						claimed[m] = true -- v15 (review B1): this printed local's reassignment, predicted by st only
+					end
+					continued = true
+					stop = false
+				end
+				if stop then
+					-- A register write need not end the printed local's lifetime.
+					incomplete = incomplete or (lastStore[r] or 0) >= m
+					-- #272: TableShape follows the printed local (AstLocal) across reassignment. In the same
+					-- web the write reassigns this local: keep counting its stores for an empty sized literal.
+					-- A sequential web is another local; its stores are not this one's. (Without exact bindings.)
+					local lifetime = Printer.reassignKind(p, fctx, flat, scope, n, m, r)
+					if lifetime == "nested" and events then
+						m = scope[m][2] -- #272: skip the nested local's block, which shadows this one
+						continued = true
+						continue
+					elseif lifetime == "same" and events then
+						claimed[m] = true -- v15 (review B1)
+						continued = true
+						continue
+					elseif lifetime == "nested" then
+						break
+					elseif lifetime ~= "next" then
+						unmodeled = unmodeled or (lastStore[r] or 0) >= m
+							or (events ~= nil and (captured[r] or (p.bufferedStores and p.bufferedStores[r])) and true)
+					end
+					break
+				end
+				local tg = x.t == "assign" and #x.targets == 1 and x.targets[1]
+				if tg and tg.t == "index" and tg.obj.t == "reg" and tg.obj.r == r and tg.key.t == "k" then
+					if tg.key.kind == "string" and not keys[tg.key.v] then
+						keys[tg.key.v] = true
+						nk += 1
+					elseif tg.key.kind == "number" and tg.key.v == tg.key.v then
+						-- v16k fix_f (BE): a NaN key (the store raises "table index is NaN" at run time) is never an array
+						-- index for Luau's predictor and cannot be a key of `ints` (the decompiler crashed; regress BE01-BE05)
+						ints[tg.key.v] = true
+					end
+				end
+			end
+			local na = 0
+			while ints[na + 1] do
+				na += 1
+			end
+			-- #272: suppress wrong loop predictions only where the empty literal can then stay exact. A nested store's
+			-- marks go to the capturing occurrences (v4, review B1/B2), never to the shared nested AST.
+			local occSet = next(path) ~= nil and Printer.shapeOcc(occOf, path) or { marks = {} }
+			-- v15 (review B1): a reassignment of a printed local an earlier literal declared is never predicted by Luau:
+			-- its stores already fund that declaration's prediction, and editing them would change it
+			if events and #events > 0 and not unmodeled and encodedHashSize(namedHash) >= (tv.ntB or 0) then
+				shapeArr = Printer.shapeArrayParens(events, shapeArr, tv.ntAux or 0, occSet, not owner) -- v17 (B2)
+			end
+			-- #272: likewise bracket identifier stores that over-predict the hash part. v16 (review B1): a claimed
+			-- reassignment still gets its own hash-only layout count, without changing any store's spelling
+			if keyOrder and not unmodeled and shapeArr == (tv.ntAux or 0) and encodedHashSize(namedHash) > (tv.ntB or 0) then
+				namedHash = self:shapeHashBrackets(keyOrder, keyStores, namedHash, tv.ntB or 0, occSet, not owner)
+			end
+			if not shapeOnly then
+				tv.predHash, tv.predArr, tv.predExtra = nk, na, extra or maxArray > localArr
+				-- v16k read2 BT: only printed identifier stores fund the natural declaration's hash part.
+				tv.predLocalHash, tv.predLocalArr, tv.predNamedStores = namedHash, localArr, namedStores
+				tv.lastNamedHashPc = lastNamedHashPc
+			end
+			tv.btPredHash, tv.btPredArr = namedHash, localArr -- v16k read2 R29: classification only.
+			tv.predShapeArr = shapeArr
+			tv.predUnmodeled = unmodeled
+			if unsized then
+				-- One hash node has no collision chain. Even one array slot
+				-- changes the sizearray+1 rehash trigger for a write to t[2].
+				tv.dgBare = not incomplete and na == 0 and nk <= 1
+			end
+		end
+	end
 end
 
 function Printer:functionBody(p, fctx)
@@ -15824,206 +17616,7 @@ function Printer:functionBody(p, fctx)
 		fctx.seq += 1 -- end of the block, as in Printer:block
 		return out[1] .. "\n"
 	end
-	-- v16: Luau (-O1+) sizes `local t = {}` from the constant keys assigned to t later in the function. Record
-	-- what the printed code will let it predict, so constructor padding is only added when still needed.
-	do
-		local flat, lastStore, uncertainStore = {}, {}, {}
-		local hasLoop = false -- #272
-		local scope = {} -- #272: per flat index, { depth, last flat index of its list, pc range of its block }
-		local function walk(list, loop, depth, rng)
-			local entries = {}
-			for _, st in list do
-				table.insert(flat, st)
-				local entry = { depth or 0, 0, rng }
-				scope[#flat] = entry
-				table.insert(entries, entry)
-				if st.t == "assign" then
-					for _, target in st.targets do
-						if target.t == "index" then
-							target.shapeBracket, target.shapeParen = nil, nil
-						end
-					end
-				end
-				hasLoop = hasLoop or st.t == "fornum"
-				if st.t == "assign" then
-					for _, target in st.targets do
-						if target.t == "index" and target.obj.r ~= nil then
-							local r = target.obj.r
-							lastStore[r] = #flat
-							-- A loop index may predict a range. The padding scan also
-							-- skips parallel assignments and non-register receivers.
-							if loop or #st.targets > 1 or target.obj.t ~= "reg" then
-								uncertainStore[r] = #flat
-							end
-						end
-					end
-				end
-				for _, k in { "thenB", "elseB", "body" } do
-					if type(st[k]) == "table" then
-						walk(st[k], loop or st.t == "fornum" or st.t == "forin", (depth or 0) + 1,
-							st.s and st.m and { st.s, st.m } or nil)
-					end
-				end
-			end
-			for _, entry in entries do
-				entry[2] = #flat
-			end
-		end
-		walk(stmts)
-		-- #272: both are built on the first sized initializer only.
-		local captured, shapeLoops
-		for n, st in flat do
-			local tv = st.t == "assign" and #st.targets == 1 and st.targets[1].t == "reg" and #st.values == 1 and st.values[1]
-			local shapeOnly = false
-			-- v16k read2: Luau also predicts later fields through the builtin setmetatable
-			-- initializer. Only trust imports for sized tables (RD7). For an unsized
-			-- argument we also need to know if the emitted syntax could enable prediction.
-			if tv and tv.t == "call" and tv.fn and tv.fn.t == "global" and tv.fn.name == "setmetatable"
-				and #tv.args == 2 and tv.args[1].t == "table"
-				and ((tv.fn.import and not ENV_DYNAMIC) or (tv.args[1].ntB == 0 and tv.args[1].ntAux == 0)) then
-				-- v16k read2 R29: classify the emitted syntax at O0 too, without granting new RD7 prediction credit.
-				shapeOnly = not tv.fn.import or ENV_DYNAMIC
-				tv = tv.args[1]
-			end
-			if tv and tv.t == "table" and (tv.ntB or tv.ntAux) then
-				local r = st.targets[1].r
-				local keys, ints = {}, {}
-				for _, it in tv.items do
-					if not it.positional and it.k and it.k.t == "k" and it.k.kind == "string" then
-						keys[it.k.v] = true
-					end
-				end
-				local namedKeys = table.clone(keys)
-				local nk, namedHash, localArr, maxArray, extra, namedStores = 0, 0, 0, 0, false, true
-				local lastNamedHashPc
-				local unsized = tv.ntB == 0 and tv.ntAux == 0 and #tv.items == 0
-				local shapeArr, unmodeled = 0, false -- #272: TableShape's array count with loop indices
-				local sized = (tv.ntB or 0) > 0 or (tv.ntAux or 0) > 0
-				-- #272: the predicting stores of an empty sized literal, the only kind Luau predicts.
-				local events = sized and #tv.items == 0 and {} or nil
-				local keyStores, keyOrder = events and {}, nil
-				if sized and not shapeLoops then
-					shapeLoops = hasLoop and Printer.shapeLoopsOf(stmts) or EMPTY_LIST
-				end
-				-- TableShape also visits nested functions. A capture by value or
-				-- reference makes this register's local-only count inconclusive.
-				if unsized and not captured then
-					captured = {}
-					for _, i in p.origCode or p.code do
-						if i.op == OP.CAPTURE and i.a ~= 2 then
-							captured[i.b] = true
-						end
-					end
-				end
-				local incomplete = unsized and (captured[r] or (p.bufferedStores and p.bufferedStores[r])
-					or n + 400 < #flat or (uncertainStore[r] or 0) > n)
-				-- v16k read2 BT: natural splits need every later store, not a truncated prediction window (R19).
-				local skipUntil = 0 -- #272: the end of a nested local's block that shadows this one
-				for m = n + 1, #flat do
-					if m <= skipUntil then
-						continue
-					end
-					local x = flat[m]
-					local stop = false
-					for _, tg in x.targets or {} do
-						if tg.t == "reg" and tg.r == r then
-							stop = true
-						elseif tg.t == "index" and tg.obj.t == "reg" and tg.obj.r == r then
-							local key = tg.key
-							if Printer.compoundStore(x, tg) then
-								continue -- #272: TableShape never predicts a compound assignment
-							end
-							local loops = shapeLoops and shapeLoops[x]
-							if loops or key.t == "k" then
-								shapeArr = Printer.shapeArrayStore(key, loops or EMPTY_LIST, shapeArr, tg, events)
-							end
-							if key.t == "k" and key.kind == "string" and isIdent(key.v) then
-								if keyStores then -- #272: the identifier stores of an empty sized literal
-									keyStores[key.v] = keyStores[key.v] or {}
-									table.insert(keyStores[key.v], { tg = tg, x = x })
-								end
-								if not namedKeys[key.v] then
-									namedKeys[key.v] = true
-									namedHash += 1
-									if keyStores then
-										keyOrder = keyOrder or {}
-										table.insert(keyOrder, key.v)
-									end
-									lastNamedHashPc = x.pc
-								end
-								local ins = p.code[x.pc]
-								namedStores = namedStores and ins and ins.op == OP.SETTABLEKS or false
-							elseif key.t == "k" and key.kind == "number" and key.v >= 1 and key.v % 1 == 0 then
-								-- v16k read2 BT: Luau predicts numeric stores in visit order, not as a set (R19b).
-								if key.v == localArr + 1 then
-									localArr += 1
-								end
-								maxArray = math.max(maxArray, key.v)
-							else
-								extra = true
-							end
-						end
-					end
-					if stop then
-						-- A register write need not end the printed local's lifetime.
-						incomplete = incomplete or (lastStore[r] or 0) >= m
-						-- #272: TableShape follows the printed local (AstLocal) across reassignment. In the same
-						-- web the write reassigns this local: keep counting its stores for an empty sized literal.
-						-- A sequential web is another local; its stores are not this one's.
-						local lifetime = Printer.reassignKind(p, fctx, flat, scope, n, m, r)
-						if lifetime == "nested" and events then
-							skipUntil = scope[m][2]
-							continue
-						elseif lifetime == "same" and events then
-							continue
-						elseif lifetime == "nested" then
-							break
-						elseif lifetime ~= "next" then
-							unmodeled = unmodeled or (lastStore[r] or 0) >= m
-						end
-						break
-					end
-					local tg = x.t == "assign" and #x.targets == 1 and x.targets[1]
-					if tg and tg.t == "index" and tg.obj.t == "reg" and tg.obj.r == r and tg.key.t == "k" then
-						if tg.key.kind == "string" and not keys[tg.key.v] then
-							keys[tg.key.v] = true
-							nk += 1
-						elseif tg.key.kind == "number" and tg.key.v == tg.key.v then
-							-- v16k fix_f (BE): a NaN key (the store raises "table index is NaN" at run time) is never an array
-							-- index for Luau's predictor and cannot be a key of `ints` (the decompiler crashed; regress BE01-BE05)
-							ints[tg.key.v] = true
-						end
-					end
-				end
-				local na = 0
-				while ints[na + 1] do
-					na += 1
-				end
-				-- #272: suppress wrong loop predictions only where the empty literal can then stay exact.
-				if events and #events > 0 and not unmodeled and encodedHashSize(namedHash) >= (tv.ntB or 0) then
-					shapeArr = Printer.shapeArrayParens(events, shapeArr, tv.ntAux or 0)
-				end
-				-- #272: likewise bracket identifier stores that over-predict the hash part.
-				if keyOrder and not unmodeled and shapeArr == (tv.ntAux or 0) and encodedHashSize(namedHash) > (tv.ntB or 0) then
-					namedHash = Printer.shapeHashBrackets(self.chunk, keyOrder, keyStores, namedHash, tv.ntB or 0)
-				end
-				if not shapeOnly then
-					tv.predHash, tv.predArr, tv.predExtra = nk, na, extra or maxArray > localArr
-					-- v16k read2 BT: only printed identifier stores fund the natural declaration's hash part.
-					tv.predLocalHash, tv.predLocalArr, tv.predNamedStores = namedHash, localArr, namedStores
-					tv.lastNamedHashPc = lastNamedHashPc
-				end
-				tv.btPredHash, tv.btPredArr = namedHash, localArr -- v16k read2 R29: classification only.
-				tv.predShapeArr = shapeArr
-				tv.predUnmodeled = unmodeled
-				if unsized then
-					-- One hash node has no collision chain. Even one array slot
-					-- changes the sizearray+1 rehash trigger for a write to t[2].
-					tv.dgBare = not incomplete and na == 0 and nk <= 1
-				end
-			end
-		end
-	end
+	self:shapePrepass(p, fctx, stmts, false)
 	local out = {}
 	self:block(stmts, fctx, out, true)
 	if #out == 0 then
@@ -16088,8 +17681,29 @@ function Printer:block(stmts, fctx, out, noScope, beforePop)
 		end
 		-- a close right before an exit only ends the variables on that exit path
 		local nx = s.t == "close" and stmts[n + 1]
+		local rec = self.dryRec
 		if not (nx and (nx.t == "return" or nx.t == "break" or nx.t == "continue")) then
 			self:stmt(s, fctx, out, n == #stmts)
+		end
+		if rec and s ~= stmts[n] then
+			local written = {}
+			for _, tg in s.targets do
+				if tg.t == "reg" then
+					written[tg.r] = true
+				end
+			end
+			for k = n, consumed do
+				local orig = stmts[k]
+				rec.w[orig] = rec.w[s] or false -- v14: a joined statement prints its original statements' writes
+				rec.at[orig] = rec.at[orig] or rec.at[s]
+				-- v15 (review B4): a result temporary it no longer writes: a known elided write, not an unknown one
+				for _, tg in orig.targets or EMPTY_LIST do
+					if tg.t == "reg" and not written[tg.r] then
+						rec.elided[orig] = rec.elided[orig] or {}
+						rec.elided[orig][tg.r] = true
+					end
+				end
+			end
 		end
 	end
 	table.remove(fctx.blockStack)
@@ -16107,8 +17721,10 @@ function Printer:block(stmts, fctx, out, noScope, beforePop)
 	for k = 1, #fctx.scopes - 1 do
 		active += #(fctx.scopes[k].list or EMPTY_LIST)
 	end
-	self:wrapScopes(node, fctx, sc, list0, seqAt, active)
-	if isRoot then
+	if not self.dryRec then -- v15 (Neon N1): the dry run's output is discarded
+		self:wrapScopes(node, fctx, sc, list0, seqAt, active)
+	end
+	if isRoot and not self.dryRec then
 		if self.dgPending then self:dgResolve(out) end
 		self:placeWraps(node)
 		-- v16k fix_scopes AO-f: a function printed from its structure (not the state machine) that stays over the limit
@@ -17509,7 +19125,9 @@ function Printer:isFuncPath(e)
 	if e.t == "global" then
 		return isIdent(e.name)
 	elseif e.t == "index" then
-		return e.key.t == "k" and e.key.kind == "string" and isIdent(e.key.v) and (e.obj.t == "reg" or self:isFuncPath(e.obj))
+		-- v17.1 D1 (review B8): an upvalue root prints as a plain name too (`function t.f()` in a nested function)
+		return e.key.t == "k" and e.key.kind == "string" and isIdent(e.key.v)
+			and (e.obj.t == "reg" or e.obj.t == "upval" or self:isFuncPath(e.obj))
 	end
 	return false
 end
@@ -17809,6 +19427,8 @@ function Printer:beginNumericFor(s, fctx, out)
 	local lv = fctx:declare(s.reg, name)
 	-- v16k fix-f v4: always a number at run time (FORNPREP checks), untyped for Luau (Printer:fixfResolve)
 	lv.fixfLoop = true
+	-- v19 (review B2/B3): a predicting `for i = 1, K` index, also for closures capturing it (FuncCtx.upLoopBound)
+	lv.loopBound = not fctx.dispatch and Printer.shapeLoopBound(s) or nil
 	lv.dgIterator = s.start.t == "k" and s.start.v == 1 and s.limit.t == "k"
 		and s.limit.kind == "number" and s.limit.v <= 16 and s.step.t == "k" and s.step.v == 1
 	if fixfUnroll then
@@ -17891,9 +19511,22 @@ end
 
 function Printer:stmt(s, fctx, out, isLast)
 	fctx.seq = (fctx.seq or 0) + 1
+	local rec = self.dryRec
+	if rec then
+		rec.k += 1
+		rec.at[s] = rec.at[s] or rec.k -- v14: where the binding dry run printed it (Printer.shapeDry)
+	end
 	local t = s.t
 	if t == "assign" then
 		self:assign(s, fctx, out)
+		if self.dryRec then
+			for _, tg in s.targets do
+				if tg.t == "reg" then
+					Printer.dryNote(self.dryRec, "w", s, fctx:lookup(tg.r), tg.r)
+				end
+			end
+			Printer.dryTick(self.dryRec, nil) -- v15 (Neon B3): what follows is printed after the write
+		end
 	elseif t == "callstmt" then
 		local str = self:expr(s.call, fctx, 0)
 		if string.sub(str, 1, 1) == "`" then
@@ -17970,6 +19603,7 @@ function Printer:stmt(s, fctx, out, isLast)
 		local elseB = s.elseB
 		while elseB and #elseB == 1 and elseB[1].t == "if" and Printer.elseifDeclaresNothing(elseB[1], fctx) do
 			local e2 = elseB[1]
+			Printer.dryTick(self.dryRec, e2) -- v15 (Neon B3): a condition printed after the previous arm's statements
 			self:line(out, fctx, "elseif " .. self:expr(e2.cond, fctx, 0) .. " then")
 			capMark = #caps
 			rng = e2.s and e2.m and { e2.s, e2.m } or nil
@@ -18020,6 +19654,7 @@ function Printer:stmt(s, fctx, out, isLast)
 		fctx.loopCarry = {}
 		fctx.loopRange = { s.s, s.m } -- v16k fix_scopes D2b (otherWeb)
 		self:nested(s.body, fctx, out, function()
+			Printer.dryTick(self.dryRec, nil) -- v15 (Neon B3)
 			condStr = self:expr(s.cond, fctx, 0)
 		end)
 		self:loopCarried(fctx, carry)
@@ -18757,6 +20392,13 @@ function Printer:assign(s, fctx, out)
 					fctx.splitTable = true
 				end
 			end
+			-- v17.1 D1 (review B2): a loop-confined empty sized table gets its own local (Printer.loopTableSplit)
+			if not other and var.scope == fctx.scopes[#fctx.scopes] and fctx.p.webOf and s.pc and #values == 1
+				and not liveLocvar(fctx.p, r, s.pc)
+				and Printer.loopTableSplit(fctx.p, fctx, var.web, fctx.p.webOf(s.pc, r), r,
+					fctx.blockNode and fctx.blockNode.range, Printer.shapeTableOf(v)) then
+				other = true
+			end
 			if other then
 				if not nested then -- v16k fix_scopes D2b (review R6): a nested new local only hides var in its block
 					var.dead = true
@@ -18830,7 +20472,8 @@ function Printer:assign(s, fctx, out)
 		-- v16k read2 BT: only printed identifier fields fund an exact natural module allocation (R19).
 		if v.t == "table" and v.ntB and v.ntB > 0 and (v.ntAux or 0) == 0 and #v.items > 0
 			and not fctx.dispatch and v.predExtra ~= nil and (v.predLocalArr or 0) == 0 and Printer.shapeArrayExact(v)
-			and not v.predUnmodeled then
+			and not v.predUnmodeled and not Printer.hasIife(v.items) then
+			-- v15 (Neon S2): never with an inlined call among the items (its statements declare locals before them)
 			if self:replayNamedPrefix(s, fctx, out, r, v) then
 				return
 			end
@@ -18971,8 +20614,11 @@ function Printer:assign(s, fctx, out)
 			tgSide = false
 		end
 		if v.t == "bin" and COMPOUND[v.op] and eqExpr(v.l, tg1) and not tgSide then
-			-- v16k read1 (C4, #62): the right-hand side is a whole expression (see the register case above)
-			self:line(out, fctx, guardLine(ts[1] .. " " .. v.op .. "= " .. self:expr(v.r, fctx, 0)))
+			-- v16k read1 (C4, #62): the right-hand side is a whole expression (see the register case above). v20 (review
+			-- B1): valueStr above already rendered it; a binding dry run renders it once (its text is discarded)
+			if not self.dryRec then
+				self:line(out, fctx, guardLine(ts[1] .. " " .. v.op .. "= " .. self:expr(v.r, fctx, 0)))
+			end
 			return
 		end
 	end

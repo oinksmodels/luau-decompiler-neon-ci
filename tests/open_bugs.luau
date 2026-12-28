@@ -10703,3 +10703,23 @@ local function run(flag)
 end
 run(true)
 run(false)
+
+--== CG_FORCED_register_reassigned_table_order
+-- #14 (PR #47 triage): a read-only captured table with keys type/kind/label and zero nested stores. Forced O1g1, O1g2,
+-- O2g1, O2g2 fail (normal and roblox pass 9/9); fails identically on v16j and 5f9573b. The forced printer assigns the
+-- table to a register (`r0_2 = {_ = nil, _ = nil, _ = nil}`), a reassignment Luau never size-predicts. The gating
+-- cases R272V_v3_A2_t10_type_kind_label, R272V_v3_R2_nested_t10_out and R272V_v3_R2b_nested_dyn_fornum exclude
+-- forced mode for this reason.
+--@ modes: forced
+local function make()
+	local t = {}
+	local function put() return t end
+	t.type = 1
+	t.kind = 2
+	t.label = 3
+	return t, put
+end
+local t, put = make()
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(table.concat(keys, ","), #t, rawlen(t), type(put))

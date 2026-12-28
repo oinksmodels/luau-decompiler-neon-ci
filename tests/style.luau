@@ -5775,3 +5775,161 @@ for i = 1, #CL do
 end
 log("end", ACC, KC, #TBL, CT[1], CT[2], CT[3], CS.s)
 print(table.concat(LOG, "\n"))
+
+--== S272V_needed_nested_dot
+-- v17.1 D1 (review S2): the needed nested key stays dotted, only the excess one is bracketed.
+--@ configs: O1g0 O1g1 O1g2 O2g0 O2g1 O2g2
+--@ present: .x = 1
+--@ present: ["q"] = 3
+--@ absent: .q = 3
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.c = 1
+	local function put() t.x = 1 t["q"] = 3 end
+	return t, put
+end
+local t, put = make(false)
+put()
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","))
+
+--== S272V_compound_nested
+-- v17.1 D1 (review S2): a nested compound store keeps its compound spelling (never counted by TableShape).
+--@ configs: O1g0 O1g1 O1g2 O2g0 O2g1 O2g2
+--@ present: .n += 1
+--@ present: ["q"] = 3
+local function make(flag)
+	local t = {}
+	for i = 1, 4 do if flag then t[i] = i end end
+	t.c = 1
+	t.a = 2
+	local function put() t.a += 1 t["q"] = 3 end
+	local function bump() t.n += 1 end
+	return t, put, bump
+end
+local t, put = make(false)
+local keys = {}
+for k in pairs(t) do keys[#keys + 1] = tostring(k) end
+print(#t, table.concat(keys, ","))
+put()
+print(t.a, t.q)
+
+--== S272V_shared_cap_spellings
+-- v17.1 D1 (review B4/S2): one shared `cap(x)` prototype, inlined at O2 into two closure occurrences over two tables:
+-- only the occurrence capturing t (whose input B 2 excludes q) prints the store bracketed; u's (q counted) stays
+-- dotted. A mark on the shared store node would bracket both.
+--@ configs: O2g0 O2g1
+--@ present: tbl["q"] = 3
+--@ present: tbl2.q = 3
+--@ absent: tbl2["q"] = 3
+local function cap(x) return function() x.q=3 end end
+local function make(flag)
+ local t={}
+ for i=1,4 do if flag then t[i]=i end end
+ t.c=1 t.a=2
+ local p=cap(t)
+ local u={}
+ for i=1,4 do if flag then u[i]=i end end
+ u.c=1 u.a=2 u.q=3
+ local q=cap(u)
+ return t,p,u,q
+end
+local t,p,u,q=make(false)
+local function trace(x)
+ local keys = {}
+ for k in pairs(x) do keys[#keys + 1] = tostring(k) end
+ return table.concat(keys, ",")
+end
+print(trace(t), trace(u))
+p() q()
+print(trace(t), trace(u))
+
+--== S272V_v12_suffix_only_order_qj
+-- v17.1 D1 (v11 review S1): suffix-only keys are bracketed latest first in store order, also for a closure's stores.
+--@ configs: O1g0 O1g1
+--@ present: tbl2["j"] = 4
+--@ absent: tbl2["q"] = 3
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={}
+ out[#out+1]=function() t["q"]=3 t["j"]=4 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+
+--== S272V_v12_suffix_only_order_jq
+-- v17.1 D1 (v11 review S1): suffix-only keys are bracketed latest first in store order, also for a closure's stores.
+--@ configs: O1g0 O1g1
+--@ present: tbl2["q"] = 3
+--@ absent: tbl2["j"] = 4
+local out={}
+for i=1,2 do
+ local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ t={}
+ out[#out+1]=function() t["j"]=4 t["q"]=3 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+
+--== S272V_v13_suffix_path_order_qj
+-- v17.1 D1 (v12 review S1; v14): the outer `t` makes the printer name the loop table `t2`, and it reassigns that local
+-- for the second table (Printer.shapeDry records the exact binding): one printed local, its closure's keys visited in
+-- store order and the latest bracketed.
+--@ configs: O1g2 O2g2
+--@ present: t2["j"] = 4
+--@ present: t2.q = 3
+local t=0
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ end
+ local t2={}
+ out[#out+1]=function() t2["q"]=3 t2["j"]=4 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+print(t)
+
+--== S272V_v13_suffix_path_order_jq
+-- v17.1 D1 (v12 review S1): as S272V_v13_suffix_path_order_qj, stores reversed.
+--@ configs: O1g2 O2g2
+--@ present: t2["q"] = 4
+--@ present: t2.j = 3
+local t=0
+local out={}
+for j=1,2 do
+ do local t={}
+ out[#out+1]=t
+ t.type=1 t.kind=2 t.label=3
+ end
+ local t2={}
+ out[#out+1]=function() t2["j"]=3 t2["q"]=4 end
+end
+for _,v in out do
+ if type(v)=="table" then
+  local keys={} for k in pairs(v) do keys[#keys+1]=k end
+  print(table.concat(keys,","))
+ end
+end
+print(t)
