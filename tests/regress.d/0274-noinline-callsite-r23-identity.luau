@@ -111,7 +111,7 @@ local function ping(n)
 		ping(n - 1)
 		return
 	end
-	table.insert(log, debug.info(1, "f") == ping)
+	table.insert(log, debug.info(1, "f") == ping and "ok" or "bad")
 end
 local t = setmetatable({}, {
 	__call = function()
@@ -127,14 +127,15 @@ use(t)
 print(holder == t, table.concat(log, ","))
 
 --== PRF_GUARDLINE_INDEX_ASSIGN
--- PR F (guardLine): indexed store on a guarded call result right after an expression-ending line.
+-- PR F (guardLine): indexed store on a guarded call result right after an expression-ending line
+-- (`do (nil or getBox)(0).hit = 9 end`).
 local log = {}
 local box = { hit = 0 }
 local function getBox(n)
 	if n > 0 then
 		return getBox(n - 1)
 	end
-	table.insert(log, debug.info(1, "f") == getBox)
+	table.insert(log, debug.info(1, "f") == getBox and "ok" or "bad")
 	return box
 end
 local t = setmetatable({}, {
@@ -144,8 +145,46 @@ local t = setmetatable({}, {
 })
 local holder = nil
 local function use(x)
-	holder = x
-	getBox(1).hit = 9
+	holder = x;
+	(nil or getBox)(0).hit = 9
 end
 use(t)
 print(holder == t, box.hit, table.concat(log, ","))
+
+--== PRF_NO_IMPORTS_SELFREC
+-- PR F (B1/B2): chunk with zero GETIMPORTs (overwritten global + module form) still guards
+-- external self-recursive calls while retiring DL R23 `protect`.
+debug = debug
+local handlers = {}
+local function register(name, fn)
+	handlers[name] = fn
+end
+local function f(n)
+	if n > 0 then
+		return f(n - 1)
+	end
+	return debug.info(1, "f")
+end
+register("f", f)
+return f(1) == f, handlers.f(1) == f
+
+--== PRF_OWN_LINE_SELFREC
+-- PR F (B2): external self-recursive call on caller's own line (`(nil or f)(0)` / second round-trip)
+-- preserves its call frame across O2g0-g2 while keeping DUPCLOSURE sharing.
+local handlers = {}
+local function register(name, fn)
+	handlers[name] = fn
+end
+local seen = {}
+for i = 1, 2 do
+	local function f(n)
+		if n > 0 then
+			return f(n - 1)
+		end
+		return debug.info(1, "f")
+	end
+	register("f", f)
+	seen[i] = f
+	print((nil or f)(0) == f, (true and f)(0) == f)
+end
+print(rawequal(seen[1], seen[2]))

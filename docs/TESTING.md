@@ -283,15 +283,18 @@ Cross runs ignore `known` and report keys like
   [non-gating exception in SUITES.md](SUITES.md#adding-regression-cases) (#14).
 
 **Call-site no-inline guard `(nil or f)(args)` & O2g0 interim exception.**
-Where O2 bytecode keeps a real `CALL` to an immutable local function inside an
-un-restored inlined body (or an external call to a self-recursive local
-function at O2g0), the printer emits `(nil or f)(args)` (wrapped in
-`do ... end` at statement start by `guardLine`) so recompiling at O2 preserves
-the call frame without breaking `DUPCLOSURE` closure identity (`rawequal`).
+Where optimized bytecode keeps a real `CALL` to an immutable local function
+(or immutable alias) either on a foreign inlined line at g1/g2 or as an
+external call to a self-recursive local function at g0–g2, the printer emits
+`(nil or f)(args)` (wrapped in `do ... end` at statement start by `guardLine`)
+so recompiling at O2 preserves the call frame without breaking `DUPCLOSURE`
+closure identity (`rawequal`).
 At O2g0 (no line information), non-recursive higher-order inlined call sites
 (`F0`/`F0b`: 2/18 on the focused cases, 8/72 on the broader matrix, frame-depth
 only) remain an owner-accepted interim exception; fix planned (F2 g0 trigger or
-v17.2).
+v17.2). Similarly, short unrolled creation loops that duplicate a `DUPCLOSURE`
+at two distinct lexical sites (`S5`) remain a pre-existing O2 limitation
+tracked separately from single-site R23 closure sharing.
 
 Below seed 500000, `fuzz_r4` cycles through the original six families: compound proxy writes with protected
 errors, coroutine resume/yield with nil-bearing tuples, interpolation with
