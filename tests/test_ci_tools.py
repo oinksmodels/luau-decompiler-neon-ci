@@ -1483,7 +1483,7 @@ local w2 = setmetatable({}, { __mul = note })
 local function weight(v)
 	return v * 2 - 6
 end
-local wAlias = weight
+local wAlias = nil or weight
 local function apply(g, x)
 	return g(x)
 end
@@ -1494,32 +1494,93 @@ end
 print(pcall(use, w2))
 print(table.concat(log, ","))
 """
+        b3_multi = """local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end
+	return d
+end
+local obj = setmetatable({}, { __mul = note })
+local function h0(x) return x * 2 end
+local function h1(x)
+	return h0(x)
+end
+local function h2(x) return h1(x) end
+local function h3(x) return h2(x) end
+local function h4(x) return h3(x) end
+local function h5(x) return h4(x) end
+print(h5(obj))
+"""
+        b3_single = b3_multi.replace(
+            "local function h0(x) return x * 2 end\nlocal function h1(x)\n\treturn h0(x)\nend",
+            "local function h0(x) return x * 2 end local function h1(x) return h0(x) end",
+        )
         dec_noinline = H.Decompiler(str(BUILD), ", deinline=false")
         dec_plain = H.Decompiler(str(BUILD))
-        for label, src, dec in (("P1", p1, dec_noinline), ("S2", s2, dec_noinline), ("alias", alias, dec_plain)):
+        for label, src, dec, want in (
+            ("P1", p1, dec_noinline, "\n7\n"),
+            ("S2", s2, dec_noinline, "\n7\n"),
+            ("alias", alias, dec_plain, "\n7\n"),
+            ("B3_multi", b3_multi, dec_plain, "5\n"),
+            ("B3_single", b3_single, dec_plain, "5\n"),
+        ):
             for g in (1, 2):
                 with self.subTest(case=label, config=f"O2g{g}"):
                     ok0, exp, bc = H.run_program(src, 2, g)
                     self.assertTrue(ok0, exp)
-                    self.assertIn("\n7\n", exp)
+                    self.assertIn(want, exp)
                     okd, text, errs = dec.decompile(bc)
                     self.assertTrue(okd and errs == 0, text)
                     self.assertIn("(nil or ", text)
+                    if label == "alias":
+                        self.assertRegex(text, r"\(nil or (?:wAlias|v2)\)")
+                        self.assertNotIn("(nil or weight)", text)
                     ok1, got, _ = H.run_program(text, 2, g)
                     self.assertTrue(ok1, got)
                     self.assertEqual(got, exp)
-        # Statement-position `(nil or f)(args)` after an expression-ending line must use guardLine (`do ... end`).
-        gl_src = dict(H.load_cases(TESTS / "regress.d/0274-noinline-callsite-r23-identity.luau"))["PRF_GUARDLINE_STMT_AFTER_EXPR"]
+        # Statement-position `(nil or f)(args)` after an expression-ending line must use guardLine (`do ... end`),
+        # and succeed with non-error output (no `table.concat` error masking).
+        r23_cases = dict(H.load_cases(TESTS / "regress.d/0274-noinline-callsite-r23-identity.luau"))
+        gl_src = r23_cases["PRF_GUARDLINE_STMT_AFTER_EXPR"]
         for g in (0, 1, 2):
-            with self.subTest(case="guardLine", config=f"O2g{g}"):
+            with self.subTest(case="guardLine_stmt", config=f"O2g{g}"):
                 ok0, exp, bc = H.run_program(gl_src, 2, g)
                 self.assertTrue(ok0, exp)
+                self.assertIn("true\tok\n", exp)
                 okd, text, errs = dec_plain.decompile(bc)
                 self.assertTrue(okd and errs == 0, text)
                 self.assertIn("do (nil or ", text)
                 ok1, got, _ = H.run_program(text, 2, g)
                 self.assertTrue(ok1, got)
                 self.assertEqual(got, exp)
+        # Indexed store directly on a guarded call result must also wrap via guardLine (`do (nil or ...).hit = 9 end`).
+        gl_idx_src = r23_cases["PRF_GUARDLINE_INDEX_ASSIGN"].replace(
+            "\tholder = x\n\tgetBox(1).hit = 9",
+            "\tholder = x;\n\t(nil or getBox)(0).hit = 9",
+        )
+        for g in (0, 1, 2):
+            with self.subTest(case="guardLine_index", config=f"O2g{g}"):
+                ok0, exp, bc = H.run_program(gl_idx_src, 2, g)
+                self.assertTrue(ok0, exp)
+                self.assertIn("true\t9\tok\n", exp)
+                okd, text, errs = dec_plain.decompile(bc)
+                self.assertTrue(okd and errs == 0, text)
+                self.assertRegex(text, r"do \(nil or \w+\)\(0\)\.hit = 9 end")
+                ok1, got, _ = H.run_program(text, 2, g)
+                self.assertTrue(ok1, got)
+                self.assertEqual(got, exp)
+        # Second round-trip idempotence on self-recursive own-line guard + GETIMPORT-free module (B1/B2).
+        rt_src = r23_cases["PRF_NO_IMPORTS_SELFREC"]
+        for g in (0, 1, 2):
+            with self.subTest(case="second_round_trip", config=f"O2g{g}"):
+                ok0, exp, bc1 = H.run_program(rt_src, 2, g)
+                self.assertTrue(ok0 and "RET 2: true, true" in exp, exp)
+                okd1, txt1, errs1 = dec_plain.decompile(bc1)
+                self.assertTrue(okd1 and errs1 == 0, txt1)
+                ok1, got1, bc2 = H.run_program(txt1, 2, g)
+                self.assertTrue(ok1 and got1 == exp, got1)
+                okd2, txt2, errs2 = dec_plain.decompile(bc2)
+                self.assertTrue(okd2 and errs2 == 0, txt2)
+                ok2, got2, _ = H.run_program(txt2, 2, g)
+                self.assertTrue(ok2 and got2 == exp, got2)
 
     def test_class2_source_identities(self):
         h6 = "local function h6(x) return x * 2 + 1 end\nprint(h6(1))\n"
