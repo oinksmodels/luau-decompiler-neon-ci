@@ -547,7 +547,7 @@ class WorkflowTools(unittest.TestCase):
                 self.assertIn(name, GENERATOR_SEEDS)
 
     def test_pr_gate_groups(self):
-        common = [f"suite_{i}" for i in range(8)] + ["seeds", "style", "style_forced", "modules", "fbcount"]
+        common = [f"suite_{i}" for i in range(8)] + ["seeds", "style", "style_forced", "modules", "frames_f0b", "fbcount"]
         robust = [f"robust_{i}" for i in range(4)]
         for draft, count, lanes in ((False, 8, 1), (True, 2, 1), (False, 8, 8)):
             with self.subTest(draft=draft, lanes=lanes):
@@ -1513,6 +1513,25 @@ print(h5(obj))
             "local function h0(x) return x * 2 end\nlocal function h1(x)\n\treturn h0(x)\nend",
             "local function h0(x) return x * 2 end local function h1(x) return h0(x) end",
         )
+        b2_nested_multi = """local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end
+	return d
+end
+local obj = setmetatable({}, { __mul = note })
+local function h1(x)
+	local function h0(v) return v * 2 end
+	return h0(x)
+end
+local function h2(x) return h1(x) end
+local function h3(x) return h2(x) end
+local function h4(x) return h3(x) end
+local function h5(x) return h4(x) end
+print(h5(obj))
+"""
+        b2_nested_same = b2_nested_multi.replace(
+            "\tlocal function h0(v) return v * 2 end\n\treturn h0(x)",
+            "\tlocal function h0(v) return v * 2 end return h0(x)",
+        )
         dec_noinline = H.Decompiler(str(BUILD), ", deinline=false")
         dec_plain = H.Decompiler(str(BUILD))
         for label, src, dec, want in (
@@ -1521,6 +1540,8 @@ print(h5(obj))
             ("alias", alias, dec_plain, "\n7\n"),
             ("B3_multi", b3_multi, dec_plain, "5\n"),
             ("B3_single", b3_single, dec_plain, "5\n"),
+            ("B2_nested_multi", b2_nested_multi, dec_plain, "5\n"),
+            ("B2_nested_same", b2_nested_same, dec_plain, "5\n"),
         ):
             for g in (1, 2):
                 with self.subTest(case=label, config=f"O2g{g}"):
@@ -1536,6 +1557,30 @@ print(h5(obj))
                     ok1, got, _ = H.run_program(text, 2, g)
                     self.assertTrue(ok1, got)
                     self.assertEqual(got, exp)
+        # Sole child (`p.p[0]`) and first-of-many child must be recognized as descendants of `outer`
+        # in the Euler tour so O1g2 calls inside child 0 are not spuriously wrapped (Astra S1).
+        euler_sole = """local function f(x) return x + 1 end
+local function outer(a) local function first(x) return f(x) end print(first(a)) return first end
+return (nil or outer)(0)(1)
+"""
+        euler_first_of_many = """local function f(x) return x + 1 end
+local function outer(a)
+	local function first(x) return f(x) end
+	local function second(x) return x * 2 end
+	print(first(a), second(a))
+	return first
+end
+return (nil or outer)(0)(1)
+"""
+        for label, src in (("euler_sole", euler_sole), ("euler_first_of_many", euler_first_of_many)):
+            with self.subTest(case=label, config="O1g2"):
+                ok0, exp, bc = H.run_program(src, 1, 2)
+                self.assertTrue(ok0, exp)
+                okd, text, errs = dec_plain.decompile(bc)
+                self.assertTrue(okd and errs == 0, text)
+                self.assertNotIn("(nil or f)", text)
+                ok1, got, _ = H.run_program(text, 1, 2)
+                self.assertTrue(ok1 and got == exp, got)
         # Statement-position `(nil or f)(args)` after an expression-ending line must use guardLine (`do ... end`),
         # and succeed with non-error output (no `table.concat` error masking).
         r23_cases = dict(H.load_cases(TESTS / "regress.d/0274-noinline-callsite-r23-identity.luau"))
@@ -1552,10 +1597,7 @@ print(h5(obj))
                 self.assertTrue(ok1, got)
                 self.assertEqual(got, exp)
         # Indexed store directly on a guarded call result must also wrap via guardLine (`do (nil or ...).hit = 9 end`).
-        gl_idx_src = r23_cases["PRF_GUARDLINE_INDEX_ASSIGN"].replace(
-            "\tholder = x\n\tgetBox(1).hit = 9",
-            "\tholder = x;\n\t(nil or getBox)(0).hit = 9",
-        )
+        gl_idx_src = r23_cases["PRF_GUARDLINE_INDEX_ASSIGN"]
         for g in (0, 1, 2):
             with self.subTest(case="guardLine_index", config=f"O2g{g}"):
                 ok0, exp, bc = H.run_program(gl_idx_src, 2, g)
@@ -1581,6 +1623,565 @@ print(h5(obj))
                 self.assertTrue(okd2 and errs2 == 0, txt2)
                 ok2, got2, _ = H.run_program(txt2, 2, g)
                 self.assertTrue(ok2 and got2 == exp, got2)
+
+        # v4 review regressions (Astra B1/B2/B3/S4 & Sonnet F1/F2/F3/SF2/SF4/N7):
+        b1_field = """local sink = {}
+local function f(a)
+	return a.x
+end
+local function apply(h, x)
+	local v = h(x)
+	return v
+end
+sink.apply = apply
+local function use(x)
+	local y = apply(f, x)
+	return y
+end
+local mt = {__index = function() return debug.info(2, "f") == f end}
+print(pcall(use, setmetatable({}, mt)))
+return sink
+"""
+        b1_refcap = """local sink = {}
+local flag = 0
+local function f(a) return a.x end
+local function apply(h, x) flag += 1 local v = h(x) return v end
+sink.apply = apply
+local function use(x) local y = apply(f, x) return y end
+local mt = {__index = function() return debug.info(2, "f") == f end}
+print(pcall(use, setmetatable({}, mt)), flag)
+return sink
+"""
+        b1_sameproto = """local function f(a) return a.x end
+local function use(x)
+	local sink = {}
+	local function apply(h, v) local r = h(v) return r end
+	sink.apply = apply
+	local y = apply(f, x)
+	return y, sink
+end
+local mt = {__index = function() return debug.info(2, "f") == f end}
+print(pcall(use, setmetatable({}, mt)))
+"""
+        b1_oneline = (
+            'local sink = {} local function f(a) return a.x end '
+            'local function apply(h, x) local v = h(x) return v end '
+            'sink.apply = apply local function use(x) local y = apply(f, x) return y end '
+            'local mt = {__index = function() return debug.info(2, "f") == f end} '
+            'print(pcall(use, setmetatable({}, mt))) return sink\n'
+        )
+        b2_branch = """local function f(x, k, n)
+	if n > 0 then
+		local a = (if n == 1 then k else print)(x, nil, n - 1)
+		return a
+	end
+	return x.v
+end
+local x = setmetatable({}, {__index = function() return debug.info(2, "f") == f end})
+print(f(x, f, 1))
+"""
+        b3_fwd = """local function f(x, k, n) if n > 0 then local a = k(x, k, n - 1) return a end return x.v end
+local x = setmetatable({}, {__index = function() return debug.info(2, "f") == f end})
+print(f(x, f, 1))
+"""
+        b3_fwd_1line = (
+            "local function f(x, k, n) if n > 0 then local a = k(x, k, n - 1) return a end return x.v end "
+            'local x = setmetatable({}, {__index = function() return debug.info(2, "f") == f end}) '
+            "print(f(x, f, 1))\n"
+        )
+        # v5 review regressions (Astra v4 B1, B3, S5, S6, S7, S8):
+        b1_lower_write_cb = """local function f(a) return a.x end
+local mt = {__index = function() return debug.info(2, "f") == f end}
+local n = 0
+local sink = {}
+local function apply(h, x) local v = h(x) return v end sink.apply = apply n += 1 local t = {use = function(x) local y = apply(f, x) return y end}
+print(pcall(t.use, setmetatable({}, mt)))
+return sink, n
+"""
+        b3_branchless_nested = """local function run(x)
+	local function f(x, k) print(debug.info(1, "a")) return k(k, x) end
+	f(x, f)
+end
+print(pcall(run, type))
+"""
+        b3_branchless_1line = (
+            'local function f(x, k) local me = debug.info(1, "f") local r = k(k, x) return me, r end '
+            "local a, b = f(type, f) print(a == f, b == f)\n"
+        )
+        b3_branchless_stmt = (
+            'local function f(x, k) print(debug.info(1, "a")) k(k, x) end f(type, f)\n'
+        )
+        b3_minimal_fwd = "local function f(x, k) return k(k, x) end local a = f(type, f) print(a)\n"
+        b3_stmt_folded = (
+            'local function f(x, k, n) if n > 0 then k(x, k, n - 1) return end '
+            'print(debug.info(1, "f") == f) end f(1, f, 1)\n'
+        )
+        # Sonnet v4 A1/A2/ifret and B1/B2/B3 (constant-folded single-line self-forwarding where O2g1
+        # bytecode is byte-identical to O1g1 literal residual call):
+        sonnet_pfx = 'local function note() return debug.info(2, "f") end '
+        sonnet_a1 = (
+            sonnet_pfx
+            + "local x = 0 local t = {} do local function f(k) local r = k() return r end "
+            + "t.f = f x = nil t.u = { g = function() return f(note) end, n = 1 } end "
+            + "print(t.u.g() == t.u.g)\n"
+        )
+        sonnet_a_ifret = (
+            sonnet_pfx
+            + "local n = ... local M = {} local function map(k) local r = k() return r end "
+            + "M.map = map if n then return end M.ops = { g = function() return map(note) end, n = 1 } "
+            + "print(M.ops.g() == M.ops.g)\n"
+        )
+        sonnet_b1_2line = (
+            'local function f(x, k) if x > 0 then k(x - 1, k) else print(debug.info(1, "n")) end end\n'
+            "f(1, f)\n"
+        )
+        sonnet_b1_1line = (
+            'local function f(x, k) if x > 0 then k(x - 1, k) else print(debug.info(1, "n")) end end f(1, f)\n'
+        )
+        sonnet_b2 = (
+            'local function stop() return debug.info(3, "n") end\n'
+            "local function f(k, k2) return k(k2, stop) end local r = f(f, f)\nprint(r)\n"
+        )
+        sonnet_b3 = (
+            'local function f(x, k) return if x > 0 then k(x - 1, k) else debug.info(1, "n") end '
+            "local r = f(1, f) print(r)\n"
+        )
+        n7_multi_alias = """local log = {}
+local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d) return 4
+end
+local w2 = setmetatable({}, { __mul = note })
+local function weight(v) return v * 2 - 6 end
+local function apply(g, x) return g(x) end
+local function use(x)
+	local a, b = nil or weight, 1
+	return apply(a, x), b
+end
+print(pcall(use, w2), table.concat(log, ","))
+"""
+        b5_partial_tail = """local function note()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end
+	return d
+end
+local obj = setmetatable({}, { __mul = note })
+local function h0(x) return x * 2 end
+local function h1(x)
+	x.x = 42
+	return h0(x)
+end
+local function h2(x) return h1(x) end
+local function h3(x) return h2(x) end
+local function h4(x) return h3(x) end
+local function h5(x) return h4(x) end
+print(h5(obj))
+"""
+        b6_no_opt_nonrec = """debug = debug
+pcall = pcall
+local level = #{true}
+local flag
+local function f() flag = nil return debug.info(level, "f") end
+local function apply(k) flag = true local r = k() return r end
+local function use() return apply(f) == f end
+return pcall(use)
+"""
+        b5_1line_chain = (
+            'local function note() local d = 0 while debug.info(d + 1, "f") do d += 1 end return d end '
+            "local obj = setmetatable({}, { __mul = note }) "
+            "local function h0(x) return x * 2 end local function h1(x) return h0(x) end "
+            "local function h2(x) return h1(x) end local function h3(x) return h2(x) end "
+            "local function h4(x) return h3(x) end local function h5(x) return h4(x) end "
+            "print(h5(obj))\n"
+        )
+        sonnet_v5_b1 = (
+            'local function f() return debug.info(1, "f") end '
+            "local function w1() local r = f() == f return r end "
+            "local function w2() local r = w1() return r end "
+            "local function w3() local r = w2() return r end "
+            "local function w4() local r = w3() return r end "
+            "local function w5() local r = w4() return r end "
+            "local function w6() local r = w5() return r end "
+            "local t = {} t.a = w6 local r = t.a() return r\n"
+        )
+        s12_refcap_behav = """local function k(x) return x.v end
+local mt = {__index = function() return debug.info(2, "f") == k end}
+local function f(x, cb)
+	local a = print
+	local function change() a = cb end
+	pcall(change)
+	local r = a(x)
+	return r
+end
+local function use(x) return f(x, k) end
+print(pcall(use, setmetatable({}, mt)))
+"""
+        for label, src in (
+            ("B1_field", b1_field),
+            ("B1_array", b1_field.replace("sink.apply = apply", "sink[1] = apply")),
+            ("B1_key", b1_field.replace("sink.apply = apply", "local key = 'k'; sink[key] = apply")),
+            ("B1_global", b1_field.replace("sink.apply = apply", "stored = apply")),
+            ("B1_ctor", b1_field.replace("local sink = {}\n", "").replace("sink.apply = apply", "local sink = { apply = apply }")),
+            ("B1_refcap", b1_refcap),
+            ("B1_sameproto", b1_sameproto),
+            ("B1_oneline", b1_oneline),
+            ("B1_lower_write_cb", b1_lower_write_cb),
+            ("B1_lower_write_array", b1_lower_write_cb.replace("sink.apply = apply", "sink[1] = apply")),
+            ("B1_lower_write_dynkey", b1_lower_write_cb.replace("local sink = {}\n", "local sink = {}\nlocal key = tostring(n)\n").replace("sink.apply = apply", "sink[key] = apply")),
+            ("B1_lower_write_refcap", b1_lower_write_cb.replace("local v = h(x)", "n += 1 local v = h(x)")),
+            ("B1_lower_write_sametable", b1_lower_write_cb.replace("local t = {use = function(x) local y = apply(f, x) return y end}", "sink.use = function(x) local y = apply(f, x) return y end").replace("t.use", "sink.use")),
+            ("Sonnet_A1", sonnet_a1),
+            ("Sonnet_A_ifret", sonnet_a_ifret),
+            ("B2_branch_import", b2_branch),
+            ("B2_branch_global", "print = print\n" + b2_branch),
+            ("B3_fwd_3line", b3_fwd),
+            ("B3_fwd_1line", b3_fwd_1line),
+            ("B3_branchless_nested", b3_branchless_nested),
+            ("B3_branchless_1line", b3_branchless_1line),
+            ("B3_branchless_stmt", b3_branchless_stmt),
+            ("B3_minimal_fwd", b3_minimal_fwd),
+            ("B3_stmt_folded", b3_stmt_folded),
+            ("Sonnet_B1_2line", sonnet_b1_2line),
+            ("Sonnet_B1_1line", sonnet_b1_1line),
+            ("Sonnet_B2", sonnet_b2),
+            ("Sonnet_B3", sonnet_b3),
+            ("B5_partial_tail", b5_partial_tail),
+            ("B5_1line_chain", b5_1line_chain),
+            ("Sonnet_v5_B1", sonnet_v5_b1),
+            ("B6_no_opt_nonrec", b6_no_opt_nonrec),
+            ("N7_multi_alias", n7_multi_alias),
+        ):
+            for g in (1, 2):
+                with self.subTest(case=label, config=f"O2g{g}"):
+                    ok0, exp, bc = H.run_program(src, 2, g)
+                    self.assertTrue(ok0, exp)
+                    okd, text, errs = dec_plain.decompile(bc)
+                    self.assertTrue(okd and errs == 0, text)
+                    self.assertIn("(nil or ", text)
+                    ok1, got, _ = H.run_program(text, 2, g)
+                    self.assertTrue(ok1 and got == exp, f"{label} O2g{g}: exp={exp!r} got={got!r}\n{text}")
+        # Also gate B1 lower-write + B3 branchless cases across roblox and forced modes (all 9 forced + O2g1/O2g2 roblox).
+        dec_forced = H.Decompiler(str(BUILD), ", forceDispatch=true")
+        _vm, code_offsets = H.code_offsets(BUILD.read_text())
+        for label, src in (
+            ("B1_lower_write_cb", b1_lower_write_cb),
+            ("B1_lower_write_array", b1_lower_write_cb.replace("sink.apply = apply", "sink[1] = apply")),
+            ("B3_branchless_nested", b3_branchless_nested),
+            ("B3_branchless_1line", b3_branchless_1line),
+            ("B3_branchless_stmt", b3_branchless_stmt),
+            ("B5_partial_tail", b5_partial_tail),
+            ("B5_1line_chain", b5_1line_chain),
+            ("Sonnet_v5_B1", sonnet_v5_b1),
+            ("B6_no_opt_nonrec", b6_no_opt_nonrec),
+            ("S12_refcap_behav", s12_refcap_behav),
+        ):
+            for g in (1, 2):
+                with self.subTest(case=label, mode="roblox", config=f"O2g{g}"):
+                    bc = H.compile_src(src, 2, g)
+                    status, detail, _ = H.check(
+                        dec_plain, src, 2, g, bc=bc, decomp_input=H.roblox_encode(bc, code_offsets(bc))
+                    )
+                    self.assertEqual(status, "pass", detail)
+            with self.subTest(case=label, mode="forced", config="O2g0"):
+                status, detail, _ = H.check(dec_forced, src, 2, 0)
+                self.assertEqual(status, "pass", detail)
+        # O1/O2 readability controls: table-literal callbacks, >12-arg / local-aliased globals,
+        # plain O1 1-line `f(x, f)`, and trailing-sibling `effHi` gap (Sonnet SF2 / Astra S4).
+        o1_mt = (
+            "local n = 0\nlocal function note() n += 1 end\n"
+            "local mt = setmetatable({}, { __lt = function() note() return true end, "
+            "__le = function() note() return true end })\nprint(mt, n)\nreturn mt\n"
+        )
+        o1_long_global = "local function k(x) print(x,1,2,3,4,5,6,7,8,9,10,11,12,13) end k(1) k(2)\n"
+        o1_local_global = "local function k(x) local y = print; y(x) end k(1) k(2)\n"
+        sf2_trailing = """local log = {}
+local function big(n)
+	local s = 0
+	for i = 1, n do s += i * 2 s = s % 1000 table.insert(log, s) table.insert(log, -s) print(s, -s, s * s) end
+	return s
+end
+local function small(x) return x + 1 end
+local function user(y) return small(y) * 2 end
+print(user(2))
+print(big(1))
+print(big(2))
+"""
+        s6_closeupvals = (
+            "local n = 0\nlocal function note() n += 1 end\n"
+            "local mt = { __lt = function() note() return true end, "
+            "__le = function() note() return true end, __eq = function() note() return true end }\n"
+            "return mt\n"
+        )
+        s6_setlist = (
+            "local n = 0\nlocal function note() n += 1 end\n"
+            "local mt = { function() note() return true end, function() note() return true end }\n"
+            "return mt\n"
+        )
+        s8_multiline_args = """local function big(n) for i = 1, n do print(i) print(n) print(i * n) end return n end
+local function small(x) return x + 1 end
+local function user(y) return small(y) * 2 end
+print(user(2))
+print(big(
+	1
+))
+print(big(2))
+"""
+        s11_dyn = (
+            "local n = 0\nlocal function note() n += 1 end\nlocal key = tostring(n)\n"
+            "local t = {[key] = function() note() end, b = function() note() end}\n"
+            "t[key]() t.b() return n\n"
+        )
+        s11_mixed = (
+            "local n = 0\nlocal function note() n += 1 end\n"
+            "local t = {1, a = function() note() end, b = function() note() end}\n"
+            "t.a() t.b() return n\n"
+        )
+        s11_branch = (
+            "local n = 0\nlocal function note() n += 1 end\nlocal x = ...\n"
+            "local t = {a = function() note() end, b = function() note() end}\n"
+            "if x then return t end return nil\n"
+        )
+        s13_print = "local function note() return 1 end\nlocal function f() local function g() end print(g) end print(note()) return f\n"
+        s13_ret = "local function note() return 1 end\nlocal function f() local function g() end return g end print(note()) return f\n"
+        sonnet_namecall = "local t = { Kick = function(self) return 1 end } local function onAdded(p) return p:Kick() end print(onAdded(t))\n"
+        for label, src, opt, forbid in (
+            ("O1_table_lit_mt", o1_mt, 1, "(nil or "),
+            ("S6_closeupvals", s6_closeupvals, 1, "(nil or "),
+            ("S6_setglobal", s6_closeupvals.replace("return mt", "stored = mt\nreturn mt"), 1, "(nil or "),
+            ("S6_setlist", s6_setlist, 1, "(nil or "),
+            ("S11_dynkey", s11_dyn, 1, "(nil or "),
+            ("S11_mixed_array_hash", s11_mixed, 1, "(nil or "),
+            ("S11_trailing_branch", s11_branch, 1, "(nil or "),
+            ("S13_empty_child_print", s13_print, 1, "(nil or "),
+            ("S13_empty_child_ret", s13_ret, 1, "(nil or "),
+            ("Sonnet_namecall_1line", sonnet_namecall, 1, "(nil or "),
+            ("S4_long_global", o1_long_global, 1, "(nil or "),
+            ("S4_local_global", o1_local_global, 1, "(nil or "),
+            ("SF2_trailing_gap", sf2_trailing, 2, "(nil or big)"),
+            ("S8_multiline_args", s8_multiline_args, 2, "(nil or big)"),
+        ):
+            for g in (1, 2):
+                with self.subTest(case=label, config=f"O{opt}g{g}"):
+                    ok0, exp, bc = H.run_program(src, opt, g)
+                    self.assertTrue(ok0, exp)
+                    okd, text, errs = dec_plain.decompile(bc)
+                    self.assertTrue(okd and errs == 0, text)
+                    self.assertNotIn(forbid, text)
+                    ok1, got, _ = H.run_program(text, opt, g)
+                    self.assertTrue(ok1 and got == exp, got)
+        # Deterministic visit-count scaling checks (Astra S5, S9, S10; Sonnet v5 S1):
+        # - S5: computeCallTargets linear on straight-line and loop local global aliases;
+        # - S9 / Sonnet S1: pointByLine 3-rep cap keeps parameterized and 0-arg minified table callbacks O(N);
+        # - S10: protoSharesLine pair memoization avoids rescanning large callees per call (O(1) repeat).
+        import pluau
+        bundle_src = BUILD.read_text()
+        m_s5_blk = "for _, ins in blk.insns do"
+        m_s5_str = "if ins.op == OP.CALL then\n\t\t\t\t\trecordCallTarget("
+        m_s9 = "for _, owner in pts do\n\t\t\tif owner ~= callee and not isAncestorOf("
+        m_s10 = "for ln in small.set do"
+        self.assertEqual(bundle_src.count(m_s5_blk), 2)
+        self.assertEqual(bundle_src.count(m_s5_str), 2)
+        self.assertEqual(bundle_src.count(m_s9), 1)
+        self.assertEqual(bundle_src.count(m_s10), 1)
+        inst_src = (
+            bundle_src
+            .replace(m_s5_blk, "for _, ins in blk.insns do _G.__S5_VISITS = (_G.__S5_VISITS or 0) + 1")
+            .replace(m_s5_str, "_G.__S5_VISITS = (_G.__S5_VISITS or 0) + 1\n\t\t\t\tif ins.op == OP.CALL then\n\t\t\t\t\trecordCallTarget(", 1)
+            .replace(m_s9, "for _, owner in pts do\n\t\t\t_G.__S9_VISITS = (_G.__S9_VISITS or 0) + 1\n\t\t\tif owner ~= callee and not isAncestorOf(", 1)
+            .replace(m_s10, "for ln in small.set do _G.__S10_VISITS = (_G.__S10_VISITS or 0) + 1", 1)
+        )
+        vm = pluau.Lua()
+        inst_dec = vm.load_chunk(inst_src, name="=scale_dec")()[0].get("decompile")
+        for kind, tmpl in (
+            ("straight", "local function k(x) local y = print; {} end k(1) k(2)"),
+            ("loop", "local function k(x) local y = print; for i = 1, x do {} end end k(1) k(2)"),
+        ):
+            visits = []
+            for n in (8, 16, 32, 64):
+                stmt = "y(i);" if kind == "loop" else "y(x);"
+                bc = H.compile_src(tmpl.format(" ".join([stmt] * n)), 1, 1)
+                vm.globals().set("__S5_VISITS", 0)
+                inst_dec(vm.create_string(bc))
+                visits.append(vm.globals().get("__S5_VISITS"))
+            for i in range(1, len(visits)):
+                self.assertLessEqual(
+                    visits[i] / visits[i - 1], 2.1,
+                    f"S5 {kind} non-linear visit growth: {visits}",
+                )
+        for kind, fn_expr in (
+            ("param_keyed", "function(x) note(x) end"),
+            ("param_calls_x", "function(x) note() x() end"),
+            ("zero_arg", "function() note() end"),
+        ):
+            visits = []
+            for n in (8, 16, 32, 64):
+                s = "local n = 0\nlocal function note(x) n += 1 end\nlocal mt = {" + ",".join(f"k{i}={fn_expr}" for i in range(n)) + "}\nreturn mt"
+                bc = H.compile_src(s, 1, 1)
+                vm.globals().set("__S9_VISITS", 0)
+                inst_dec(vm.create_string(bc))
+                visits.append(vm.globals().get("__S9_VISITS"))
+            self.assertEqual(visits, [3 * n for n in (8, 16, 32, 64)], f"S9 {kind} visits: {visits}")
+        for n in (8, 16, 32, 64):
+            s = (
+                "local function big(n) for i = 1, n do " + " ".join(["print(i)"] * n)
+                + " end return n end\nlocal function small(x) return x + 1 end\n"
+                + "local function user(y) return small(y) * 2 end\nprint(user(2))\n"
+                + "print(big(1))\n" * n
+            )
+            bc = H.compile_src(s, 2, 1)
+            vm.globals().set("__S10_VISITS", 0)
+            inst_dec(vm.create_string(bc))
+            self.assertLessEqual(vm.globals().get("__S10_VISITS"), 4, f"S10 n={n} rescanned")
+        # Astra S12: ref-captured local initialized from GETIMPORT must not be treated as definitely-global.
+        s12_prog = (
+            "local function f(x, k)\n\tlocal a = print\n\tlocal function change() a = k end\n"
+            "\tpcall(change)\n\treturn a(x)\nend\nlocal function k(x) return x * 2 end\nreturn f(2, k)\n"
+        )
+        repo_root = TESTS.parent
+        p_txt = (repo_root / "src/printer.luau").read_text()
+        fn_src = p_txt[p_txt.index("local function stepCallTarget("):p_txt.index("-- Check along all control-flow paths")]
+        s12_probe = vm.load_chunk(
+            (repo_root / "src/header.luau").read_text() + "\n"
+            + (repo_root / "src/bytecode.luau").read_text() + "\n"
+            + (repo_root / "src/analysis.luau").read_text() + "\n"
+            + fn_src
+            + "\nreturn function(raw)\n\tlocal c = parseChunk(raw, {})\n\tlocal f = c.protos[1]\n"
+            + "\tlocal r = computeCallTargets(c, f, f.code, f.lines, f.linedefined)\n"
+            + "\treturn r and r.param and r.param[5] == true or false\nend\n",
+            name="=s12probe",
+        )()[0]
+        for opt in (1, 2):
+            bc = H.compile_src(s12_prog, opt, 1)
+            self.assertTrue(s12_probe(vm.create_string(bc))[0], f"S12 O{opt}g1 treated ref-captured local as global")
+        # Sonnet SF4: lexically nested callback inside a recursive function must not wrap calls to its ancestor.
+        sf4_walk = """local function each(t, f)
+	for i = 1, #t do f(t[i]) end
+end
+local function walk(node, out)
+	out[#out + 1] = node.v
+	each(node.kids, function(c)
+		walk(c, out)
+	end)
+	return out
+end
+return walk
+"""
+        for g in (1, 2):
+            with self.subTest(case="SF4_lexical_ancestor", config=f"O2g{g}"):
+                ok0, exp, bc = H.run_program(sf4_walk, 2, g)
+                self.assertTrue(ok0, exp)
+                okd, text, errs = dec_plain.decompile(bc)
+                self.assertTrue(okd and errs == 0, text)
+                self.assertNotIn("(nil or walk)", text)
+                ok1, got, _ = H.run_program(text, 2, g)
+                self.assertTrue(ok1 and got == exp, got)
+
+    def test_frames_f0b_gate_contract(self):
+        import frames_f0b_gate as F0B
+        cases = [name for name, _ in H.load_cases(TESTS / "frames_f0b.luau")]
+        self.assertEqual(len(cases), 10)
+        self.assertEqual(len(set(cases)), 10)
+        # 1) Live run against checked-in bundle: all 250 gated cells pass, all 20 O2g0 cells mismatch.
+        rc, errors, _ = F0B.run_gate(BUILD, TESTS / "frames_f0b.luau")
+        self.assertEqual(rc, 0, errors)
+        self.assertEqual(errors, [])
+
+        # 2) Unit tests for the strict O2g0 contract (non-mismatch failure, unexpected pass,
+        # duplicate case names, subset count, short pass counts, duplicate summaries/mismatches).
+        sample_cases = ["CASE_A", "CASE_B"]
+        ok_out = "\n".join([
+            "FAIL [normal] CASE_A O2g0 mismatch: expected 'f' got 'use'",
+            "FAIL [normal] CASE_B O2g0 mismatch: expected 'f' got 'use'",
+            "SUMMARY [normal] pass 16/18 {'mismatch': 2, 'pass': 16}",
+            "SUMMARY [forced] pass 18/18 {'pass': 18}",
+            "FAIL [roblox] CASE_A O2g0 mismatch: expected 'f' got 'use'",
+            "FAIL [roblox] CASE_B O2g0 mismatch: expected 'f' got 'use'",
+            "SUMMARY [roblox] pass 16/18 {'mismatch': 2, 'pass': 16}",
+            "# COMPLETE",
+        ])
+        self.assertEqual(F0B.evaluate_harness_output(ok_out, sample_cases), [])
+        self.assertEqual(F0B.evaluate_harness_output(ok_out, sample_cases, expected_cases=2), [])
+
+        # Wrong distinct case count (e.g. a 2-case subset when 10 are required) MUST fail.
+        errs_count = F0B.evaluate_harness_output(ok_out, sample_cases, expected_cases=10)
+        self.assertTrue(any("expected 10 distinct cases" in e for e in errs_count), errs_count)
+
+        # Duplicate case names MUST fail even when every mode summary matches totals (Astra B4).
+        dup_out = "\n".join([
+            "FAIL [normal] CASE_A O2g0 mismatch: expected 'f' got 'use'",
+            "SUMMARY [normal] pass 17/18 {'mismatch': 1, 'pass': 17}",
+            "SUMMARY [forced] pass 18/18 {'pass': 18}",
+            "FAIL [roblox] CASE_A O2g0 mismatch: expected 'f' got 'use'",
+            "SUMMARY [roblox] pass 17/18 {'mismatch': 1, 'pass': 17}",
+            "# COMPLETE",
+        ])
+        errs_dup = F0B.evaluate_harness_output(dup_out, ["CASE_A", "CASE_A"])
+        self.assertTrue(any("duplicate case names" in e for e in errs_dup), errs_dup)
+        self.assertTrue(any("expected 16/18 pass, got 17/18" in e for e in errs_dup), errs_dup)
+
+        # Short normal/roblox pass count (missing FAIL line) MUST fail (Astra B4).
+        short_pass = ok_out.replace(
+            "SUMMARY [normal] pass 16/18 {'mismatch': 2, 'pass': 16}",
+            "SUMMARY [normal] pass 15/18 {'mismatch': 3, 'pass': 15}",
+        )
+        errs_short = F0B.evaluate_harness_output(short_pass, sample_cases)
+        self.assertTrue(any("mode normal: expected 16/18 pass, got 15/18" in e for e in errs_short), errs_short)
+
+        # Duplicate SUMMARY line or duplicate O2g0 mismatch line MUST fail (Astra B4).
+        dup_sum = ok_out + "\nSUMMARY [normal] pass 16/18 {'mismatch': 2, 'pass': 16}"
+        errs_dsum = F0B.evaluate_harness_output(dup_sum, sample_cases)
+        self.assertTrue(any("duplicate SUMMARY line for mode normal" in e for e in errs_dsum), errs_dsum)
+        dup_mm = "FAIL [normal] CASE_A O2g0 mismatch: dup\n" + ok_out
+        errs_dmm = F0B.evaluate_harness_output(dup_mm, sample_cases)
+        self.assertTrue(any("duplicate O2g0 mismatch [normal] CASE_A" in e for e in errs_dmm), errs_dmm)
+
+        # Any O2g0 non-mismatch (decomp_error, recompile, timeout, roblox_diff, ...) MUST fail.
+        bad_status = ok_out.replace(
+            "FAIL [normal] CASE_A O2g0 mismatch: expected 'f' got 'use'",
+            "FAIL [normal] CASE_A O2g0 decomp_error: crash",
+        )
+        errs_status = F0B.evaluate_harness_output(bad_status, sample_cases)
+        self.assertTrue(any("non-mismatch (decomp_error)" in e for e in errs_status), errs_status)
+
+        # Any O2g0 cell that passes MUST fail with 'promote to regress.d'.
+        o2g0_passed = ok_out.replace(
+            "FAIL [roblox] CASE_B O2g0 mismatch: expected 'f' got 'use'\n", ""
+        ).replace(
+            "SUMMARY [roblox] pass 16/18 {'mismatch': 2, 'pass': 16}",
+            "SUMMARY [roblox] pass 17/18 {'mismatch': 1, 'pass': 17}",
+        )
+        errs_promote = F0B.evaluate_harness_output(o2g0_passed, sample_cases)
+        self.assertTrue(any("promote to regress.d" in e for e in errs_promote), errs_promote)
+
+        # Any non-O2g0 failure (e.g. O2g1 or forced O2g0) MUST fail.
+        o2g1_fail = ok_out.replace(
+            "SUMMARY [normal] pass 16/18 {'mismatch': 2, 'pass': 16}",
+            "FAIL [normal] CASE_A O2g1 mismatch: bad\nSUMMARY [normal] pass 15/18 {'mismatch': 3, 'pass': 15}",
+        )
+        errs_g1 = F0B.evaluate_harness_output(o2g1_fail, sample_cases)
+        self.assertTrue(any("CASE_A O2g1 mismatch" in e for e in errs_g1), errs_g1)
+
+        # 3) Distributed gate_r1.py --summarize must reject stale frames_f0b.luau results (Astra S1).
+        with TemporaryDirectory(dir=TESTS, prefix="gate_f0b_") as tmp:
+            root = Path(tmp)
+            tag = root.name.removeprefix("gate_")
+            self.addCleanup((TESTS / f"log_gate_{tag}.txt").unlink, missing_ok=True)
+            (root / "hand_r1.luau").write_text("--== small\nreturn 1\n")
+            (root / "hand_r2.luau").write_text("")
+            (root / "regress.luau").write_text("")
+            f0b_copy = root / "frames_f0b.luau"
+            f0b_copy.write_text((TESTS / "frames_f0b.luau").read_text())
+            cmd = [
+                sys.executable, TESTS / "gate_r1.py", BUILD, tag, "--frozen", root,
+                "--fuzz1", "0", "--fuzz2", "0", "--no-robust",
+                "--skip", "suite,seeds,stress,fbcount",
+            ]
+            subprocess.run([*cmd, "--only", "frames_f0b", "--fixed", "--jobs", "1"], check=True)
+            ok_sum = subprocess.run([*cmd, "--summarize"], text=True, stdout=subprocess.PIPE)
+            self.assertEqual(ok_sum.returncode, 0, ok_sum.stdout)
+            self.assertIn("VERDICT PASS", ok_sum.stdout)
+            f0b_copy.write_text("--== tampered\nreturn 1\n")
+            stale_sum = subprocess.run([*cmd, "--summarize"], text=True, stdout=subprocess.PIPE)
+            self.assertEqual(stale_sum.returncode, 1, stale_sum.stdout)
+            self.assertIn("FAIL stale frames_f0b", stale_sum.stdout)
 
     def test_class2_source_identities(self):
         h6 = "local function h6(x) return x * 2 + 1 end\nprint(h6(1))\n"
