@@ -60,7 +60,7 @@ function Printer.new(chunk, options)
 	end
 	-- v16k fix_wx: share fix_f's trust ledger; resolve result boundaries after all functions have printed.
 	-- v16k fix-f: fixfVars = declarations with a typed initializer (index = marker id), fixfSites = `k + e` / `k * e`
-	return setmetatable({ chunk = chunk, options = options, globals = {}, errors = 0,
+	return setmetatable({ chunk = chunk, options = options, globals = {}, errors = 0, nameIds = { 0 },
 		fixfLibUnsafe = {}, singleResultSites = {}, fixfVars = {}, fixfSites = {}, tableHints = tableHints }, Printer)
 end
 
@@ -434,6 +434,37 @@ function Printer:leadingArrayPad(e, items, hpad, fctx, eligible)
 	return aux
 end
 
+-- Largest array slot written before the last list item, or nil if the
+-- prefix may rehash. Only the integer aux + 1 can force growth with
+-- hash space left; other numbers outside 1..aux are ordinary hash keys.
+function Printer.prefixArrayIndex(items, last, aux, b)
+	local cap = b == 0 and 0 or 2 ^ (b - 1)
+	local keys, nkeys, index = {}, 0, 0
+	for n = 1, last - 1 do
+		local k = not items[n].positional and items[n].k
+		if not k then
+			continue
+		elseif k.t ~= "k" or k.kind == "nil" then
+			return nil
+		elseif k.kind == "number" then
+			if not (math.abs(k.v) < math.huge) or k.v == aux + 1 then
+				return nil
+			elseif k.v >= 1 and k.v <= aux and k.v == math.floor(k.v) then
+				index = math.max(index, k.v)
+				continue
+			end
+		end
+		if not keys[k.v] then
+			keys[k.v] = true
+			nkeys += 1
+			if nkeys > cap then
+				return nil
+			end
+		end
+	end
+	return index
+end
+
 -- BT r5 (#8, 2101161): a split prefix with integer keys gets no trailing nil padding (R016: a padded slot could
 -- overwrite a keyed store), so its array part can stay smaller than the input's and a later [aux + 1] insert rehashes
 -- the input but not the printed table. Nil items placed right after the last positional item give the literal the
@@ -461,26 +492,9 @@ function Printer:splitArrayPad(e, items, predArr, hpad, fctx, eligible)
 	if not last or np + predArr >= aux or encodedHashSize(nh) ~= e.ntB then
 		return 0
 	end
-	local cap = e.ntB == 0 and 0 or 2 ^ (e.ntB - 1)
-	local keys, nkeys = {}, 0
-	for n = 1, last - 1 do
-		local it = items[n]
-		local k = not it.positional and it.k
-		if k then
-			if k.t ~= "k" or k.kind == "nil" then
-				return 0
-			elseif k.kind == "number" then
-				if not (k.v >= 1 and k.v <= np and k.v == math.floor(k.v)) then
-					return 0
-				end
-			elseif not keys[k.v] then
-				keys[k.v] = true
-				nkeys += 1
-				if nkeys > cap then
-					return 0
-				end
-			end
-		end
+	local index = Printer.prefixArrayIndex(items, last, aux, e.ntB)
+	if not index or index > np then
+		return 0
 	end
 	if self.chunk then
 		self.chunk.buAnchored = true
@@ -494,7 +508,7 @@ end
 -- completes, and Luau flushes it before the next keyed item, so `[i] = v` at its own position writes the same slots in
 -- the same order. The literal is then key-only and leadingArrayPad reserves aux before any item. That is exact only if
 -- no earlier keyed item can rehash the reserved table: each is an integer key in 1..aux (an array slot) or one of at
--- most 2^(B-1) distinct non-numeric constant keys. Returns the items and the hash padding recomputed for them.
+-- most 2^(B-1) distinct hash keys. Returns the items and the hash padding recomputed for them.
 function Printer:keyedPositionals(e, items, predArr, predHash, hpad, fctx)
 	local aux = e.ntAux or 0
 	local np, last = 0, nil
@@ -510,28 +524,8 @@ function Printer:keyedPositionals(e, items, predArr, predHash, hpad, fctx)
 	if not last or np + predArr >= aux or not e.ntB or e.ntB == 0 then
 		return nil
 	end
-	local cap = 2 ^ (e.ntB - 1)
-	local keys, nkeys, blocked = {}, 0, false
-	for n = 1, last - 1 do
-		local k = not items[n].positional and items[n].k
-		if not k then
-			continue
-		elseif k.t ~= "k" or k.kind == "nil" then
-			return nil
-		elseif k.kind == "number" then
-			if not (k.v >= 1 and k.v <= aux and k.v == math.floor(k.v)) then
-				return nil
-			end
-			blocked = blocked or k.v > np
-		elseif not keys[k.v] then
-			keys[k.v] = true
-			nkeys += 1
-			if nkeys > cap then
-				return nil
-			end
-		end
-	end
-	if not blocked then
+	local index = Printer.prefixArrayIndex(items, last, aux, e.ntB)
+	if not index or index <= np then
 		return nil
 	end
 	local out, i = table.create(#items), 0
@@ -582,21 +576,15 @@ function Printer.singleArrayField(e)
 	return nil
 end
 
--- #272: trailing positional nils write only slots np+1..ntAux, so an integer key outside
--- that range survives them. Without positional items they would also turn off indexSize (R016).
-function Printer.arrayPadHitsKey(items, ntAux)
-	local np = 0
-	for _, it in items do
-		if it.positional then
-			np += 1
-		end
-	end
+-- #272: a trailing nil can overwrite a key above np or regrow an array that
+-- an out-of-range key rehashed. Without a list it also disables indexSize (R016).
+function Printer.arrayPadHitsKey(items, np, ntAux)
 	if np == 0 then
 		return true
 	end
 	for _, it in items do
 		local k = not it.positional and it.k
-		if k and (k.t ~= "k" or (k.kind == "number" and not (k.v <= np or k.v > ntAux))) then
+		if k and (k.t ~= "k" or (k.kind == "number" and not (k.v <= np or k.v > ntAux + 1))) then
 			return true -- a dynamic key may land in the padded range; a NaN key compares false both ways
 		end
 	end
@@ -719,7 +707,6 @@ function Printer:shapeDry(stmts, fctx)
 	self.loopSelfCache = self.loopSelfCache or {}
 	self.upvalStoreCache = self.upvalStoreCache or {}
 	self.upvalArrCache = self.upvalArrCache or {}
-	self.frozenNames = self.frozenNames or {}
 	self.hasItemsCache = self.hasItemsCache or {}
 	local shadow = setmetatable(table.clone(self), Printer)
 	local ch = table.clone(self.chunk)
@@ -764,7 +751,7 @@ function Printer:shapeDry(stmts, fctx)
 			pl[k] = cv(v)
 		end
 		s2.vars, s2.list, s2.printedLocals, s2.names = vars, s2.list and list, pl, table.clone(s2.names)
-		s2.namePos, s2.namePosLen = nil, nil -- v21: the copy's own name index (Printer.frozenCount)
+		s2.namePos, s2.namePosLen, s2.nameRoots = nil, nil, nil
 	end
 	for _, c in map do
 		if c.scope and map[c.scope] then
@@ -779,6 +766,7 @@ function Printer:shapeDry(stmts, fctx)
 		printed[k] = cv(v)
 	end
 	dry.closureVars, dry.printedLocals = closureVars, printed
+	dry.closureRoot, dry.frozenBindings, dry.frozenBase = nil, nil, nil
 	if fctx.fixfUp then
 		local up = {}
 		for i, v in fctx.fixfUp do
@@ -872,26 +860,75 @@ function Printer.frozenCtx(fctx)
 	return { lazyOf = fctx, lens = lens, seq = fctx.seq or 0 }
 end
 
--- v20: a FuncCtx answering FuncCtx:isTaken / canShadow / uniqueName (for a child context) as fctx did when frozen.
--- v21 (review S1): nothing is copied. Its counts are looked up in the frozen scope prefixes (Printer.frozenCount), its
--- closure variables read through to fctx's (those bound by the frozen sequence), and Printer.dryIsTaken memoizes its
--- whole-chain answers (takenMemo: it and its ancestors no longer change)
+-- A scope's outer prefix is fixed for its lifetime. Share each version
+-- among sibling snapshots, even when they are thawed out of print order.
+function Printer.frozenNameRoot(fctx, lens)
+	local ids = fctx.printer.nameIds
+	local root = fctx.frozenBase
+	if not root then
+		root = fctx.parent and fctx.parent.frozenRoot or EMPTY_LIST
+		for name in fctx:upNameSet() do
+			root = FuncCtx.addName(ids, root, name)
+		end
+		fctx.frozenBase = root
+	end
+	for _, l in lens do
+		local sc, len = l[1], l[2]
+		local roots = sc.nameRoots
+		if not roots then
+			roots = { [0] = root }
+			sc.nameRoots = roots
+		end
+		for k = #roots + 1, len do
+			roots[k] = FuncCtx.addName(ids, roots[k - 1], sc.names[k])
+		end
+		root = roots[len]
+	end
+	return root
+end
+
+-- closureVars is keyed by definition pc, not declaration order. Index
+-- the final bindings once and select precisely those visible at seq.
+function Printer.frozenClosureRoot(fctx, seq)
+	local bindings = fctx.frozenBindings
+	if not bindings then
+		local root = fctx.parent and fctx.parent:closureIndex() or EMPTY_LIST
+		bindings = { [0] = { root = root } }
+		for _, v in fctx.closureVars do
+			table.insert(bindings, { seq = v.declSeq or 0, name = v.name })
+		end
+		table.sort(bindings, function(a, b) return a.seq < b.seq end)
+		for k = 1, #bindings do
+			local binding = bindings[k]
+			root = FuncCtx.addName(fctx.printer.nameIds, root, binding.name)
+			binding.root = root
+		end
+		fctx.frozenBindings = bindings
+	end
+	local lo, hi = 0, #bindings
+	while lo < hi do
+		local mid = (lo + hi + 1) // 2
+		if bindings[mid].seq <= seq then
+			lo = mid
+		else
+			hi = mid - 1
+		end
+	end
+	return bindings[lo].root
+end
+
 function Printer.thawCtx(fz)
 	if not fz or not fz.lazyOf then
 		return fz
 	end
 	local fctx = fz.lazyOf
 	local lens, src, seq = fz.lens, fctx.closureVars, fz.seq
-	local any = fctx.printer.frozenNames
-	for _, l in lens do
-		Printer.indexScope(l[1], any)
-	end
-	for _, u in fctx.upNames do
-		any[u] = true
-	end
+	local root = Printer.frozenNameRoot(fctx, lens)
 	local counts = setmetatable({}, { __index = function(t, name)
 		local n = Printer.frozenCount(lens, name)
-		t[name] = n
+		if n > 0 then
+			t[name] = n
+		end
 		return n
 	end })
 	local function bound(v)
@@ -915,11 +952,12 @@ function Printer.thawCtx(fz)
 	-- the first live (not thawed) context above the frozen chain
 	local up = fctx.parent
 	local liveParent = up
-	if up and up.takenMemo then
+	if up and up.frozenRoot then
 		liveParent = up.liveParent
 	end
 	return setmetatable({ p = fctx.p, printer = fctx.printer, counts = counts, upNames = fctx.upNames, upSet = fctx.upSet,
-		closureVars = closureVars, scopes = {}, parent = up, takenMemo = {}, liveParent = liveParent }, FuncCtx)
+		closureVars = closureVars, closureRoot = Printer.frozenClosureRoot(fctx, seq), scopes = {}, parent = up,
+		frozenRoot = root, liveParent = liveParent }, FuncCtx)
 end
 
 -- v21 (review S1): how many times name is declared in the frozen scope prefixes lens ({ scope, length }). A dry run's
@@ -945,9 +983,8 @@ function Printer.frozenCount(lens, name)
 	return n
 end
 
--- v21: scope sc's name positions (name -> ascending positions in sc.names), extended to its current names, each also
--- entered in the set any (every name a frozen snapshot may hold)
-function Printer.indexScope(sc, any)
+-- v21: scope sc's name positions (name -> ascending positions in sc.names), extended to its current names.
+function Printer.indexScope(sc)
 	local pos = sc.namePos
 	if not pos then
 		pos = {}
@@ -962,77 +999,9 @@ function Printer.indexScope(sc, any)
 			pos[nm] = at
 		end
 		table.insert(at, k)
-		if any then
-			any[nm] = true
-		end
 	end
 	sc.namePosLen = #names
 	return pos
-end
-
--- v21 (review S1): FuncCtx:isTaken for a dry run's contexts below a thawed snapshot: the same answer, but the
--- snapshots' (immutable) chains are each looked up once per name
-function Printer.dryIsTaken(c, name)
-	if name == "_" then
-		return false
-	end
-	-- the checks that do not depend on any context (a reserved or global name)
-	if FuncCtx.isTaken({ counts = EMPTY_LIST, upNames = EMPTY_LIST, upSet = EMPTY_LIST, printer = c.printer }, name) then
-		return true
-	end
-	local x = c
-	while x and not x.takenMemo do
-		if Printer.frameTaken(x, name) then
-			return true
-		end
-		x = x.parent
-	end
-	if not x then
-		return false
-	end
-	if not c.printer.frozenNames[name] then
-		-- no frozen snapshot holds it: past them (one link), the live enclosing contexts
-		local lp = x.liveParent
-		return lp ~= nil and FuncCtx.isTaken(lp, name)
-	end
-	local path, taken = {}, nil
-	while x do
-		if not x.takenMemo then
-			taken = FuncCtx.isTaken(x, name) -- a live enclosing context
-			break
-		end
-		taken = x.takenMemo[name]
-		if taken ~= nil then
-			break
-		end
-		table.insert(path, x)
-		if Printer.frameTaken(x, name) then
-			taken = true
-			break
-		end
-		x = x.parent
-	end
-	taken = taken == true
-	for _, y in path do
-		y.takenMemo[name] = taken
-	end
-	return taken
-end
-
--- v21: FuncCtx:isTaken's lookup in context c alone
-function Printer.frameTaken(c, name)
-	if (c.counts[name] or 0) > 0 then
-		return true
-	end
-	local set = c.upSet
-	if not set then
-		set = {}
-		for _, u in c.upNames do
-			set[u] = true
-		end
-		c.upSet = set
-	end
-	return set[name] == true
 end
 
 -- v18: the exact binding record (Printer:shapeDry) of closure occurrence e's body, given the record rec of the function
@@ -1497,19 +1466,22 @@ end
 -- v19: may a loop index around closure occurrences of this function body (its own loops at, or an enclosing
 -- function's captured loop index) be named `self`?
 function Printer.rootSelfLoop(p, at, fctx, cache)
-	local l = at
-	while l do
-		if Printer.anySelfLocvar(p, l.reg, cache) then
-			return true
+	if at then
+		if at.rootSelf == nil then
+			at.rootSelf = Printer.anySelfLocvar(p, at.reg, cache) or Printer.rootSelfLoop(p, at.prev, fctx, cache)
 		end
-		l = l.prev
+		return at.rootSelf
 	end
-	for i in fctx.upLoopBound or EMPTY_LIST do
-		if fctx.upNames[i] == "self" then
-			return true
+	if cache.upLoopSelf == nil then
+		cache.upLoopSelf = false
+		for i in fctx.upLoopBound or EMPTY_LIST do
+			if fctx.upNames[i] == "self" then
+				cache.upLoopSelf = true
+				break
+			end
 		end
 	end
-	return false
+	return cache.upLoopSelf
 end
 
 function Printer.shapeLoopReg(loops, r)
@@ -1728,20 +1700,50 @@ function Printer:shapeUpvalResolve(c, ups, env, visited, onStore, onArr, budget,
 	return unknown or budget[1] < 0
 end
 
+function Printer.eventsFor(eventsAt, m, x)
+	local evs = eventsAt[m]
+	if not evs then
+		evs = Printer.shapeStmtEvents(x, {}, {}, false)
+		eventsAt[m] = evs
+	end
+	return evs
+end
+
+-- Both the method identity gate and the nested walk use this occurrence's
+-- index. Keep it on the per-render event, never on the shared closure.
+function Printer.captureRegs(ev, p, at, fctx, eventsAt)
+	if not ev.capsByReg then
+		local byReg = {}
+		ev.selfCap = false
+		for ci, cap in ev.c.caps do
+			if cap.kind == "reg" then
+				byReg[cap.r] = byReg[cap.r] or {}
+				table.insert(byReg[cap.r], ci)
+				if Printer.anySelfLocvar(p, cap.r, eventsAt) and Printer.shapeLoopReg(at, cap.r) then
+					ev.selfCap = true
+				end
+			elseif cap.kind == "up" and fctx.upLoopBound and fctx.upLoopBound[cap.i] and fctx.upNames[cap.i] == "self" then
+				ev.selfCap = true
+			end
+		end
+		ev.capsByReg = byReg
+	end
+	return ev.capsByReg
+end
+
 -- v17.1 D1: TableShape's nested events of flat statement x (index m) for the empty sized literal in register r:
 -- closures capturing r (their nested stores through the upvalue, Printer:shapeUpvalResolve) and an inlined call's
 -- statements storing into r, in visit order. New identifier keys go to onNew, array stores to onArr. loops: the
--- numeric loops around x ({ reg, bound }, innermost last). Returns true when the prediction is unknown: another
+-- numeric loops around x ({ reg, bound, prev }, innermost first). Returns true when the prediction is unknown: another
 -- write of r in an inlined call, a binding the exact record does not know, or the work budget is spent. An inlined
 -- call's store with a non-string key goes to onDirectArr (v18; it prints in place, like a direct store). occ(c, u) registers closure
 -- occurrence c's upvalue u (its marks: Printer.shapeOcc). ident: the exact bindings (Printer:shapeDry) when known: only
 -- captures and stores of that printed local count; an unrecorded or ambiguous one is unknown.
 function Printer.shapeNestedEvents(self, p, x, m, r, eventsAt, keyStores, namedKeys, visited, occ, budget, onNew,
 	onArr, loops, ident, selfName, owner, getIdent, fctx, onDirectArr)
-	local evs = eventsAt[m]
-	if not evs then
-		evs = Printer.shapeStmtEvents(x, {}, {}, false)
-		eventsAt[m] = evs
+	local evs = Printer.eventsFor(eventsAt, m, x)
+	if #evs == 0 then
+		return false
 	end
 	local unknown = false
 	local function onStore(rec)
@@ -1757,35 +1759,16 @@ function Printer.shapeNestedEvents(self, p, x, m, r, eventsAt, keyStores, namedK
 	if budget[1] < 0 then
 		return true
 	end
-	local inner = nil -- numeric loops of inlined statements around the current event ({ reg, bound, prev })
-	for k = 1, #(loops or EMPTY_LIST) do
-		inner = { reg = loops[k].reg, bound = loops[k].bound, prev = inner }
-	end
+	local inner = loops
 	for _, ev in evs do
 		if ev.k == "enter" then
-			inner = { reg = ev.st.reg, bound = Printer.shapeLoopBound(ev.st), prev = inner }
+			ev.loop = ev.loop or { reg = ev.st.reg, bound = Printer.shapeLoopBound(ev.st), prev = inner }
+			inner = ev.loop
 		elseif ev.k == "leave" then
 			inner = inner and inner.prev
 		elseif ev.k == "closure" then
 			local node, at = ev.c, inner
-			-- v21 (review S2): this occurrence's captures indexed once (every table's walk visits it): the capture
-			-- indexes of each register, and whether one is a loop index that may be printed `self`
-			local byReg = ev.capsByReg
-			if not byReg then
-				byReg = {}
-				ev.selfCap = false
-				for ci, c2 in node.caps do
-					if c2.kind == "reg" then
-						byReg[c2.r] = byReg[c2.r] or {}
-						table.insert(byReg[c2.r], ci)
-					end
-					if (c2.kind == "reg" and Printer.shapeLoopReg(at, c2.r) and Printer.anySelfLocvar(p, c2.r, eventsAt))
-						or (c2.kind == "up" and fctx.upLoopBound and fctx.upLoopBound[c2.i] and fctx.upNames[c2.i] == "self") then
-						ev.selfCap = true
-					end
-				end
-				ev.capsByReg = byReg
-			end
+			local byReg = Printer.captureRegs(ev, p, at, fctx, eventsAt)
 			-- v17 (review B4): a loop index printed `self` may be renamed by Printer:selfAliases: the exact record decides
 			if ident == nil and getIdent and ev.selfCap then
 				ident = getIdent()
@@ -2004,7 +1987,7 @@ function Printer.shapeLoopBound(s)
 	return nil
 end
 
--- #272: map each statement to the numeric loops around it (innermost last). Statements
+-- #272: map each statement to the shared numeric loop chain around it (innermost first). Statements
 -- outside every loop have no entry.
 -- v17 (review B5): the numeric loops around flat entry x (a repeat's condition entry: those around its repeat)
 function Printer.loopsAt(shapeLoops, x)
@@ -2020,8 +2003,7 @@ function Printer.shapeLoopsOf(stmts)
 				loopsOf[st] = loops
 			end
 			if st.t == "fornum" then
-				inner = loops and table.clone(loops) or {}
-				table.insert(inner, { reg = st.reg, bound = Printer.shapeLoopBound(st) })
+				inner = { reg = st.reg, bound = Printer.shapeLoopBound(st), prev = loops }
 			end
 			for _, k in { "thenB", "elseB", "body" } do
 				if type(st[k]) == "table" then
@@ -2058,19 +2040,12 @@ function Printer.shapeArrayStore(key, loops, arr, tg, events, upLoopBound)
 		end
 		return arr
 	end
-	for i = #loops, 1, -1 do
-		local loop = loops[i]
-		if key.t == "reg" and loop.reg == key.r then
-			if loop.bound then
-				if events then
-					table.insert(events, { bound = loop.bound, tg = tg })
-				end
-				if arr == 0 then
-					arr = loop.bound
-				end
-			end
-			return arr
+	local bound = key.t == "reg" and Printer.shapeLoopReg(loops, key.r)
+	if bound then
+		if events then
+			table.insert(events, { bound = bound, tg = tg })
 		end
+		return arr == 0 and bound or arr
 	end
 	return arr
 end
@@ -2403,7 +2378,12 @@ function Printer:constructorLayout(e, fctx, items)
 	-- padded slots (#272, Printer.arrayPadHitsKey)
 	local intKeys, dynKeys, seedAt, recordAt, recordsOnly = false, false, nil, nil, #items > 0
 	local indexCount, predictsArray, indexedStore = 0, #items > 0, false
+	local np, multret = 0, false
 	for n, it in items do
+		if it.positional then
+			np += 1
+			multret = multret or it.v.multret
+		end
 		if not it.positional and not seedAt and Printer.scalarCtorKey(it.k) then
 			seedAt = n
 		end
@@ -2465,17 +2445,9 @@ function Printer:constructorLayout(e, fctx, items)
 	-- retain the predecessor's empty-literal layout. Reads, captures, branches and
 	-- calls (including dynamic/reassigned callees) cannot use the no-padding path (R12-R15).
 	local legacyPad = #e.items == 0 and not seedKey
-	-- #254 (2107969): a positional-only split prefix without a seed key must still reserve the input's hash size;
-	-- with B 0 a later named store rehashed the array part away, and SETLIST growth then kept that order. Leading
-	-- `[1] = nil` fields count toward NEWTABLE's hash size but write array slot 1 (aux >= 1), so unlike `_ = nil`
-	-- they occupy no hash node; the positional items then overwrite slot 1.
-	local positionalPad = not seedKey and #items > 0
-	for _, it in items do
-		if not it.positional or it.v.multret then
-			positionalPad = false
-			break
-		end
-	end
+	-- A dynamic-only prefix can reserve hash space too: leadingArrayPad
+	-- supplies the list even when no real positional item survived the cut.
+	local arrayReserve = e.ntAux and e.ntAux > 0 and (np > 0 or dynKeys)
 	-- v16k read2: Luau predicts later stores only for an empty printed initializer (AU).
 	-- Keep the metadata for assign's empty-literal replay, but not a nonempty literal.
 	-- v16k read2 BT: only a proven empty local declaration may credit prediction for a seed (R19).
@@ -2499,19 +2471,9 @@ function Printer:constructorLayout(e, fctx, items)
 		end
 	end
 	-- #254: a dynamic key may land in the padded slots too.
-	if e.ntAux and e.ntAux > 0 and not ((intKeys or dynKeys) and Printer.arrayPadHitsKey(items, e.ntAux)) then
-		local np, multret = 0, false
-		for _, it in items do
-			if it.positional then
-				np += 1
-				if it.v.multret then
-					multret = true
-				end
-			end
-		end
-		if not multret and np + predArr < e.ntAux then
-			pad = e.ntAux - np
-		end
+	if e.ntAux and not multret and np + predArr < e.ntAux
+		and not ((intKeys or dynKeys) and Printer.arrayPadHitsKey(items, np, e.ntAux)) then
+		pad = e.ntAux - np
 	end
 	-- v16k read2: array padding makes the emitted literal nonempty too; Luau then predicts neither part (AU, #272).
 	if pad > 0 then
@@ -2519,7 +2481,7 @@ function Printer:constructorLayout(e, fctx, items)
 	end
 	local hpad = 0
 	-- v16k read2: intKeys restricts positional nils, not hash padding with a repeated key (R8).
-	if e.ntB and e.ntB > 0 and (seedKey or legacyPad or positionalPad) then
+	if e.ntB and e.ntB > 0 and (seedKey or legacyPad or arrayReserve) then
 		local nh = 0
 		for _, it in items do
 			if not it.positional then
@@ -2548,10 +2510,6 @@ function Printer:constructorLayout(e, fctx, items)
 		if hpad > limit then
 			hpad = 0
 		end
-	end
-	-- v16k fix_62127 (BU2): padding reproduces the input's sizes at every O level (input-anchored)
-	if (pad > 0 or hpad > 0) and self.chunk then
-		self.chunk.buAnchored = true
 	end
 	-- v16k read2 BT: an existing bracketed reservation already disables indexSize.
 	if hpad > 0 and not recordsOnly then
@@ -2605,12 +2563,25 @@ function Printer:constructorLayout(e, fctx, items)
 			items, hpad = keyed, keyedHpad
 		end
 	end
-	local out = table.create(positionalPad and hpad or 0, "[1] = nil")
 	-- #254: a dynamic key also suppresses trailing nils; leading and split nils are written before it.
 	local keyedPad = (intKeys or dynKeys) and pad == 0 and not arrayField
-	Printer.appendNils(out, self:leadingArrayPad(e, items, hpad, fctx, keyedPad))
+	local leading = self:leadingArrayPad(e, items, hpad, fctx, keyedPad)
 	local splitPad, splitPadAt = self:splitArrayPad(e, items, predArr, hpad, fctx, keyedPad)
-	return items, out, splitPad, splitPadAt, hpad, seedKey, seedAt, arrayField, bracket, pad, legacyPad, positionalPad
+	-- Keep a real seed at its original insertion point. Without one, [1]
+	-- counts toward B but writes nil into the already allocated array slot.
+	local out = {}
+	if hpad > 0 and not seedKey and (pad > 0 or leading > 0 or (np > 0 and arrayReserve)) then
+		out = table.create(hpad, "[1] = nil")
+		hpad = 0
+	elseif not seedKey and not legacyPad then
+		hpad = 0 -- the size cap refused the leading list
+	end
+	-- Anchor only reservations that survive the size and layout checks.
+	if (pad > 0 or hpad > 0 or #out > 0) and self.chunk then
+		self.chunk.buAnchored = true
+	end
+	Printer.appendNils(out, leading)
+	return items, out, splitPad, splitPadAt, hpad, seedKey, seedAt, arrayField, bracket, pad, legacyPad
 end
 
 function Printer:expr(e, fctx, ctxPrec, foldChain)
@@ -2911,7 +2882,7 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 		end
 		local input = if e.templateKeys or (e.ntAux and e.ntAux > 0 and not self.chunk.btTargetOnly)
 			then self:constructorItems(e) else e.items
-		local items, out, splitPad, splitPadAt, hpad, seedKey, seedAt, arrayField, bracket, pad, legacyPad, positionalPad =
+		local items, out, splitPad, splitPadAt, hpad, seedKey, seedAt, arrayField, bracket, pad, legacyPad =
 			self:constructorLayout(e, fctx, input)
 		if not items then return "{}" end
 		-- v16k perf_c1 (AY): inside a speculative render the items are rendered once, at fctx.indent + 1
@@ -2964,7 +2935,7 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 			for _ = 1, hpad do
 				table.insert(out, "_ = nil")
 			end
-		elseif hpad > 0 and not seedAt and not positionalPad then
+		elseif hpad > 0 and not seedAt then
 			-- v16k read2: an empty/dynamic-only prefix inserts its first unconditional store's key last (R5).
 			reserveKey()
 		end
@@ -3385,9 +3356,6 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 		end
 	end
 	local child = FuncCtx.new(self, p, fctx, upNames)
-	if self.dryRec then
-		child.isTaken = Printer.dryIsTaken -- v21 (review S1): memoized lookups through frozen ancestors
-	end
 	child.fixfUp = upVars -- v16k fix-f
 	-- v17.1 D1 (review B4): this occurrence's bracketed nested stores, and those of the occurrences around it
 	child.upMarks = Printer.childUpMarks(fctx, e)
@@ -3623,12 +3591,18 @@ function Printer:shapePrepass(p, fctx, stmts, onlyItems)
 					end
 				end
 			end
-			local incomplete = unsized and (captured[r] or (p.bufferedStores and p.bufferedStores[r])
+			local nested = captured[r] or (p.bufferedStores and p.bufferedStores[r])
+			local incomplete = unsized and (nested
 				or n + 400 < #flat or (uncertainStore[r] or 0) > n)
 			-- v16k read2 BT: natural splits need every later store, not a truncated prediction window (R19).
 			-- v17.1 D1: TableShape visits nested functions (closures capturing r) and inlined calls' statements in
 			-- place; only a captured or buffered register has any (no nested work for the others)
-			local scanNested = keyStores and (captured[r] or (p.bufferedStores and p.bufferedStores[r]))
+			local scanNested = keyStores and nested
+			-- Replaying a named prefix as {} would enable prediction from
+			-- nested stores that the items-only pass cannot resolve.
+			if sized and #tv.items > 0 and nested then
+				unmodeled = true
+			end
 			local visited, path = {}, {}
 			local function occ(node, u)
 				path[node] = path[node] or {}
@@ -3655,12 +3629,7 @@ function Printer:shapePrepass(p, fctx, stmts, onlyItems)
 			-- v18 (review B2): a buffered (inlined) store with a non-string key, in visit order (inner: its loops as a
 			-- { reg, bound, prev } list)
 			local function onDirectArr(key, inner, tg)
-				local list = {}
-				while inner do
-					table.insert(list, 1, { reg = inner.reg, bound = inner.bound })
-					inner = inner.prev
-				end
-				shapeArr = Printer.shapeArrayStore(key, list, shapeArr, tg, events, fctx.upLoopBound)
+				shapeArr = Printer.shapeArrayStore(key, inner, shapeArr, tg, events, fctx.upLoopBound)
 				if not (key.t == "k" and key.kind == "number" and key.v >= 1 and key.v % 1 == 0) then
 					extra = true
 				end
@@ -3728,11 +3697,9 @@ function Printer:shapePrepass(p, fctx, stmts, onlyItems)
 				-- (Printer:selfAliases): only the exact record tells which printed local it stores into
 				if scanNested and ident == nil and x.t == "assign" and #x.targets == 1 and x.targets[1].t ~= "reg"
 					and #x.values == 1 and x.values[1].t == "closure" and x.values[1].caps then
-					for _, cap in x.values[1].caps do
-						if cap.kind == "reg" and cap.r == r then
-							identity()
-							break
-						end
+					local ev = Printer.eventsFor(eventsAt, m, x)[1]
+					if Printer.captureRegs(ev, p, Printer.loopsAt(shapeLoops, x), fctx, eventsAt)[r] then
+						identity()
 					end
 				end
 				-- v17.1 D1: a loop header's expressions run before it binds its locals
@@ -3774,12 +3741,12 @@ function Printer:shapePrepass(p, fctx, stmts, onlyItems)
 						end
 						local loops = Printer.loopsAt(shapeLoops, x)
 						if loops or key.t == "k" or (key.t == "upval" and fctx.upLoopBound) then
-							shapeArr = Printer.shapeArrayStore(key, loops or EMPTY_LIST, shapeArr, tg, events, fctx.upLoopBound)
+							shapeArr = Printer.shapeArrayStore(key, loops, shapeArr, tg, events, fctx.upLoopBound)
 						end
 						-- v17.1 D1: a store an earlier table's walk bracketed (the printed local is reassigned, and
 						-- TableShape credits its stores to the declaration) is no identifier store for this table
 						-- v17 (review B1): a claimed reassignment counts its own stores for its independent layout
-						if key.t == "k" and key.kind == "string" and isIdent(key.v) and (not tg.shapeBracket or not owner) then
+						if key.t == "k" and key.kind == "string" and isIdent(key.v) and (onlyItems or not tg.shapeBracket or not owner) then
 							if keyStores then -- #272: the identifier stores of an empty sized literal
 								keyStores[key.v] = keyStores[key.v] or {}
 								table.insert(keyStores[key.v], { tg = tg, x = x, ti = ti })

@@ -5017,14 +5017,18 @@ print(#t,rawlen(t))
 -- v21 (review N1): `self[(1)] = 3` predicts an array slot: no prefix replay, the callback loop stays `self`.
 local t={}
 print(#t)
+rawset(t,2,true)
+t.tag=1
 local function mid(...)
  local self={}
  self.cb=function()
   for self=1,2 do
    print(self)
+   local idx=self
    local o={}
-   function o:put() t[self]=1 end
+   function o:put() t[idx]=1 end
    print(type(o))
+   o:put()
   end
  end
  if missing then self.b=1 self.c=2 self[(1)]=3 end
@@ -5032,6 +5036,107 @@ local function mid(...)
 end
 print(type(mid))
 print(#t,rawlen(t))
+local obj=mid()
+rawset(obj,2,true)
+print(#obj,rawlen(obj))
+obj.cb()
+for k,v in pairs(t) do print(k,v) end
+print(#t,rawlen(t))
+
+--== R272V_v22_lifted_multitarget_upval
+local a = {}
+local b = {}
+rawset(a, 2, true)
+rawset(b, 2, true)
+local function f(g)
+    a[2], b[1] = g()
+end
+print(#a, rawlen(a), #b, rawlen(b))
+f(function() return 1, 2 end)
+print(a[2], b[1], #a, rawlen(a), #b, rawlen(b))
+
+--== R272V_v22_sibling_wrapper_names
+local self = {}
+rawset(self, 2, true)
+self.tag = 1
+local outer = self
+local function left()
+    local function f1()
+        local function f2()
+            local o = {}
+            function o:put() outer[1] = 1 end
+            return o
+        end
+        return f2()
+    end
+    return f1()
+end
+local function right()
+    local function f1()
+        local function f2()
+            local o = {}
+            function o:put() outer[2] = 2 end
+            return o
+        end
+        return f2()
+    end
+    return f1()
+end
+print(#self, rawlen(self))
+left():put()
+right():put()
+print(#self, rawlen(self), self[1], self[2])
+
+--== R272V_v22_direct_method_captures
+local a = {}
+local b = {}
+local c = {}
+print(#a, #b, #c)
+rawset(a, 2, true)
+rawset(b, 2, true)
+rawset(c, 2, true)
+a.kind = 1
+b.kind = 2
+c.kind = 3
+local o = {}
+function o:put()
+    a[1] = 1
+    b[1] = 1
+    c[1] = 1
+    a.level = 1
+    b.level = 2
+    c.level = 3
+    a.h = 4
+    b.h = 5
+    c.h = 6
+end
+o:put()
+for _, t in {a, b, c} do
+    print(#t, rawlen(t))
+    for k, v in pairs(t) do print(k, v) end
+end
+
+--== R272V_v22_nested_loop_captures
+local x = {}
+local y = {}
+local z = {}
+rawset(x, 2, true)
+rawset(y, 2, true)
+rawset(z, 2, true)
+local out = {}
+for a = 1, 2 do
+    for b = 1, 2 do
+        for c = 1, 2 do
+            out[#out + 1] = function() x[a] = b y[b] = c z[c] = a end
+        end
+    end
+end
+print(#x, #y, #z)
+for _, put in out do put() end
+for _, t in {x, y, z} do
+    print(#t, rawlen(t))
+    for k, v in pairs(t) do print(k, v) end
+end
 
 --== R272V_v18_AV13_B3a_popped_if_scope
 -- Forced fails O1g0-O2g2 on v16j, cc178a9 and this fix alike: register-reassigned table, no size prediction (#14).
