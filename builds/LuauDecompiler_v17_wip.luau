@@ -14443,11 +14443,14 @@ end
 
 -- Lazily resolve upvalue `(q, u)` to exact local-function proto ID(s) even when the enclosing
 -- register was shared with an earlier scratch value (Astra B13) or reassigned across multiple
--- closures (Sonnet v7 Informational). Uses `chunk.upFunc` first for the fast immutable path; on
--- miss, lazily indexes closure creators once per chunk and walks up to depth 8. Returns:
---   pid >= 0  : exact single local-function proto ID (no other non-dead closure def on `r`)
---   table     : dynamic proto set `{ [pid] = true, ... }` (genuinely reassigned/mutated local)
---   -2        : unresolved (e.g. multiple creation sites, non-local value, or > 16 protos)
+-- closures (Astra B14/B15, Sonnet v7 Info). Uses `chunk.upFunc` first for the fast immutable path;
+-- on miss, lazily indexes closure creators once per chunk, merges all feasible DAG creation sites
+-- (B14) with depth/cycle non-poisoning (`upvalInProg`), and scopes REF captures strictly to the
+-- cell's live lifetime (reaching def at `createPc` + open forward writes before `CLOSEUPVALS`).
+-- Returns:
+--   pid >= 0  : exact single local-function proto ID (no other live closure def on `r`)
+--   table     : uncapped exact dynamic proto set `{ [pid] = true, ... }` (optional `-2` key)
+--   -2        : unresolved (non-local value, depth limit, or cycle)
 local function buildUpvalCreators(chunk)
 	local creators = {}
 	for id = 0, #chunk.protos do
@@ -14542,61 +14545,243 @@ local function buildBasicBlocks(q, code)
 	return blockAt
 end
 
+-- Min-PC binary heap helpers so forward DAG CFG worklists process blocks in topological PC order
+-- (evaluating high-fan-in `elseif` merge blocks ONCE after all branches merge, Astra S33).
+local function pcHeapPush(h, v)
+	local i = #h + 1
+	h[i] = v
+	while i > 1 do
+		local p = i // 2
+		if h[p] <= h[i] then
+			break
+		end
+		h[p], h[i] = h[i], h[p]
+		i = p
+	end
+end
+
+local function pcHeapPop(h)
+	local top = h[1]
+	local n = #h
+	local last = h[n]
+	h[n] = nil
+	if n > 1 then
+		local i = 1
+		local half = (n - 1) // 2
+		while i <= half do
+			local c = i * 2
+			if c + 1 < n and h[c + 1] < h[c] then
+				c += 1
+			end
+			if last <= h[c] then
+				break
+			end
+			h[i] = h[c]
+			i = c
+		end
+		h[i] = last
+	end
+	return top
+end
+
+-- Compact 4-level immutable 16-way persistent integer-set trie for keys `k >= -2` (`ek = k + 2`).
+-- Gives O(1) membership, O(1) single-element insert (at most 4 tiny <=16-slot nodes cloned, even
+-- for 32,000 protos), O(delta) union via pointer-equality subtree short-circuiting, and O(N) total
+-- collection/summarization across growing chains of sets (Astra S32/S33, Sonnet v9 SF1 R1/R5/R7).
+local function ptSingleton(k)
+	local ek = k + 2
+	local s3 = bit32.band(ek, 15)
+	local s2 = bit32.band(bit32.rshift(ek, 4), 15)
+	local s1 = bit32.band(bit32.rshift(ek, 8), 15)
+	local s0 = ek // 4096
+	return { [s0] = { [s1] = { [s2] = { [s3] = k } } } }
+end
+
+local function ptHas(t, k)
+	if not t then
+		return false
+	end
+	local ek = k + 2
+	local n1 = t[ek // 4096]
+	if not n1 then
+		return false
+	end
+	local n2 = n1[bit32.band(bit32.rshift(ek, 8), 15)]
+	if not n2 then
+		return false
+	end
+	local n3 = n2[bit32.band(bit32.rshift(ek, 4), 15)]
+	return n3 ~= nil and n3[bit32.band(ek, 15)] ~= nil
+end
+
+local function ptAdd(t, k)
+	if not t then
+		return ptSingleton(k), true
+	end
+	local ek = k + 2
+	local s0 = ek // 4096
+	local s1 = bit32.band(bit32.rshift(ek, 8), 15)
+	local s2 = bit32.band(bit32.rshift(ek, 4), 15)
+	local s3 = bit32.band(ek, 15)
+	local n1 = t[s0]
+	local n2 = n1 and n1[s1]
+	local n3 = n2 and n2[s2]
+	if n3 and n3[s3] ~= nil then
+		return t, false
+	end
+	local c3 = n3 and table.clone(n3) or {}
+	c3[s3] = k
+	local c2 = n2 and table.clone(n2) or {}
+	c2[s2] = c3
+	local c1 = n1 and table.clone(n1) or {}
+	c1[s1] = c2
+	local c0 = table.clone(t)
+	c0[s0] = c1
+	return c0, true
+end
+
+local function ptUnionLvl(a, b, lvl)
+	if a == b or b == nil then
+		return a, false
+	elseif a == nil then
+		return b, true
+	elseif lvl == 3 then
+		local u = nil
+		for s, k in b do
+			if a[s] == nil then
+				if not u then
+					u = table.clone(a)
+				end
+				u[s] = k
+			end
+		end
+		if u then
+			return u, true
+		end
+		return a, false
+	end
+	local u = nil
+	for s, bc in b do
+		local mc, grew = ptUnionLvl(a[s], bc, lvl + 1)
+		if grew then
+			if not u then
+				u = table.clone(a)
+			end
+			u[s] = mc
+		end
+	end
+	if u then
+		return u, true
+	end
+	return a, false
+end
+
+local function ptCollectToSet(node, lvl, dst)
+	if lvl == 3 then
+		for _, k in node do
+			dst[k] = true
+		end
+		return
+	end
+	for _, ch in node do
+		ptCollectToSet(ch, lvl + 1, dst)
+	end
+end
+
+local function ptRecordLine(node, lvl, seen, out, ln)
+	if seen[node] then
+		return
+	end
+	seen[node] = true
+	if lvl == 3 then
+		for _, k in node do
+			if k == -2 then
+				local u = out.upval
+				if not u then
+					u = {}
+					out.upval = u
+				end
+				u[ln] = true
+			elseif k >= 0 then
+				local dof = out.dynOf
+				if not dof then
+					dof = {}
+					out.dynOf = dof
+				end
+				local row = dof[ln]
+				if not row then
+					row = {}
+					dof[ln] = row
+				end
+				row[k] = true
+			end
+		end
+		return
+	end
+	for _, ch in node do
+		ptRecordLine(ch, lvl + 1, seen, out, ln)
+	end
+end
+
 -- Lattice helpers for `computeCallTargets` and `resolveUpvalTarget` (module scope, 0 NEWCLOSURE delta).
 -- Monotone finite-height lattice per register (bounded by `#chunk.protos` — no wildcard overflow!):
---   nil < {-1, pid >= 0, -2} < DYN_TABLE(subset of {-2, pids}) < -3
+--   nil < {-1, pid >= 0, -2} < DYN_TRIE(subset of {-2, pids}) < -3
 -- where:
 --   nil   : uninitialized
 --   -1    : explicit non-local-function (GETIMPORT, GETGLOBAL, NAMECALL, GETTABLE*, literals,
 --           or CALL of a `-1` builtin like `coroutine.wrap` / `select`)
 --   >= 0  : exact single-def immutable local-function proto ID (incomparable with `-1`;
---           `join(-1, pid)` produces the dynamic singleton `{ [pid] = true }`, Astra S31)
+--           `join(-1, pid)` produces the dynamic singleton `ptSingleton(pid)`, Astra S31)
 --   -2    : unresolved GETUPVAL (multi-line only; suppressed on sameLine)
---   table : exact dynamic set of concrete proto IDs (and optional `-2`) flowing via reassigned
---           local MOVE, CFG join, AND/OR, local-fn CALL return, or mutated upvalue (licenses ONLY
---           callees in the set on sameLine — Opus v7/v8 blockers, Astra S19/S31, Sonnet v7 S1)
+--   table : immutable 16-way persistent trie of concrete proto IDs (and optional `-2`) flowing via
+--           reassigned local MOVE, CFG join, AND/OR, local-fn CALL return, or mutated upvalue
+--           (licenses ONLY callees in the set on sameLine — Opus v7/v8, Astra S19/S31/S33, Sonnet SF1)
 --   -3    : parameter (0..numparams-1), ref-captured reg (Astra S12), or CALL of `-3` param
-local function joinCallVal(a, b)
-	if a == b then
-		return a
+local function joinCallValGrew(a, b)
+	if a == b or b == nil then
+		return a, false
 	elseif a == nil then
-		return b
-	elseif b == nil then
-		return a
-	elseif a == -3 or b == -3 then
-		return -3
+		return b, true
+	elseif a == -3 then
+		return -3, false
+	elseif b == -3 then
+		return -3, true
 	elseif (a == -1 and b == -2) or (a == -2 and b == -1) then
-		return -2
+		return -2, a ~= -2
 	end
-	local u, n = {}, 0
 	if type(a) == "table" then
-		for k in a do
-			u[k] = true
-			n += 1
+		if type(b) == "table" then
+			return ptUnionLvl(a, b, 0)
+		elseif b == -1 then
+			return a, false
+		else
+			return ptAdd(a, b)
 		end
-	elseif a ~= -1 then
-		u[a] = true
-		n += 1
 	end
 	if type(b) == "table" then
-		for k in b do
-			if not u[k] then
-				u[k] = true
-				n += 1
-			end
+		if a == -1 then
+			return b, true
 		end
-	elseif b ~= -1 then
-		if not u[b] then
-			u[b] = true
-			n += 1
-		end
+		local u = ptAdd(b, a)
+		return u, true
 	end
-	if n == 0 then
-		return -1
+	-- Both `a` and `b` are distinct scalars in `{-1, -2, pid >= 0}` (not `-1/-2` pair).
+	local u = nil
+	if a ~= -1 then
+		u = ptSingleton(a)
 	end
-	return u
+	if b ~= -1 then
+		u = ptAdd(u, b)
+	end
+	return u or -1, true
 end
 
+local function joinCallVal(a, b)
+	local v = joinCallValGrew(a, b)
+	return v
+end
+
+-- Check structural equality of two lattice values (used only by `retSlotEqual` on small slots).
 local function dynTableEqual(a, b)
 	if a == b then
 		return true
@@ -14604,26 +14789,20 @@ local function dynTableEqual(a, b)
 	if type(a) ~= "table" or type(b) ~= "table" then
 		return false
 	end
-	local na, nb = 0, 0
-	for k in a do
-		if not b[k] then
-			return false
-		end
-		na += 1
+	local _, g1 = ptUnionLvl(a, b, 0)
+	if g1 then
+		return false
 	end
-	for _ in b do
-		nb += 1
-	end
-	return na == nb
+	local _, g2 = ptUnionLvl(b, a, 0)
+	return not g2
 end
 
 local resolveUpvalTarget
 
 -- Lazily compute per-proto register write / reaching-definition info for `resolveUpvalTarget`.
--- Straight-line protos record direct closure, GETUPVAL, and MOVE writes in one O(|code|) pass;
--- CFG-branching protos lazily run a monotone reaching-definitions worklist over `{pid, upval}`
--- sources (Sonnet v8 S2b, Astra B15) so earlier dead closure temps killed by a non-closure write
--- (`h = mk()`) never pollute later by-value captures.
+-- Straight-line protos record direct closure, GETUPVAL, MOVE, and CLOSEUPVALS positions in one
+-- O(|code|) pass; CFG-branching protos lazily run a monotone reaching-definitions worklist over
+-- persistent `{pids, ups}` tries (Sonnet v8 S2b, Astra B15/S32/S34, Sonnet v9 SF1/SF3).
 local function getProtoRegWrites(idx, X)
 	local cache = idx.protoRegWrites
 	local info = cache[X]
@@ -14632,7 +14811,7 @@ local function getProtoRegWrites(idx, X)
 	end
 	local code = X.origCode or X.code
 	local hasJump = false
-	local allPcs, cloWrites = {}, {}
+	local allPcs, cloWrites, closePcs, refCapRegs = {}, {}, nil, nil
 	local regSrc = {}
 	local pc = 0
 	while pc < X.sizecode do
@@ -14642,7 +14821,15 @@ local function getProtoRegWrites(idx, X)
 				hasJump = true
 			end
 			local op = ins.op
-			if op == OP.NEWCLOSURE or op == OP.DUPCLOSURE then
+			if op == OP.CAPTURE then
+				if ins.a == 1 then
+					refCapRegs = refCapRegs or {}
+					refCapRegs[ins.b] = true
+				end
+			elseif op == OP.CLOSEUPVALS then
+				closePcs = closePcs or {}
+				table.insert(closePcs, { pc = pc, a = ins.a })
+			elseif op == OP.NEWCLOSURE or op == OP.DUPCLOSURE then
 				local r = ins.a
 				local pid = op == OP.NEWCLOSURE and X.p[ins.d] or (X.k[ins.d] and X.k[ins.d].proto)
 				local src = pid and { pid = pid } or nil
@@ -14711,110 +14898,51 @@ local function getProtoRegWrites(idx, X)
 			pc += 1
 		end
 	end
-	info = { hasJump = hasJump, allPcs = allPcs, cloWrites = cloWrites, rd = nil }
+	info = {
+		hasJump = hasJump,
+		allPcs = allPcs,
+		cloWrites = cloWrites,
+		closePcs = closePcs,
+		refCapRegs = refCapRegs,
+		refCellCache = nil,
+		rd = nil,
+	}
 	cache[X] = info
 	return info
 end
 
--- Reaching-definition abstract domain for `X` when `X` has branches (Sonnet v8 S2b, Astra B15):
+-- Reaching-definition abstract domain for `X` when `X` has branches (Sonnet v8 S2b, Astra B15/S32):
 --   nil : uninitialized
 --   -1  : non-closure write (kills earlier closure defs!)
---   table { pids = { [pid] = true }, ups = { [u] = true }, nonClo = bool, moved = bool, defPc = pc|false }
-local function joinRdVal(a, b)
-	if a == b then
-		return a
+--   table { pids = ptTrie?, ups = ptTrie?, nonClo = bool, moved = bool }
+local function joinRdValGrew(a, b)
+	if a == b or b == nil then
+		return a, false
 	elseif a == nil then
-		return b
-	elseif b == nil then
-		return a
+		return b, true
 	end
-	local pids, ups = nil, nil
-	local nonClo, moved, defPc = false, false, nil
-	for i = 1, 2 do
-		local v = i == 1 and a or b
-		if v == -1 then
-			nonClo = true
-			defPc = false
-		elseif type(v) == "table" then
-			if v.nonClo then
-				nonClo = true
-			end
-			if v.moved then
-				moved = true
-			end
-			if v.pids then
-				pids = pids or {}
-				for k in v.pids do
-					pids[k] = true
-				end
-			end
-			if v.ups then
-				ups = ups or {}
-				for k in v.ups do
-					ups[k] = true
-				end
-			end
-			if v.defPc == false then
-				defPc = false
-			elseif defPc ~= false then
-				if defPc == nil then
-					defPc = v.defPc
-				elseif defPc ~= v.defPc then
-					defPc = false
-				end
-			end
+	if a == -1 then
+		if b == -1 then
+			return -1, false
 		end
-	end
-	if not pids and not ups then
-		return -1
-	end
-	return { pids = pids, ups = ups, nonClo = nonClo, moved = moved, defPc = defPc or false }
-end
-
-local function rdValEqual(a, b)
-	if a == b then
-		return true
-	end
-	if type(a) ~= "table" or type(b) ~= "table" then
-		return false
-	end
-	if a.nonClo ~= b.nonClo or a.moved ~= b.moved or a.defPc ~= b.defPc then
-		return false
-	end
-	if (a.pids ~= nil) ~= (b.pids ~= nil) or (a.ups ~= nil) ~= (b.ups ~= nil) then
-		return false
-	end
-	if a.pids then
-		local na, nb = 0, 0
-		for k in a.pids do
-			if not b.pids[k] then
-				return false
-			end
-			na += 1
+		if b.nonClo then
+			return b, true
 		end
-		for _ in b.pids do
-			nb += 1
+		return { pids = b.pids, ups = b.ups, nonClo = true, moved = b.moved }, true
+	elseif b == -1 then
+		if a.nonClo then
+			return a, false
 		end
-		if na ~= nb then
-			return false
-		end
+		return { pids = a.pids, ups = a.ups, nonClo = true, moved = a.moved }, true
 	end
-	if a.ups then
-		local na, nb = 0, 0
-		for k in a.ups do
-			if not b.ups[k] then
-				return false
-			end
-			na += 1
-		end
-		for _ in b.ups do
-			nb += 1
-		end
-		if na ~= nb then
-			return false
-		end
+	local mp, gp = ptUnionLvl(a.pids, b.pids, 0)
+	local mu, gu = ptUnionLvl(a.ups, b.ups, 0)
+	local nc = a.nonClo or b.nonClo
+	local mv = a.moved or b.moved
+	if not gp and not gu and nc == a.nonClo and mv == a.moved then
+		return a, false
 	end
-	return true
+	return { pids = mp, ups = mu, nonClo = nc, moved = mv }, true
 end
 
 local function stepRd(X, cur, ins)
@@ -14822,24 +14950,30 @@ local function stepRd(X, cur, ins)
 	if op == OP.NEWCLOSURE or op == OP.DUPCLOSURE then
 		local pid = op == OP.NEWCLOSURE and X.p[ins.d] or (X.k[ins.d] and X.k[ins.d].proto)
 		if pid then
-			cur[ins.a] = { pids = { [pid] = true }, ups = nil, nonClo = false, moved = false, defPc = ins.pc }
+			cur[ins.a] = { pids = ptSingleton(pid), ups = nil, nonClo = false, moved = false }
 		else
 			cur[ins.a] = -1
 		end
 	elseif op == OP.GETUPVAL then
-		cur[ins.a] = { pids = nil, ups = { [ins.b] = true }, nonClo = false, moved = false, defPc = ins.pc }
+		cur[ins.a] = { pids = nil, ups = ptSingleton(ins.b), nonClo = false, moved = false }
 	elseif op == OP.MOVE then
 		local bv = cur[ins.b]
 		if type(bv) == "table" then
-			cur[ins.a] = { pids = bv.pids, ups = bv.ups, nonClo = bv.nonClo, moved = true, defPc = false }
+			cur[ins.a] = { pids = bv.pids, ups = bv.ups, nonClo = bv.nonClo, moved = true }
 		else
 			cur[ins.a] = bv
 		end
 	elseif op == OP.AND or op == OP.OR then
-		cur[ins.a] = joinRdVal(cur[ins.b] or -1, cur[ins.c] or -1)
+		local j = joinRdValGrew(cur[ins.b] or -1, cur[ins.c] or -1)
+		cur[ins.a] = j
 	elseif op == OP.ANDK or op == OP.ORK then
 		local bv = cur[ins.b]
-		cur[ins.a] = type(bv) == "table" and joinRdVal(bv, -1) or -1
+		if type(bv) == "table" then
+			local j = joinRdValGrew(bv, -1)
+			cur[ins.a] = j
+		else
+			cur[ins.a] = -1
+		end
 	else
 		for _, w in writesOf(ins) do
 			cur[w] = -1
@@ -14848,8 +14982,9 @@ local function stepRd(X, cur, ins)
 end
 
 -- Lazily run reaching-definitions dataflow on branching creator `X`, recording exact reaching
--- definitions at every NEWCLOSURE/DUPCLOSURE pc (`atCreate[pc]`) and the union of all reachable
--- writes to every ref-captured register (`refUnion[r]`).
+-- definitions ONLY for captured registers at NEWCLOSURE/DUPCLOSURE (`atCreate[pc]`, both VAL
+-- and REF) and per-block write lists ONLY for registers actually captured by reference (`refBlockInfo`),
+-- doing zero REF union work when `X` has no REF captures (Astra S32/S34, Sonnet v9 SF1/SF3).
 local function getProtoReachingDefs(X, rw)
 	if rw.rd ~= nil then
 		return rw.rd
@@ -14862,11 +14997,9 @@ local function getProtoReachingDefs(X, rw)
 	end
 	local inSet = { [0] = entry }
 	local inQueue = { [0] = true }
-	local queue = { 0 }
-	local head = 1
-	while head <= #queue do
-		local bPc = queue[head]
-		head += 1
+	local heap = { 0 }
+	while #heap > 0 do
+		local bPc = pcHeapPop(heap)
 		inQueue[bPc] = nil
 		local blk = blockAt[bPc]
 		if blk then
@@ -14879,39 +15012,45 @@ local function getProtoReachingDefs(X, rw)
 				if not sin then
 					inSet[sPc] = table.clone(cur)
 					inQueue[sPc] = true
-					table.insert(queue, sPc)
+					pcHeapPush(heap, sPc)
 				else
 					local changed = false
 					for r, cv in cur do
-						local sv = sin[r]
-						if not rdValEqual(sv, cv) then
-							local nv = joinRdVal(sv, cv)
-							if not rdValEqual(nv, sv) then
-								sin[r] = nv
-								changed = true
-							end
+						local nv, grew = joinRdValGrew(sin[r], cv)
+						if grew then
+							sin[r] = nv
+							changed = true
 						end
 					end
 					if changed and not inQueue[sPc] then
 						inQueue[sPc] = true
-						table.insert(queue, sPc)
+						pcHeapPush(heap, sPc)
 					end
 				end
 			end
 		end
 	end
-	local atCreate, refUnion = {}, {}
+	local refRegs = rw.refCapRegs
+	local atCreate, pcToBlock, refBlockInfo = {}, nil, nil
+	if refRegs then
+		pcToBlock = {}
+		refBlockInfo = {}
+	end
 	for bPc, sin in inSet do
 		local blk = blockAt[bPc]
 		if blk then
 			local cur = table.clone(sin)
+			local rbWrites, rbMinClose
 			for _, ins in blk.insns do
 				local op = ins.op
 				if op == OP.NEWCLOSURE or op == OP.DUPCLOSURE then
+					if pcToBlock then
+						pcToBlock[ins.pc] = bPc
+					end
 					local x = ins.pc + ins.size
 					local snap
 					while code[x] and code[x].op == OP.CAPTURE do
-						if code[x].a == 0 then
+						if code[x].a == 0 or code[x].a == 1 then
 							local cr = code[x].b
 							local cv = cur[cr]
 							if cv ~= nil then
@@ -14924,18 +15063,41 @@ local function getProtoReachingDefs(X, rw)
 					if snap then
 						atCreate[ins.pc] = snap
 					end
+				elseif refRegs and op == OP.CLOSEUPVALS then
+					if not rbMinClose or ins.a < rbMinClose then
+						rbMinClose = ins.a
+					end
 				end
 				stepRd(X, cur, ins)
-				for _, w in writesOf(ins) do
-					local v = cur[w]
-					if type(v) == "table" then
-						refUnion[w] = joinRdVal(refUnion[w], v)
+				if refRegs then
+					for _, w in writesOf(ins) do
+						if refRegs[w] then
+							local v = cur[w]
+							if type(v) == "table" then
+								rbWrites = rbWrites or {}
+								local lst = rbWrites[w]
+								if not lst then
+									lst = {}
+									rbWrites[w] = lst
+								end
+								table.insert(lst, { pc = ins.pc, v = v })
+							end
+						end
 					end
 				end
 			end
+			if refBlockInfo and (rbWrites or rbMinClose) then
+				refBlockInfo[bPc] = { writes = rbWrites, minClose = rbMinClose }
+			end
 		end
 	end
-	local rd = { atCreate = atCreate, refUnion = refUnion }
+	local rd = {
+		atCreate = atCreate,
+		blockAt = refRegs and blockAt or nil,
+		pcToBlock = pcToBlock,
+		refBlockInfo = refBlockInfo,
+		refValCache = nil,
+	}
 	rw.rd = rd
 	return rd
 end
@@ -14970,18 +15132,41 @@ local function lastEntryLtPc(arr, limitPc)
 	return ans
 end
 
-local function resolveRdVal(idx, X, v, depth, forceDyn)
-	if type(v) ~= "table" then
-		return -2, false
+local function ptSingleElem(t)
+	local found = nil
+	for _, n1 in t do
+		for _, n2 in n1 do
+			for _, n3 in n2 do
+				for _, k in n3 do
+					if found ~= nil then
+						return nil
+					end
+					found = k
+				end
+			end
+		end
 	end
-	local out, hitLimit = nil, false
+	return found
+end
+
+local function mergeRdValIntoCallVal(idx, X, v, depth, curOut)
+	if type(v) ~= "table" then
+		return curOut, false
+	end
+	local out = curOut
+	local hitLimit = false
 	if v.pids then
-		for pid in v.pids do
-			out = joinCallVal(out, pid)
+		local single = ptSingleElem(v.pids)
+		if single ~= nil then
+			out = joinCallVal(out, single)
+		else
+			out = joinCallVal(out, v.pids)
 		end
 	end
 	if v.ups then
-		for u in v.ups do
+		local uFlat = {}
+		ptCollectToSet(v.ups, 0, uFlat)
+		for u in uFlat do
 			local ur, uLim = resolveUpvalTarget(idx, X, u, depth + 1)
 			if uLim then
 				hitLimit = true
@@ -14991,13 +15176,46 @@ local function resolveRdVal(idx, X, v, depth, forceDyn)
 			end
 		end
 	end
+	return out, hitLimit
+end
+
+local function resolveRdVal(idx, X, v, depth, forceDyn)
+	if type(v) ~= "table" then
+		return -2, false
+	end
+	local out, hitLimit = mergeRdValIntoCallVal(idx, X, v, depth, nil)
 	if out == nil then
 		return -2, hitLimit
 	end
 	if (forceDyn or v.nonClo or v.moved) and type(out) == "number" and out >= 0 then
-		out = { [out] = true }
+		out = ptSingleton(out)
 	end
 	return out, hitLimit
+end
+
+-- Find the first `OP.CLOSEUPVALS` at `pc > afterPc` with `ins.a <= r` (closing register `r`'s
+-- open upvalue cell), or `X.sizecode` if none closes `r` before function exit.
+local function nextClosePc(closePcs, afterPc, r, limitPc)
+	if not closePcs then
+		return limitPc
+	end
+	local lo, hi = 1, #closePcs
+	local start = #closePcs + 1
+	while lo <= hi do
+		local mid = (lo + hi) // 2
+		if closePcs[mid].pc > afterPc then
+			start = mid
+			hi = mid - 1
+		else
+			lo = mid + 1
+		end
+	end
+	for i = start, #closePcs do
+		if closePcs[i].a <= r then
+			return closePcs[i].pc
+		end
+	end
+	return limitPc
 end
 
 local function resolveOneCreatorUpval(idx, q, site, u, depth)
@@ -15037,20 +15255,37 @@ local function resolveOneCreatorUpval(idx, q, site, u, depth)
 				-- A direct `NEWCLOSURE`/`DUPCLOSURE` (`local function note()`) is an immutable
 				-- single-proto target even if `r` held earlier dead temps (Astra B13); a MOVE copy
 				-- from a prior slot write (`h = f`) stays dynamic when `r` had earlier writes.
-				return (w.isMove and hiAll > 1) and { [w.pid] = true } or w.pid, false
+				return (w.isMove and hiAll > 1) and ptSingleton(w.pid) or w.pid, false
 			elseif w.up ~= nil then
 				local ur, uLim = resolveUpvalTarget(idx, X, w.up, depth + 1)
 				if w.isMove and hiAll > 1 and type(ur) == "number" and ur >= 0 then
-					ur = { [ur] = true }
+					ur = ptSingleton(ur)
 				end
 				return ur, uLim
 			end
 			return -2, false
 		else
-			-- Straight-line `CAPTURE REF` (`local h = print; h = note`, Astra B15 / Sonnet v7 Info):
-			-- union every closure / upvalue write to `r` across `X` as a dynamic target set.
+			-- Straight-line `CAPTURE REF` (`local h = print; h = note`, Astra B15/S34, Sonnet v9 SF1 R1 / SF3):
+			-- scope strictly to (a) the exact reaching def of `r` AT `createPc` (excluding dead
+			-- earlier scratch/do-block cells) PLUS (b) writes to `r` in `(createPc, closePc)`,
+			-- cached per `(r, reachingWritePc, closePc)` cell so N capturers share 1 O(W) fold!
+			local hiAll = lastIdxLtPc(ap, createPc)
+			local reachPc = hiAll > 0 and ap[hiAll] or -1
+			local closePc = nextClosePc(rw.closePcs, createPc, r, X.sizecode)
+			local hasAfter = cw[#cw].pc > createPc
+			local cellKey = hasAfter and (r .. ":" .. reachPc .. ":" .. createPc .. ":" .. closePc)
+				or (r .. ":" .. reachPc .. ":0")
+			local rc = rw.refCellCache
+			if rc then
+				local cached = rc[cellKey]
+				if cached ~= nil then
+					return cached, false
+				end
+			end
 			local out, hitLimit = nil, false
-			for _, w in cw do
+			local hiClo = lastEntryLtPc(cw, createPc)
+			if hiClo > 0 and cw[hiClo].pc == reachPc then
+				local w = cw[hiClo]
 				if w.pid then
 					out = joinCallVal(out, w.pid)
 				elseif w.up ~= nil then
@@ -15063,40 +15298,181 @@ local function resolveOneCreatorUpval(idx, q, site, u, depth)
 					end
 				end
 			end
-			if out == nil then
-				return -2, hitLimit
+			if hasAfter then
+				local k = hiClo + 1
+				while k <= #cw do
+					local w = cw[k]
+					if w.pc >= closePc then
+						break
+					end
+					if w.pc > createPc then
+						if w.pid then
+							out = joinCallVal(out, w.pid)
+						elseif w.up ~= nil then
+							local ur, uLim = resolveUpvalTarget(idx, X, w.up, depth + 1)
+							if uLim then
+								hitLimit = true
+							end
+							if ur ~= -2 and ur ~= -1 then
+								out = joinCallVal(out, ur)
+							end
+						end
+					end
+					k += 1
+				end
 			end
-			if type(out) == "number" and out >= 0 then
-				out = { [out] = true }
+			if out == nil then
+				out = -2
+			elseif type(out) == "number" and out >= 0 then
+				out = ptSingleton(out)
+			end
+			if not hitLimit then
+				if not rc then
+					rc = {}
+					rw.refCellCache = rc
+				end
+				rc[cellKey] = out
 			end
 			return out, hitLimit
 		end
 	end
-	-- Branching creator `X`: use exact reaching definitions at `createPc` (for `cap.a == 0`) or
-	-- reachable writes to `r` (for `cap.a == 1`), avoiding both stale killed temps (Sonnet v8 S2b)
-	-- and cold per-definition `dominatesCreation` CFG traversals (Astra v8 NIT 1).
+	-- Branching creator `X`: use exact reaching definitions at `createPc` (`cap.a == 0`), or
+	-- reaching definitions at `createPc` PLUS forward writes reachable while the REF cell is open
+	-- (`cap.a == 1`, stopping at `CLOSEUPVALS a <= r` / `RETURN`, Astra S32/S34, Sonnet v9 SF1 R5 / SF3).
 	local rd = getProtoReachingDefs(X, rw)
+	local state = rd.atCreate[createPc]
+	local rv = state and state[r]
 	if cap.a == 0 then
-		local state = rd.atCreate[createPc]
-		local rv = state and state[r]
 		if type(rv) ~= "table" then
 			return -2, false
 		end
 		return resolveRdVal(idx, X, rv, depth, false)
-	else
-		local rv = rd.refUnion[r]
+	end
+	-- Fast cached path when `r` has no closure/upval writes after `createPc` (covers R5, S34, B15, SF3):
+	-- cache directly by `rv` table identity so N capturers in the same post-branch block run ONCE!
+	local cw = rw.cloWrites[r]
+	local hasAfter = cw ~= nil and #cw > 0 and cw[#cw].pc > createPc
+	if not hasAfter then
 		if type(rv) ~= "table" then
 			return -2, false
 		end
-		return resolveRdVal(idx, X, rv, depth, true)
+		local rvc = rd.refValCache
+		if rvc then
+			local cached = rvc[rv]
+			if cached ~= nil then
+				return cached, false
+			end
+		end
+		local out, hitLimit = resolveRdVal(idx, X, rv, depth, true)
+		if not hitLimit then
+			if not rvc then
+				rvc = {}
+				rd.refValCache = rvc
+			end
+			rvc[rv] = out
+		end
+		return out, hitLimit
 	end
+	-- General branching `CAPTURE REF` with post-`createPc` writes: forward BFS from `createPc`'s
+	-- block stopping any path that hits `OP.CLOSEUPVALS` with `ins.a <= r`.
+	local out, hitLimit = nil, false
+	if type(rv) == "table" then
+		local hl
+		out, hl = mergeRdValIntoCallVal(idx, X, rv, depth, out)
+		if hl then
+			hitLimit = true
+		end
+	end
+	local startBlk = rd.pcToBlock and rd.pcToBlock[createPc]
+	local blockAt = rd.blockAt
+	if startBlk ~= nil and blockAt then
+		local blk0 = blockAt[startBlk]
+		local closedInStart = false
+		if blk0 then
+			local rbi0 = rd.refBlockInfo and rd.refBlockInfo[startBlk]
+			local w0 = rbi0 and rbi0.writes and rbi0.writes[r]
+			local closePc0 = X.sizecode
+			for _, ins in blk0.insns do
+				if ins.pc > createPc and ins.op == OP.CLOSEUPVALS and ins.a <= r then
+					closePc0 = ins.pc
+					closedInStart = true
+					break
+				end
+			end
+			if w0 then
+				for _, e in w0 do
+					if e.pc > createPc and e.pc < closePc0 then
+						local hl
+						out, hl = mergeRdValIntoCallVal(idx, X, e.v, depth, out)
+						if hl then
+							hitLimit = true
+						end
+					end
+				end
+			end
+			if not closedInStart then
+				local seen = { [startBlk] = true }
+				local qStk = {}
+				for _, sPc in blk0.succs do
+					if not seen[sPc] then
+						seen[sPc] = true
+						table.insert(qStk, sPc)
+					end
+				end
+				while #qStk > 0 do
+					local bPc = table.remove(qStk)
+					local blk = blockAt[bPc]
+					if blk then
+						local rbi = rd.refBlockInfo and rd.refBlockInfo[bPc]
+						local closedHere = rbi and rbi.minClose ~= nil and rbi.minClose <= r
+						local closePcB = X.sizecode
+						if closedHere then
+							for _, ins in blk.insns do
+								if ins.op == OP.CLOSEUPVALS and ins.a <= r then
+									closePcB = ins.pc
+									break
+								end
+							end
+						end
+						local wb = rbi and rbi.writes and rbi.writes[r]
+						if wb then
+							for _, e in wb do
+								if e.pc < closePcB then
+									local hl
+									out, hl = mergeRdValIntoCallVal(idx, X, e.v, depth, out)
+									if hl then
+										hitLimit = true
+									end
+								end
+							end
+						end
+						if not closedHere then
+							for _, sPc in blk.succs do
+								if not seen[sPc] then
+									seen[sPc] = true
+									table.insert(qStk, sPc)
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	if out == nil then
+		return -2, hitLimit
+	end
+	if type(out) == "number" and out >= 0 then
+		out = ptSingleton(out)
+	end
+	return out, hitLimit
 end
 
--- Resolve upvalue `u` of proto `q` to an exact proto ID, dynamic proto set, or `-2` (unresolved).
+-- Resolve upvalue `u` of proto `q` to an exact proto ID, dynamic proto trie, or `-2` (unresolved).
 -- Merges captures across ALL feasible creation sites when O2 copied an enclosing parent into a DAG
 -- (Astra B14) and avoids caching depth-limit or active-cycle `-2` at intermediate levels (Sonnet v8 N-d).
--- Cost: straight-line creators use cached O(|code|) write indices + O(log W) binary search;
--- branching creators run one cached monotone reaching-definitions worklist over the creator CFG.
+-- Cost: straight-line creators use cached O(|code|) write indices + O(log W) binary search +
+-- per-cell REF caching; branching creators run one cached persistent-trie reaching-definitions pass.
 resolveUpvalTarget = function(idx, q, u, depth)
 	if depth > 8 then
 		return -2, true
@@ -15150,11 +15526,7 @@ resolveUpvalTarget = function(idx, q, u, depth)
 		if sUnst then
 			unstable = true
 		end
-		if res == nil then
-			res = sv
-		elseif not dynTableEqual(res, sv) then
-			res = joinCallVal(res, sv)
-		end
+		res = joinCallVal(res, sv)
 	end
 	pRow[u] = nil
 	res = res == nil and -2 or res
@@ -15239,13 +15611,13 @@ local function stepRetSummary(idx, P, cur, ins)
 		local bv, cv = cur[ins.b], cur[ins.c]
 		local j = joinRetSlot(bv or { val = -1 }, cv or { val = -1 })
 		if j and type(j.val) == "number" and j.val >= 0 then
-			j = { val = { [j.val] = true }, params = j.params }
+			j = { val = ptSingleton(j.val), params = j.params }
 		end
 		cur[ins.a] = j
 	elseif op == OP.ANDK or op == OP.ORK then
 		local bv = cur[ins.b]
 		if bv and (bv.params or (bv.val ~= nil and bv.val ~= -1)) then
-			local jv = (type(bv.val) == "number" and bv.val >= 0) and { [bv.val] = true } or bv.val
+			local jv = (type(bv.val) == "number" and bv.val >= 0) and ptSingleton(bv.val) or bv.val
 			cur[ins.a] = { val = jv, params = bv.params }
 		else
 			cur[ins.a] = { val = -1, params = nil }
@@ -15257,11 +15629,23 @@ local function stepRetSummary(idx, P, cur, ins)
 	end
 end
 
-local function recordReturnSlots(cur, ins, slots)
+local function recordReturnSlots(cur, ins, slots, retMrBase)
 	if ins.b == 1 then
 		return
 	end
-	local nret = ins.b == 0 and 1 or (ins.b - 1)
+	local nret
+	if ins.b > 1 then
+		nret = ins.b - 1
+	else
+		-- Open RETURN (`B == 0`, e.g. `return f0, f1, math.random()` or `return f0, f1, ...`):
+		-- preserve ALL known fixed result slots before the tail CALL/GETVARARGS base (Astra S38).
+		local tailR = retMrBase and retMrBase[ins.pc]
+		if tailR and tailR > ins.a then
+			nret = tailR - ins.a + 1
+		else
+			nret = 1
+		end
+	end
 	for k = 0, nret - 1 do
 		local rv = cur[ins.a + k]
 		if rv ~= nil then
@@ -15272,7 +15656,7 @@ local function recordReturnSlots(cur, ins, slots)
 end
 
 -- 1-hop per-result-slot & per-parameter CFG return summary for a direct local-function CALL
--- `h = pick(...)` (Astra S25, Sonnet v8 N-b): returns `{ slots = { [1..k] = { val, params } } }`
+-- `h = pick(...)` (Astra S25/S38, Sonnet v8 N-b): returns `{ slots = { [1..k] = { val, params } } }`
 -- cached per proto in `idx.protoRetSummary`.
 local function getProtoRetSummary(idx, pid)
 	local cache = idx.protoRetSummary
@@ -15288,14 +15672,23 @@ local function getProtoRetSummary(idx, pid)
 		return s
 	end
 	local code = P.origCode or P.code
-	local hasJump = false
+	local hasJump, retMrBase, lastMrA = false, nil, nil
 	local pc = 0
 	while pc < P.sizecode do
 		local ins = code[pc]
 		if ins then
-			if jumpTarget(ins) ~= nil then
+			local op = ins.op
+			if not hasJump and jumpTarget(ins) ~= nil then
 				hasJump = true
-				break
+			end
+			if op == OP.RETURN and ins.b == 0 and lastMrA then
+				retMrBase = retMrBase or {}
+				retMrBase[pc] = lastMrA
+			end
+			if (op == OP.CALL and ins.c == 0) or (op == OP.GETVARARGS and ins.b == 0) then
+				lastMrA = ins.a
+			elseif op == OP.CALL or op == OP.RETURN or op == OP.SETLIST or jumpTarget(ins) ~= nil then
+				lastMrA = nil
 			end
 			pc += ins.size
 		else
@@ -15313,7 +15706,7 @@ local function getProtoRetSummary(idx, pid)
 			local ins = code[pc]
 			if ins then
 				if ins.op == OP.RETURN then
-					recordReturnSlots(cur, ins, slots)
+					recordReturnSlots(cur, ins, slots, retMrBase)
 				else
 					stepRetSummary(idx, P, cur, ins)
 				end
@@ -15327,11 +15720,9 @@ local function getProtoRetSummary(idx, pid)
 	local blockAt = buildBasicBlocks(P, code)
 	local inSet = { [0] = entry }
 	local inQueue = { [0] = true }
-	local queue = { 0 }
-	local head = 1
-	while head <= #queue do
-		local bPc = queue[head]
-		head += 1
+	local heap = { 0 }
+	while #heap > 0 do
+		local bPc = pcHeapPop(heap)
 		inQueue[bPc] = nil
 		local blk = blockAt[bPc]
 		if blk then
@@ -15346,7 +15737,7 @@ local function getProtoRetSummary(idx, pid)
 				if not sin then
 					inSet[sPc] = table.clone(cur)
 					inQueue[sPc] = true
-					table.insert(queue, sPc)
+					pcHeapPush(heap, sPc)
 				else
 					local changed = false
 					for r, cv in cur do
@@ -15361,7 +15752,7 @@ local function getProtoRetSummary(idx, pid)
 					end
 					if changed and not inQueue[sPc] then
 						inQueue[sPc] = true
-						table.insert(queue, sPc)
+						pcHeapPush(heap, sPc)
 					end
 				end
 			end
@@ -15373,7 +15764,7 @@ local function getProtoRetSummary(idx, pid)
 			local cur = table.clone(sin)
 			for _, ins in blk.insns do
 				if ins.op == OP.RETURN then
-					recordReturnSlots(cur, ins, slots)
+					recordReturnSlots(cur, ins, slots, retMrBase)
 				else
 					stepRetSummary(idx, P, cur, ins)
 				end
@@ -15383,11 +15774,8 @@ local function getProtoRetSummary(idx, pid)
 	return s
 end
 
--- Evaluate return slot `slotIdx` (1-based) of local callee `pid` at `ins = OP.CALL A B C` using
--- exact parameter indices and fixed actual-argument prefix (even when `B == 0`, Astra S25).
-local function evalCalleeReturnSlot(idx, pid, slotIdx, cur, callA, nFixedArgs, hasVarTail)
-	local sum = getProtoRetSummary(idx, pid)
-	local sl = sum.slots[slotIdx]
+-- Evaluate a return slot `{ val, params }` against actual call arguments (Astra S25).
+local function evalRetSlotSummary(sl, cur, callA, nFixedArgs, hasVarTail)
 	if not sl then
 		return -1
 	end
@@ -15410,19 +15798,119 @@ local function evalCalleeReturnSlot(idx, pid, slotIdx, cur, callA, nFixedArgs, h
 	return rv == nil and -1 or rv
 end
 
-local function stepCallTarget(idx, q, refCap, multiWrite, cur, ins, mrBase)
+-- Per-trie-node memoized merged return summary for immutable dynamic callee tries (Sonnet v9 SF1 R7):
+-- shared subtrees are summarized at most ONCE across the entire chunk, keeping both batched AND
+-- interleaved sequential `if ... h = p_i end; x = h()` calls strictly O(N).
+local function getDynNodeRetSlot(idx, node, lvl, slotIdx, nodeCache)
+	local row = nodeCache[node]
+	if row then
+		local hit = row[slotIdx]
+		if hit ~= nil then
+			return hit ~= false and hit or nil
+		end
+	else
+		row = {}
+		nodeCache[node] = row
+	end
+	local val, params = nil, nil
+	if lvl == 3 then
+		for _, pid in node do
+			if pid == -2 then
+				val = joinCallVal(val, -2)
+			else
+				local psl = getProtoRetSummary(idx, pid).slots[slotIdx]
+				if psl then
+					if psl.val ~= nil then
+						val = joinCallVal(val, psl.val)
+					end
+					if psl.params then
+						params = params or {}
+						for pIdx in psl.params do
+							params[pIdx] = true
+						end
+					end
+				end
+			end
+		end
+	else
+		for _, ch in node do
+			local csl = getDynNodeRetSlot(idx, ch, lvl + 1, slotIdx, nodeCache)
+			if csl then
+				if csl.val ~= nil then
+					val = joinCallVal(val, csl.val)
+				end
+				if csl.params then
+					params = params or {}
+					for pIdx in csl.params do
+						params[pIdx] = true
+					end
+				end
+			end
+		end
+	end
+	if val == nil and not params then
+		row[slotIdx] = false
+		return nil
+	end
+	local sl = { val = val, params = params }
+	row[slotIdx] = sl
+	return sl
+end
+
+local function getDynSetRetSlot(idx, fnv, slotIdx)
+	local cache = idx.dynRetCache
+	if not cache then
+		cache = {}
+		idx.dynRetCache = cache
+	end
+	return getDynNodeRetSlot(idx, fnv, 0, slotIdx, cache)
+end
+
+-- Reaching-alias source tag per register (`srcKind[r]`):
+--   "decl"      : direct NEWCLOSURE/DUPCLOSURE definition slot (`local function note()`)
+--   "upval"     : loaded by GETUPVAL (`note`)
+--   "from_decl" : 1st MOVE out of a "decl" slot (direct call prep `MOVE R_call, R_decl`)
+--   "alias"     : 2nd-hop indirect local alias (`GETUPVAL R_h; MOVE R_call, R_h` or
+--                 `MOVE R_h, R_decl; MOVE R_call, R_h`) — survives intervening arg prep (Astra B21)
+--                 and distinguishes inlined producer calls from direct calls (Astra S35, Sonnet SF2).
+local function joinSrcKind(a, b)
+	if a == b then
+		return a
+	elseif a == nil then
+		return b
+	elseif b == nil then
+		return a
+	elseif a == "alias" or b == "alias" then
+		return "alias"
+	end
+	return "other"
+end
+
+local function stepCallTarget(idx, q, refCap, multiWrite, cur, srcKind, ins, mrBase)
 	local op = ins.op
 	if op == OP.GETIMPORT or op == OP.GETGLOBAL or op == OP.NAMECALL
 		or op == OP.GETTABLE or op == OP.GETTABLEKS or op == OP.GETTABLEN then
 		cur[ins.a] = (refCap and refCap[ins.a]) and -3 or -1
+		if srcKind then
+			srcKind[ins.a] = nil
+		end
 		if op == OP.NAMECALL then
 			cur[ins.a + 1] = (refCap and refCap[ins.a + 1]) and -3 or -1
+			if srcKind then
+				srcKind[ins.a + 1] = nil
+			end
 		end
 	elseif op == OP.DUPCLOSURE then
 		local k = q.k[ins.d]
 		cur[ins.a] = (refCap and refCap[ins.a]) and -3 or (k and k.proto or -2)
+		if srcKind then
+			srcKind[ins.a] = "decl"
+		end
 	elseif op == OP.NEWCLOSURE then
 		cur[ins.a] = (refCap and refCap[ins.a]) and -3 or (q.p[ins.d] or -2)
+		if srcKind then
+			srcKind[ins.a] = "decl"
+		end
 	elseif op == OP.GETUPVAL then
 		if refCap and refCap[ins.a] then
 			cur[ins.a] = -3
@@ -15430,16 +15918,29 @@ local function stepCallTarget(idx, q, refCap, multiWrite, cur, ins, mrBase)
 			local uv = resolveUpvalTarget(idx, q, ins.b, 0)
 			cur[ins.a] = uv
 		end
+		if srcKind then
+			srcKind[ins.a] = "upval"
+		end
 	elseif op == OP.MOVE then
 		local bv = cur[ins.b]
 		if (refCap and refCap[ins.a]) or bv == -3 then
 			cur[ins.a] = -3
 		elseif type(bv) == "number" and bv >= 0 and multiWrite and multiWrite[ins.b] then
 			-- Reassigned local (`local h = other; h = note; h()`, Astra B12/B13/S19, Sonnet B1a/S1/S2):
-			-- promote ONLY the exact proto ID `bv` to a dynamic set `{ [bv] = true }`, never a wildcard.
-			cur[ins.a] = { [bv] = true }
+			-- promote ONLY the exact proto ID `bv` to a dynamic singleton trie, never a wildcard.
+			cur[ins.a] = ptSingleton(bv)
 		else
 			cur[ins.a] = bv
+		end
+		if srcKind then
+			local sk = srcKind[ins.b]
+			if sk == "decl" then
+				srcKind[ins.a] = "from_decl"
+			elseif sk == "upval" or sk == "from_decl" or sk == "alias" then
+				srcKind[ins.a] = "alias"
+			else
+				srcKind[ins.a] = nil
+			end
 		end
 	elseif op == OP.AND or op == OP.OR then
 		if refCap and refCap[ins.a] then
@@ -15449,12 +15950,15 @@ local function stepCallTarget(idx, q, refCap, multiWrite, cur, ins, mrBase)
 			if bv == -3 or cv == -3 then
 				cur[ins.a] = -3
 			elseif (bv ~= nil and bv ~= -1) or (cv ~= nil and cv ~= -1) then
-				-- Force dynamic set (not raw single pid) when selecting via AND/OR (`cb or noop`).
+				-- Force dynamic trie (not raw single pid) when selecting via AND/OR (`cb or noop`).
 				local j = joinCallVal(bv or -1, cv or -1)
-				cur[ins.a] = (type(j) == "number" and j >= 0) and { [j] = true } or j
+				cur[ins.a] = (type(j) == "number" and j >= 0) and ptSingleton(j) or j
 			else
 				cur[ins.a] = -1
 			end
+		end
+		if srcKind then
+			srcKind[ins.a] = nil
 		end
 	elseif op == OP.ANDK or op == OP.ORK then
 		if refCap and refCap[ins.a] then
@@ -15464,10 +15968,13 @@ local function stepCallTarget(idx, q, refCap, multiWrite, cur, ins, mrBase)
 			if bv == -3 then
 				cur[ins.a] = -3
 			elseif bv ~= nil and bv ~= -1 then
-				cur[ins.a] = (type(bv) == "number" and bv >= 0) and { [bv] = true } or bv
+				cur[ins.a] = (type(bv) == "number" and bv >= 0) and ptSingleton(bv) or bv
 			else
 				cur[ins.a] = -1
 			end
+		end
+		if srcKind then
+			srcKind[ins.a] = nil
 		end
 	elseif op == OP.CALL then
 		local fnv = cur[ins.a]
@@ -15492,21 +15999,16 @@ local function stepCallTarget(idx, q, refCap, multiWrite, cur, ins, mrBase)
 					resVals[k] = fnv
 				end
 			elseif type(fnv) == "number" and fnv >= 0 then
+				local pSlots = getProtoRetSummary(idx, fnv).slots
 				for k = 1, #writes do
-					local rv = evalCalleeReturnSlot(idx, fnv, k, cur, ins.a, nFixed, hasVarTail)
-					resVals[k] = (type(rv) == "number" and rv >= 0) and { [rv] = true } or rv
+					local rv = evalRetSlotSummary(pSlots[k], cur, ins.a, nFixed, hasVarTail)
+					resVals[k] = (type(rv) == "number" and rv >= 0) and ptSingleton(rv) or rv
 				end
 			elseif type(fnv) == "table" then
 				for k = 1, #writes do
-					local rv = -1
-					for pid in fnv do
-						if pid == -2 then
-							rv = joinCallVal(rv, -2)
-						else
-							rv = joinCallVal(rv, evalCalleeReturnSlot(idx, pid, k, cur, ins.a, nFixed, hasVarTail))
-						end
-					end
-					resVals[k] = (type(rv) == "number" and rv >= 0) and { [rv] = true } or rv
+					local dsl = getDynSetRetSlot(idx, fnv, k)
+					local rv = evalRetSlotSummary(dsl, cur, ins.a, nFixed, hasVarTail)
+					resVals[k] = (type(rv) == "number" and rv >= 0) and ptSingleton(rv) or rv
 				end
 			else
 				for k = 1, #writes do
@@ -15515,16 +16017,22 @@ local function stepCallTarget(idx, q, refCap, multiWrite, cur, ins, mrBase)
 			end
 			for k, w in writes do
 				cur[w] = (refCap and refCap[w]) and -3 or resVals[k]
+				if srcKind then
+					srcKind[w] = nil
+				end
 			end
 		end
 	else
 		for _, w in writesOf(ins) do
 			cur[w] = (refCap and refCap[w]) and -3 or -1
+			if srcKind then
+				srcKind[w] = nil
+			end
 		end
 	end
 end
 
-local function recordCallTarget(qLines, lo, cur, ins, out, prevIns)
+local function recordCallTarget(qLines, lo, cur, srcKind, ins, out, seenNodesByLine)
 	local ln = qLines[ins.pc]
 	if not (ln and ln >= lo) then
 		return
@@ -15551,28 +16059,19 @@ local function recordCallTarget(qLines, lo, cur, ins, out, prevIns)
 		end
 		row[ins.b] = true
 	elseif type(v) == "table" then
-		for k in v do
-			if k == -2 then
-				local u = out.upval
-				if not u then
-					u = {}
-					out.upval = u
-				end
-				u[ln] = true
-			elseif k >= 0 then
-				local dof = out.dynOf
-				if not dof then
-					dof = {}
-					out.dynOf = dof
-				end
-				local row = dof[ln]
-				if not row then
-					row = {}
-					dof[ln] = row
-				end
-				row[k] = true
-			end
+		local seen = seenNodesByLine[ln]
+		if not seen then
+			seen = {}
+			seenNodesByLine[ln] = seen
 		end
+		ptRecordLine(v, 0, seen, out, ln)
+		local dp = out.dynPcs
+		if not dp then
+			dp = {}
+			out.dynPcs = dp
+		end
+		-- Store immutable trie directly (O(1), checked via `ptHas(dp[pc], cid)`).
+		dp[ins.pc] = v
 	elseif v == -2 then
 		local u = out.upval
 		if not u then
@@ -15592,10 +16091,9 @@ local function recordCallTarget(qLines, lo, cur, ins, out, prevIns)
 			bp[ln] = row
 		end
 		row[v] = true
-		-- Track indirect local-alias call (`local h = ...; h()`, `MOVE ins.a, src` where `src ~= ins.a`):
-		-- when O2 inlines a 1-hop producer `pick() -> note` into `g` (`local h = pick(); h()`), `g`
-		-- keeps `GETUPVAL R_h, note; MOVE R_call, R_h; CALL R_call` (Astra B17).
-		if prevIns and prevIns.op == OP.MOVE and prevIns.a == ins.a and prevIns.b ~= ins.a then
+		-- Track reaching indirect local-alias call (`srcKind[ins.a] == "alias"`, surviving
+		-- intervening argument prep like `h(1)`, Astra B17/B18/B21/S35, Sonnet v9 SF2).
+		if srcKind and srcKind[ins.a] == "alias" then
 			local am = out.aliasProto
 			if not am then
 				am = {}
@@ -15607,26 +16105,30 @@ local function recordCallTarget(qLines, lo, cur, ins, out, prevIns)
 				am[ln] = arow
 			end
 			arow[v] = true
+			local apc = out.aliasPcs
+			if not apc then
+				apc = {}
+				out.aliasPcs = apc
+			end
+			apc[ins.pc] = v
 		end
 	end
 end
 
 -- Shared forward basic-block dataflow over reachable `q.origCode` (monotone finite-height lattice:
--- nil < {-1, pid, -2} < DYN_TABLE(subset of {-2, pids}) < -3, no wildcard overflow). Runs lazily
--- per candidate proto with a single-pass loop when `q` is straight-line (zero block allocations),
--- achieving O(|code|) on straight-line code and loops (Astra B12/B13/B14/B15/S5/S12/S19/S25/S31,
--- Sonnet v7 S1/S2, Sonnet v8 S2/N-a).
+-- nil < {-1, pid, -2} < DYN_TRIE(subset of {-2, pids}) < -3, no wildcard overflow). Runs lazily
+-- per candidate proto with a single-pass loop on straight-line code and a min-PC worklist over
+-- immutable 16-way persistent tries + per-node memoized return summaries on branching CFGs
+-- (Astra B12–B15/B18/B21/S5/S12/S19/S25/S31/S33/S38, Sonnet v7 S1/S2, v8 S2/N-a, v9 SF1).
 local function computeCallTargets(idx, q, code, qLines, lo)
 	if q.sizecode == 0 or not code[0] then
 		return false
 	end
 	local hasJump, refCap, mrBase = false, nil, nil
 	-- Seed `seenWrite` with entry parameter registers so overwriting a parameter once (`c = note`,
-	-- Astra B12 / Sonnet v7 S2) marks it reassigned. Reset scratch registers consumed by a 0-result
-	-- CALL (`print("x")`, Astra S19 / Sonnet v8 N-a) or an immediate-literal table store
-	-- (`LOADK/LOADN/LOADB/LOADNIL R; SETTABLEKS R, ...`, Sonnet v8 N-a) while preserving real
-	-- local reassignments (`local h = "s"; t.x = h; h = note`, where `LOADK` is not a dead temp
-	-- ONLY when the preceding write is not immediately followed by a single-use temp consumer).
+	-- Astra B12 / Sonnet v7 S2) marks it reassigned; reset scratch registers consumed by a 0-result
+	-- CALL (`print("x")`, Astra S19 / Sonnet v8 N-a) so earlier dead call temps do not turn a later
+	-- immutable local into a reassignment.
 	local seenWrite, multiWrite = {}, nil
 	for r = 0, q.numparams - 1 do
 		seenWrite[r] = true
@@ -15685,18 +16187,18 @@ local function computeCallTargets(idx, q, code, qLines, lo)
 		entry[r] = -3
 	end
 	local out = {}
+	local seenNodesByLine = {}
 	if not hasJump then
 		local cur = entry
-		local prevIns = nil
+		local srcKind = {}
 		pc = 0
 		while pc < q.sizecode do
 			local ins = code[pc]
 			if ins then
 				if ins.op == OP.CALL then
-					recordCallTarget(qLines, lo, cur, ins, out, prevIns)
+					recordCallTarget(qLines, lo, cur, srcKind, ins, out, seenNodesByLine)
 				end
-				stepCallTarget(idx, q, refCap, multiWrite, cur, ins, mrBase)
-				prevIns = ins
+				stepCallTarget(idx, q, refCap, multiWrite, cur, srcKind, ins, mrBase)
 				pc += ins.size
 			else
 				pc += 1
@@ -15709,40 +16211,46 @@ local function computeCallTargets(idx, q, code, qLines, lo)
 	end
 	local blockAt = buildBasicBlocks(q, code)
 	local inSet = { [0] = entry }
+	local inKind = { [0] = {} }
 	local inQueue = { [0] = true }
-	local queue = { 0 }
-	local head = 1
-	while head <= #queue do
-		local bPc = queue[head]
-		head += 1
+	local heap = { 0 }
+	while #heap > 0 do
+		local bPc = pcHeapPop(heap)
 		inQueue[bPc] = nil
 		local blk = blockAt[bPc]
 		if blk then
 			local cur = table.clone(inSet[bPc])
+			local sk = table.clone(inKind[bPc])
 			for _, ins in blk.insns do
-				stepCallTarget(idx, q, refCap, multiWrite, cur, ins, mrBase)
+				stepCallTarget(idx, q, refCap, multiWrite, cur, sk, ins, mrBase)
 			end
 			for _, sPc in blk.succs do
 				local sin = inSet[sPc]
 				if not sin then
 					inSet[sPc] = table.clone(cur)
+					inKind[sPc] = table.clone(sk)
 					inQueue[sPc] = true
-					table.insert(queue, sPc)
+					pcHeapPush(heap, sPc)
 				else
+					local skIn = inKind[sPc]
 					local changed = false
 					for r, cv in cur do
-						local sv = sin[r]
-						if not dynTableEqual(sv, cv) then
-							local nv = joinCallVal(sv, cv)
-							if not dynTableEqual(nv, sv) then
-								sin[r] = nv
-								changed = true
-							end
+						local nv, grew = joinCallValGrew(sin[r], cv)
+						if grew then
+							sin[r] = nv
+							changed = true
+						end
+					end
+					for r, ck in sk do
+						local jk = joinSrcKind(skIn[r], ck)
+						if jk ~= skIn[r] then
+							skIn[r] = jk
+							changed = true
 						end
 					end
 					if changed and not inQueue[sPc] then
 						inQueue[sPc] = true
-						table.insert(queue, sPc)
+						pcHeapPush(heap, sPc)
 					end
 				end
 			end
@@ -15752,13 +16260,12 @@ local function computeCallTargets(idx, q, code, qLines, lo)
 		local blk = blockAt[bPc]
 		if blk then
 			local cur = table.clone(sin)
-			local prevIns = nil
+			local sk = table.clone(inKind[bPc])
 			for _, ins in blk.insns do
 				if ins.op == OP.CALL then
-					recordCallTarget(qLines, lo, cur, ins, out, prevIns)
+					recordCallTarget(qLines, lo, cur, sk, ins, out, seenNodesByLine)
 				end
-				stepCallTarget(idx, q, refCap, multiWrite, cur, ins, mrBase)
-				prevIns = ins
+				stepCallTarget(idx, q, refCap, multiWrite, cur, sk, ins, mrBase)
 			end
 		end
 	end
@@ -16031,17 +16538,17 @@ local function isBareLoadKey(key)
 		return false
 	end
 	return key == OP.LOADNIL or key == OP.LOADK or key == OP.LOADKX
-		or key == OP.GETGLOBAL or key == OP.GETIMPORT or key == OP.CALL
+		or key == OP.GETGLOBAL or key == OP.GETIMPORT or key == OP.GETUPVAL or key == OP.CALL
 end
 
 -- Lazily group non-trivial op keys of `q` by line in ONE O(|q.code|) pass, shared by both
--- `buildNoInlineOwnerIndex` and `hasForeignChildLine` (Astra S29, Sonnet v8 S1).
+-- `buildNoInlineOwnerIndex` and `hasForeignChildLine` (Astra B19/S29, Sonnet v8 S1).
 local function getProtoLineOpSeqs(lineSeqCache, q, stripUpval)
 	if not lineSeqCache then
 		-- Direct single-proto build when no shared cache is passed.
 		lineSeqCache = {}
 	end
-	local cache = stripUpval and lineSeqCache.noUp or lineSeqCache.full
+	local cache = if stripUpval then lineSeqCache.noUp else lineSeqCache.full
 	if not cache then
 		cache = {}
 		if stripUpval then
@@ -16400,6 +16907,7 @@ local function buildNoInlineOwnerIndex(chunk)
 	local idx = {
 		chunk = chunk,
 		parents = parents,
+		homeParent = homeParent,
 		tin = tin,
 		tout = tout,
 		endLine = endLine,
@@ -16412,6 +16920,7 @@ local function buildNoInlineOwnerIndex(chunk)
 		upvalTargetCache = {},
 		upvalInProg = {},
 		protoRetSummary = {},
+		dynRetCache = nil,
 		lineSeqCache = lineSeqCache,
 		retProducersByLine = nil,
 		tableLitCb = nil,
@@ -16561,7 +17070,7 @@ local function protoSharesLine(idx, a, b)
 end
 
 local function getCallTargets(idx, q)
-	if not idx.rawCalls[q] then
+	if not idx.rawCalls[q] and q ~= idx.chunk.main and not q.isvararg then
 		return false
 	end
 	local ct = idx.nonGlobalCalls[q]
@@ -16572,10 +17081,9 @@ local function getCallTargets(idx, q)
 	return ct
 end
 
--- Lazily index single-line producer protos (`local function pick() return note end`) by
--- `(line, returnedCalleePid)` for Astra B17: when O2 inlines `pick` into `g` (`local h = pick();
--- h()`) on the same physical line, `g` keeps an indirect alias call (`aliasProto[line][calleeId]`)
--- while a sibling producer `pick` on `line` returns `calleeId`.
+-- Lazily index single-line pure producer protos (`local function pick() return ..., note end`) by
+-- `(line, returnedCalleePid)` -> list of lexical home parents (`homeParent[pr.id]`). Covers ALL
+-- fixed result slots (Astra B22) and lets callers check lexical visibility (`isAncestorOf`, Astra S35).
 local function getRetProducersByLine(idx)
 	local map = idx.retProducersByLine
 	if map ~= nil then
@@ -16584,32 +17092,53 @@ local function getRetProducersByLine(idx)
 	map = {}
 	local chunk = idx.chunk
 	local endLine = idx.endLine
+	local homeParent = idx.homeParent
 	for id = 0, #chunk.protos do
 		local pr = chunk.protos[id]
 		if pr ~= chunk.main and not pr.isvararg and pr.sizecode > 0 and pr.sizecode <= 16 then
 			local ln = pr.linedefined
-			if ln and ln > 0 and endLine[pr] == ln then
-				-- Only pure producers without calls (`local function pick() return note end`).
-				if not idx.rawCalls[pr] then
+			if ln and ln > 0 and endLine[pr] == ln and not idx.rawCalls[pr] then
+				local par = homeParent[id]
+				if par then
 					local sum = getProtoRetSummary(idx, id)
-					local sl = sum.slots[1]
-					local v = sl and sl.val
-					if type(v) == "number" and v >= 0 then
-						local row = map[ln]
-						if not row then
-							row = {}
-							map[ln] = row
-						end
-						row[v] = true
-					elseif type(v) == "table" then
-						for pid in v do
-							if pid >= 0 then
+					local seenPid = nil
+					for _, sl in sum.slots do
+						local v = sl and sl.val
+						if type(v) == "number" and v >= 0 then
+							seenPid = seenPid or {}
+							if not seenPid[v] then
+								seenPid[v] = true
 								local row = map[ln]
 								if not row then
 									row = {}
 									map[ln] = row
 								end
-								row[pid] = true
+								local plist = row[v]
+								if not plist then
+									plist = {}
+									row[v] = plist
+								end
+								table.insert(plist, par)
+							end
+						elseif type(v) == "table" then
+							seenPid = seenPid or {}
+							local vFlat = {}
+							ptCollectToSet(v, 0, vFlat)
+							for pid in vFlat do
+								if pid >= 0 and not seenPid[pid] then
+									seenPid[pid] = true
+									local row = map[ln]
+									if not row then
+										row = {}
+										map[ln] = row
+									end
+									local plist = row[pid]
+									if not plist then
+										plist = {}
+										row[pid] = plist
+									end
+									table.insert(plist, par)
+								end
 							end
 						end
 					end
@@ -16621,7 +17150,21 @@ local function getRetProducersByLine(idx)
 	return map
 end
 
-local function callTargetsAllow(idx, ct, line, calleeId, sameLine)
+local function hasVisibleProducer(idx, scopeProto, line, calleeId)
+	local row = getRetProducersByLine(idx)[line]
+	local plist = row and row[calleeId]
+	if not plist then
+		return false
+	end
+	for _, prodPar in plist do
+		if isAncestorOf(idx, prodPar, scopeProto) then
+			return true
+		end
+	end
+	return false
+end
+
+local function callTargetsAllow(idx, p, callPc, owner, ct, line, calleeId, sameLine)
 	if not ct then
 		return false
 	end
@@ -16634,13 +17177,14 @@ local function callTargetsAllow(idx, ct, line, calleeId, sameLine)
 	end
 	-- On minified/same-line code (`owner` and `p` share one physical line), suppress mutual
 	-- wrapping from unrelated same-line functions making direct single-def local/upval calls,
-	-- EXCEPT when `owner` executes an indirect alias call (`local h = ...; h()`, `aliasProto`)
-	-- matching a same-line pure producer `pick() -> calleeId` (Astra B17).
+	-- EXCEPT when BOTH `owner` and `p`'s call at `callPc` are indirect alias calls (`aliasProto` /
+	-- `aliasPcs`) to `calleeId` AND a pure producer returning `calleeId` is lexically visible to
+	-- `owner` (Astra B17/B21/B22/S35, Sonnet v9 SF2).
 	if sameLine then
 		local am = ct.aliasProto and ct.aliasProto[line]
-		if am and am[calleeId] then
-			local prod = getRetProducersByLine(idx)[line]
-			if prod and prod[calleeId] then
+		if am and am[calleeId] and callPc and hasVisibleProducer(idx, owner, line, calleeId) then
+			local pct = getCallTargets(idx, p)
+			if pct and pct.aliasPcs and pct.aliasPcs[callPc] == calleeId then
 				return true
 			end
 		end
@@ -16676,16 +17220,16 @@ local function lowerBoundInt(arr, val)
 end
 
 -- Lazily compute sorted strictly-interior multiline child spans `(clo, chi)` plus verified closing
--- lines `chi` for parent `p` when `not optimizedInput(chunk)` (Astra B6/B8/B11/B16/S16/S17/S20/S27/S29):
+-- lines `chi` for parent `p` when `not optimizedInput(chunk)` (Astra B6/B8/B11/B16/B19/B20/S16/S17/S20/S27/S29/S36):
 --   - Strictly interior lines `(clo, chi)` when `chi > clo + 1`;
 --   - Closing line `chi` (`chi > clo`) ONLY when corroborated by:
 --     (a) `p` executing an instruction strictly inside `(clo, chi)` (O(log L) lower-bound lookup), OR
 --     (b) a non-CALL, non-loop-back, non-table-store backward line transition from `prevLn > chi`
 --         into `clo` or `chi` (handles 1-body-line multiline children like B11 while excluding O0
 --         closing-line code S16, multiline CALL args, and multiline table-field stores S27), OR
---     (c) a >= 2-op non-trivial contiguous body sequence (capture-stripped when `c.nups > 0` so
---         inlined `SETUPVAL`/`GETUPVAL` -> local writes still match, Astra B16) of a 0-param child
---         copied on line `chi`, using the shared O(|code|) per-line sequence index (Astra S29).
+--     (c) a >= 2-op unstripped contiguous body sequence with a non-bare-load op, OR (for capturing
+--         0-param children whose upval ops become locals on inline, B16/B19/B20) a shared dynamic
+--         reassigned callee `dynOf[chi][cid]` between `ch.c` and `p` (rejects O0 `f(true)`, S36).
 local function hasForeignChildLine(idx, p, line)
 	local entry = idx.foreignLines[p]
 	if entry == nil then
@@ -16756,7 +17300,7 @@ local function hasForeignChildLine(idx, p, line)
 			table.sort(distinctLines)
 		end
 		-- Single O(C log L) pass over children + shared lazy O(|p.code|) line-op index (Astra S20/S29).
-		local closing, pByLine, pByLineNoUp = nil, nil, nil
+		local closing, pByLine, pCtLoaded, pCt = nil, nil, false, nil
 		for _, ch in kids do
 			local clo, chi = ch.clo, ch.chi
 			local hit = false
@@ -16771,30 +17315,43 @@ local function hasForeignChildLine(idx, p, line)
 					or (backMax[clo] and backMax[clo] > chi) then
 					hit = true
 				elseif ch.c.numparams == 0 and ch.c.sizecode <= 32 then
-					local stripUp = ch.c.nups > 0
-					local qSeq
-					if stripUp then
-						if not pByLineNoUp then
-							pByLineNoUp = getProtoLineOpSeqs(idx.lineSeqCache, p, true)
-						end
-						qSeq = pByLineNoUp[chi]
-					else
-						if not pByLine then
-							pByLine = getProtoLineOpSeqs(idx.lineSeqCache, p, false)
-						end
-						qSeq = pByLine[chi]
+					if not pByLine then
+						pByLine = getProtoLineOpSeqs(idx.lineSeqCache, p, false)
 					end
-					local cSeq = qSeq and getProtoLineOpSeqs(idx.lineSeqCache, ch.c, stripUp)[chi]
+					local qSeq = pByLine[chi]
+					local cSeq = qSeq and getProtoLineOpSeqs(idx.lineSeqCache, ch.c, false)[chi]
 					if cSeq and #cSeq >= 2 and #qSeq >= #cSeq then
 						local hasCompute = false
 						for _, k in cSeq do
-							if k ~= OP.CALL then
+							if not isBareLoadKey(k) then
 								hasCompute = true
 								break
 							end
 						end
 						if hasCompute and kmpSeqMatch(qSeq, cSeq) then
 							hit = true
+						end
+					end
+					if not hit and ch.c.nups > 0 then
+						-- Capturing 0-param child (`B16`/`B19`/`B20`): upvalue ops disappear when
+						-- inlined into `p`; corroborate via shared reassigned callee `dynOf[chi][cid]`
+						-- rather than bare-load stripping so O0 `f(true)` stays 0 guards (Astra S36).
+						local cCt = getCallTargets(idx, ch.c)
+						local cDof = cCt and cCt.dynOf and cCt.dynOf[chi]
+						if cDof then
+							if not pCtLoaded then
+								pCtLoaded = true
+								pCt = getCallTargets(idx, p)
+							end
+							local pDof = pCt and pCt.dynOf and pCt.dynOf[chi]
+							if pDof then
+								for cid in cDof do
+									if pDof[cid] then
+										hit = true
+										break
+									end
+								end
+							end
 						end
 					end
 				end
@@ -16821,7 +17378,7 @@ end
 -- Check whether an owner `owner ~= callee` (already known not to be an ancestor of `p`) can have
 -- emitted the residual CALL to `callee` on `line`. (`owner == callee` self-forwarding is handled
 -- directly in O(1) inside `inlinedCallAtLine`, Astra S9.)
-local function siblingOwnerAllows(idx, p, owner, callee, line)
+local function siblingOwnerAllows(idx, p, callPc, owner, callee, line)
 	local sameLine = owner.linedefined == line and (idx.endLine[owner] or owner.linedefined) == line
 		and p.linedefined == line
 	if sameLine and not isAncestorOf(idx, p, owner) then
@@ -16846,7 +17403,7 @@ local function siblingOwnerAllows(idx, p, owner, callee, line)
 	if not (raw and raw[line]) then
 		return false
 	end
-	return callTargetsAllow(idx, getCallTargets(idx, owner), line, callee.id, sameLine)
+	return callTargetsAllow(idx, p, callPc, owner, getCallTargets(idx, owner), line, callee.id, sameLine)
 end
 
 -- Lazily partition a large point bucket (`#pts > 4`) by exact eligibility class and owner shape
@@ -16939,7 +17496,7 @@ local function buildPointLineIndex(idx, line, pts)
 						protoByCallee = protoByCallee or {}
 						protoCounts = protoCounts or {}
 						for cid in bp do
-							if am and am[cid] and prod and prod[cid] then
+							if am and am[cid] and prod and prod[cid] and hasVisibleProducer(idx, owner, line, cid) then
 								-- Same-line B17 alias+producer owner must also be checked when `p.linedefined == line`.
 								if not (dof and dof[cid]) then
 									dynByCallee = dynByCallee or {}
@@ -17021,13 +17578,13 @@ local function buildPointLineIndex(idx, line, pts)
 	return pi
 end
 
-local function checkOwnerList(idx, p, line, args, callee, list, argIdx)
+local function checkOwnerList(idx, p, callPc, line, args, callee, list, argIdx)
 	if not list then
 		return false
 	end
 	for _, owner in list do
 		if owner ~= callee and not isAncestorOf(idx, owner, p)
-			and siblingOwnerAllows(idx, p, owner, callee, line)
+			and siblingOwnerAllows(idx, p, callPc, owner, callee, line)
 			and not argHasClosure(args, owner.id, argIdx) then
 			return true
 		end
@@ -17035,22 +17592,35 @@ local function checkOwnerList(idx, p, line, args, callee, list, argIdx)
 	return false
 end
 
-function Printer:inlinedCallAtLine(p, line, args, callee, callB)
+function Printer:inlinedCallAtLine(p, callPc, line, args, callee, callB)
 	local idx = self:inlineOwnerIndex()
 	local argIdx = idx.argIdx
 	-- 1) Direct O(1) `owner == callee` check (`df8` / F0b, branchless or constant-folded single-line
-	--    self-forwarding `f(x, k)`): fires only when `callee` has a parameter/refcap-driven CALL
-	--    (`ct.param[line]`) whose bytecode arity (`ins.b`) matches the residual call's arity (so an
-	--    outer direct call like `f(print)` or `apply(tostring, 1)` whose arg count differs from `k()`
-	--    inside `f`/`apply` is not spuriously wrapped at O1, Sonnet v7/v8 N7; while `f(1, f)` ->
-	--    `k(1, nil)` keeps identical `ins.b`, Astra B3 / Opus `df8`).
+	--    self-forwarding `f(x, k)`): fires when `callee` has a parameter/refcap-driven CALL
+	--    (`ct.param[line]`) whose bytecode arity (`ins.b`) matches the residual call's arity
+	--    (keeping O1 `f(print)` / `apply(tostring, 1)` unwrapped, Sonnet v7/v8 N7), OR when caller
+	--    `p`'s own call at `callPc` collapsed a dynamic reassignment or an inlined-producer alias
+	--    (Astra B18 / B18b).
 	if callee.numparams > 0 and idx.rawCalls[callee] and idx.rawCalls[callee][line]
 		and not isAncestorOf(idx, callee, p) then
 		local ct = getCallTargets(idx, callee)
 		local arityRow = ct and ct.paramArity and ct.paramArity[line]
-		if arityRow and (callB == nil or arityRow[callB] or arityRow[0] or callB == 0)
-			and not argHasClosure(args, callee.id, argIdx) then
-			return true
+		if arityRow and not argHasClosure(args, callee.id, argIdx) then
+			if callB == nil or arityRow[callB] or arityRow[0] or callB == 0 then
+				return true
+			elseif callPc then
+				local pct = getCallTargets(idx, p)
+				if pct then
+					local dp = pct.dynPcs and pct.dynPcs[callPc]
+					if dp and ptHas(dp, callee.id) then
+						return true
+					end
+					if pct.aliasPcs and pct.aliasPcs[callPc] == callee.id
+						and hasVisibleProducer(idx, p, line, callee.id) then
+						return true
+					end
+				end
+			end
 		end
 	end
 	-- 2) Check point intervals (`lo == hi == line`) for `owner ~= callee`: small buckets (<= 4)
@@ -17060,7 +17630,7 @@ function Printer:inlinedCallAtLine(p, line, args, callee, callB)
 	local pts = idx.pointByLine[line]
 	if pts then
 		if #pts <= 4 then
-			if checkOwnerList(idx, p, line, args, callee, pts, argIdx) then
+			if checkOwnerList(idx, p, callPc, line, args, callee, pts, argIdx) then
 				return true
 			end
 		else
@@ -17068,17 +17638,17 @@ function Printer:inlinedCallAtLine(p, line, args, callee, callB)
 			if not pi then
 				pi = buildPointLineIndex(idx, line, pts)
 			end
-			if checkOwnerList(idx, p, line, args, callee, pi.wild, argIdx) then
+			if checkOwnerList(idx, p, callPc, line, args, callee, pi.wild, argIdx) then
 				return true
 			end
-			if pi.dynByCallee and checkOwnerList(idx, p, line, args, callee, pi.dynByCallee[callee.id], argIdx) then
+			if pi.dynByCallee and checkOwnerList(idx, p, callPc, line, args, callee, pi.dynByCallee[callee.id], argIdx) then
 				return true
 			end
 			if p.linedefined ~= line then
-				if checkOwnerList(idx, p, line, args, callee, pi.multiWild, argIdx) then
+				if checkOwnerList(idx, p, callPc, line, args, callee, pi.multiWild, argIdx) then
 					return true
 				end
-				if pi.protoByCallee and checkOwnerList(idx, p, line, args, callee, pi.protoByCallee[callee.id], argIdx) then
+				if pi.protoByCallee and checkOwnerList(idx, p, callPc, line, args, callee, pi.protoByCallee[callee.id], argIdx) then
 					return true
 				end
 			end
@@ -17096,7 +17666,7 @@ function Printer:inlinedCallAtLine(p, line, args, callee, callB)
 				end
 				local owner = iv.p
 				if owner ~= callee and not isAncestorOf(idx, owner, p)
-					and siblingOwnerAllows(idx, p, owner, callee, line)
+					and siblingOwnerAllows(idx, p, callPc, owner, callee, line)
 					and not argHasClosure(args, owner.id, argIdx) then
 					return true
 				end
@@ -17109,7 +17679,7 @@ function Printer:inlinedCallAtLine(p, line, args, callee, callB)
 				end
 				local owner = iv.p
 				if owner ~= callee and not isAncestorOf(idx, owner, p)
-					and siblingOwnerAllows(idx, p, owner, callee, line)
+					and siblingOwnerAllows(idx, p, callPc, owner, callee, line)
 					and not argHasClosure(args, owner.id, argIdx) then
 					return true
 				end
@@ -17119,7 +17689,7 @@ function Printer:inlinedCallAtLine(p, line, args, callee, callB)
 			for _, iv in node.byLo do
 				local owner = iv.p
 				if owner ~= callee and not isAncestorOf(idx, owner, p)
-					and siblingOwnerAllows(idx, p, owner, callee, line)
+					and siblingOwnerAllows(idx, p, callPc, owner, callee, line)
 					and not argHasClosure(args, owner.id, argIdx) then
 					return true
 				end
@@ -17181,7 +17751,7 @@ function Printer:noInlineCallee(e, fctx)
 	end
 	local callIns = (p.origCode or p.code)[e.callPc]
 	local callB = callIns and callIns.op == OP.CALL and callIns.b or nil
-	if self:inlinedCallAtLine(p, line, e.args, callee, callB) then
+	if self:inlinedCallAtLine(p, e.callPc, line, e.args, callee, callB) then
 		return var
 	end
 	return nil

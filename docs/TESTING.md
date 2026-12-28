@@ -315,9 +315,9 @@ emits `(nil or f)(args)` (wrapped in `do ... end` at statement start by
     programs that define higher-order parameter-calling helpers on line 1: on
     150 `fuzz_r2` seeds (`3600000..3600149`, classifying `(nil or NAME)` as
     self-recursive iff `NAME` matches generator recursion names `rec<N>`):
-    - one-line `O1g1`: `21/150` programs (`42` non-recursive guards; `40/150`
+    - one-line `O1g1`: `22/150` programs (`44` non-recursive guards; `41/150`
       including `rec<N>`);
-    - one-line `O2g1`: `29/150` programs (`58` non-recursive guards; `45/150`
+    - one-line `O2g1`: `40/150` programs (`80` non-recursive guards; `53/150`
       including `rec<N>`);
     - original multi-line `O1g1`: `0/150` non-recursive (`26/150` with `rec<N>`);
     - original multi-line `O2g1`: `2/150` programs (`4` non-recursive guards on
