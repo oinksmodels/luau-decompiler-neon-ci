@@ -12201,3 +12201,24 @@ A/A: identical build bytes; relative timing differences are noise.
 | upvalues | O2g0 | 192 | 1.902 | 1.936 | 2.153 | 2.153 |
 
 </details>
+
+## [Run 52208106492 · attempt 1](https://github.com/oinksmodels/luau-decompiler-neon-ci/actions/runs/52208106492/attempts/1)
+
+- Base: `main:builds/LuauDecompiler_v17_wip.luau` @ `6e904d1bc6ba0863031dac3348381163dab1e121` (sha256 `b60302cb2639`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `ecffe6968997eff45eef986dabfb9d716760302a` (sha256 `4c777c181d35`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| split_setlist | O1g1 | 1000 | 1.059 | 1.062 | 0.997 | 0.999 | 0.999 | same | PASS  |
+| split_setlist | O2g1 | 1000 | 1.018 | 1.008 | 1.000 | 0.999 | 0.999 | same | PASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| split_setlist | O1g1 | 500 | 2.067 | 2.060 | 1.999 | 1.999 |
+| split_setlist | O1g1 | 1000 | 2.099 | 2.115 | 1.999 | 1.999 |
+| split_setlist | O2g1 | 500 | 1.988 | 1.924 | 1.999 | 1.999 |
+| split_setlist | O2g1 | 1000 | 2.065 | 2.101 | 1.999 | 1.999 |
+
+</details>
