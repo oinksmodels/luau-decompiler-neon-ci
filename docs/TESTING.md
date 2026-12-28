@@ -301,28 +301,41 @@ emits `(nil or f)(args)` (wrapped in `do ... end` at statement start by
     PR #53); `inline_hunt_alias 1–300`: `v16j = 9`, `main = 268`, PR F = `268`;
     `inline_hunt_p4 1–300`: `v16j = 10`, `main = 268`, PR F = `268`.
 - **Minified (one-line) readability residual (open promotion item):**
-  - On normal multi-line suite inputs, non-self-recursive O1 calls have 0 extra
-    guards (`bundle/check.py load` is 12/12 identical vs `main`).
+  - On normal multi-line suite inputs (`tests/regress.luau`, `tests/style.luau`,
+    `tests/regress.d/*.luau`), non-self-recursive O1 calls have 0 extra guards
+    vs `main` (in `tests/frames_f0b.luau`, four dynamically self-passed `f(f)`
+    `DF_call_1L__*` cases also emit an O1 guard on the shared single-line
+    helper).
   - On one-line (minified) inputs, removing the Step 4 body-copy heuristic
     eliminates the helper-count cliff (`N=20` O1g1 = `0`, `N=160` O2g1 = `0`,
-    `R029_deep_call_accumulator` one-line = `0`), while a residual remains on
-    minified programs that define higher-order parameter-calling helpers on line
-    1: on 150 one-line `fuzz_r2` seeds (`3600000..3600149`), non-self-recursive
-    guards appear in `22/150` programs (`44` guards) at `O1g1` and `40/150`
-    (`80` guards) at `O2g1` (`0` multiline; total guarded including
-    self-recursive: `41/150` `O1g1` / `53/150` `O2g1`).
+    `R029_deep_call_accumulator` one-line = `0`), and dynamic-callee tracking
+    is scoped to concrete proto IDs (`dynOf`) so one dynamic call (e.g.
+    `coroutine.wrap(...)()`, `a or b`, `select`, or a reused register) does not
+    guard unrelated helpers on the same line. A residual remains on minified
+    programs that define higher-order parameter-calling helpers on line 1: on
+    150 `fuzz_r2` seeds (`3600000..3600149`, classifying `(nil or NAME)` as
+    self-recursive iff `NAME` matches generator recursion names `rec<N>`):
+    - one-line `O1g1`: `22/150` programs (`44` non-recursive guards; `41/150`
+      including `rec<N>`);
+    - one-line `O2g1`: `40/150` programs (`80` non-recursive guards; `53/150`
+      including `rec<N>`);
+    - original multi-line `O1g1`: `0/150` non-recursive (`26/150` with `rec<N>`);
+    - original multi-line `O2g1`: `2/150` programs (`4` non-recursive guards on
+      seeds `3600022` `find4` and `3600098` `find7`, non-recursive helpers in a
+      multret argument position; `27/150` with `rec<N>`).
 - **Other documented limits (not regressions vs `v16j` or `main`):**
   - Second-generation round-tripping of a *non-recursive* guarded own-line call
     (`(nil or f)(x)` recompiled at O2 produces bytecode byte-identical to plain
     `f(x)` compiled at O1, so no bytecode witness distinguishes it on a second
     decompile; self-recursive guards remain idempotent across round trips).
-  - Fully single-line inline-depth-5 chains (`tests/open_bugs.luau`:
-    `PRF_OPEN_B5_1LINE_CHAIN`, `PRF_OPEN_SONNET_V5_B1`,
-    `PRF_OPEN_ASTRA_V6_B9_LEN`, `PRF_OPEN_ASTRA_V6_B9_UNM`,
-    `PRF_OPEN_ASTRA_V6_B10_PREFIX28`, and Sonnet v6 `B3` variants `H1`/`H2`/
-    `H4`/`H11`/`H12`) fail O2g0–g2 identically on `v16j` and `main` and are
-    tracked for F2 / v17.2 (`B9`, `B10`, and `H1`/`H2`/`H4` are moot because
-    the Step 4 body-copy heuristic was removed).
+  - Fully single-line inline-depth-5 chains fail O2g0–g2 identically on `v16j`
+    and `main` and are tracked for F2 / v17.2. Five exact repros are committed
+    in `tests/open_bugs.luau` (`PRF_OPEN_B5_1LINE_CHAIN`,
+    `PRF_OPEN_SONNET_V5_B1`, `PRF_OPEN_ASTRA_V6_B9_LEN`,
+    `PRF_OPEN_ASTRA_V6_B9_UNM`, `PRF_OPEN_ASTRA_V6_B10_PREFIX28`); additional
+    Sonnet v6 `B3` variants (`H1`/`H2`/`H4`/`H11`/`H12`) share the same limit
+    (`B9`, `B10`, and `H1`/`H2`/`H4` are moot because the Step 4 body-copy
+    heuristic was removed).
   - Short unrolled creation loops that duplicate a `DUPCLOSURE` at two distinct
     lexical sites (`S5`) remain a pre-existing O2 limitation tracked separately
     from single-site R23 closure sharing.
