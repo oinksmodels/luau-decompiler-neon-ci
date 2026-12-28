@@ -13218,3 +13218,26 @@ A/A: identical build bytes; relative timing differences are noise.
 | nested_captures | O2g0 | 1024 | 2.189 | 2.144 | 1.979 | 1.980 |
 
 </details>
+
+## [Run 52217354323 · attempt 1](https://github.com/oinksmodels/luau-decompiler-neon-ci/actions/runs/52217354323/attempts/1)
+
+- Base: `main:builds/LuauDecompiler_v17_wip.luau` @ `09fefeffe09c9f9314956ebe59c2e536309d8dc3` (sha256 `4c777c181d35`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `7e4ae1efd084c56d3b10c9dd785dfe911a9b232e` (sha256 `3661f66f6b53`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| inline4 #64 | O1g2 | 128 | 1.225 | 1.226 | 0.999 | 1.055 | 1.055 | same | XPASS  |
+| inline4 #64 | O2g0 | 128 | 1.146 | 1.135 | 1.000 | 1.047 | 1.047 | same | XPASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| inline4 | O1g2 | 32 | 1.868 | 1.893 | 1.851 | 1.851 |
+| inline4 | O1g2 | 64 | 2.339 | 2.250 | 2.181 | 2.181 |
+| inline4 | O1g2 | 128 | 2.337 | 2.431 | 1.979 | 1.979 |
+| inline4 | O2g0 | 32 | 1.706 | 1.743 | 1.839 | 1.839 |
+| inline4 | O2g0 | 64 | 2.312 | 2.310 | 2.205 | 2.205 |
+| inline4 | O2g0 | 128 | 2.117 | 2.088 | 1.936 | 1.936 |
+
+</details>
