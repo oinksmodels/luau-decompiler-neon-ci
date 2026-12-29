@@ -14081,3 +14081,34 @@ A/A: identical build bytes; relative timing differences are noise.
 | upvalues | O2g0 | 192 | 1.877 | 1.882 | 2.153 | 2.153 |
 
 </details>
+
+## [Run 52561013672 · attempt 1](https://github.com/oinksmodels/luau-decompiler-neon-ci/actions/runs/52561013672/attempts/1)
+
+- Base: `47834fd611a570e228399eb3d39c0ee92c3e8e99:builds/LuauDecompiler_v17_wip.luau` @ `47834fd611a570e228399eb3d39c0ee92c3e8e99` (sha256 `3661f66f6b53`)
+- Candidate: `bd6a3de1152dfcb0e39f3fc164761d51f6753643:builds/LuauDecompiler_v17_wip.luau` @ `bd6a3de1152dfcb0e39f3fc164761d51f6753643` (sha256 `a50159343cca`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| nested_captures | O1g2 | 1024 | 1.083 | 1.075 | 1.205 | 0.976 | 0.976 | same | FAIL time |
+| nested_captures | O2g0 | 1024 | 1.092 | 1.108 | 0.988 | 0.979 | 0.979 | same | PASS  |
+| split_setlist_tail | O1g1 | 20000 | 1.197 | 1.181 | 0.988 | 1.066 | 1.066 | same | PASS  |
+| split_setlist_tail | O2g1 | 20000 | 1.166 | 1.186 | 0.994 | 1.066 | 1.066 | same | PASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| nested_captures | O1g2 | 128 | 1.816 | 1.757 | 1.844 | 1.844 |
+| nested_captures | O1g2 | 256 | 1.843 | 1.943 | 1.916 | 1.916 |
+| nested_captures | O1g2 | 512 | 2.015 | 2.049 | 1.956 | 1.956 |
+| nested_captures | O1g2 | 1024 | 2.227 | 2.167 | 1.977 | 1.977 |
+| nested_captures | O2g0 | 128 | 1.771 | 1.793 | 1.861 | 1.861 |
+| nested_captures | O2g0 | 256 | 1.942 | 1.890 | 1.925 | 1.925 |
+| nested_captures | O2g0 | 512 | 2.084 | 2.072 | 1.961 | 1.961 |
+| nested_captures | O2g0 | 1024 | 2.181 | 2.240 | 1.980 | 1.980 |
+| split_setlist_tail | O1g1 | 10000 | 2.253 | 2.254 | 2.030 | 2.030 |
+| split_setlist_tail | O1g1 | 20000 | 2.332 | 2.281 | 2.160 | 2.160 |
+| split_setlist_tail | O2g1 | 10000 | 2.090 | 2.202 | 2.030 | 2.030 |
+| split_setlist_tail | O2g1 | 20000 | 2.409 | 2.351 | 2.160 | 2.160 |
+
+</details>
