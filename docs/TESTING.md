@@ -344,18 +344,18 @@ emits `(nil or f)(args)` (wrapped in `do ... end` at statement start by
       function reassigning its callee internally) and
       `OV11_sibling_producer_upval_ml` (`O2g1`/`O2g2`: multi-line sibling
       producer captured as an upvalue rather than a child of `g`).
-    - **Soft-ref `HEAD-LOSS` (7 cells across 4 cases; fail on `v16j`, `main`,
-      and `v9`, passing only on rejected soft-ref heuristics):**
+    - **Soft-ref `HEAD-LOSS` (169 cells across the 923-case ratchet; fail on
+      `v16j` and `main`, passing only on rejected soft-ref heuristics):**
       `PRF_OPEN_SV10_V1_CAVEAT_REAL_REASSIGN` (`O2g1`, committed verbatim in
       `tests/open_bugs.luau`, Opus `SOFT_FOR` from Sonnet `V10-1` Variant C),
-      `OV11_sibling_producer_upval` (`O2g1`/`O2g2`, `v4` only),
-      `OV11_direct_call_result` (`O2g1`/`O2g2`, `v4` only), and
-      `OV11_pick_param` (`O2g1`/`O2g2`, `v4` only). Note:
-      `B17_ownline_4lines` (formerly a C13 GAP on `v4–v9`) now passes
-      O2g1/O2g2 via caller-local child producer detection with forward line
-      provenance (`getLocalInlinedProducers`) and is pinned in
-      `tests/test_ci_tools.py`.
-    - **Accepted O1/O2 readability ceilings (C13/C14/C14b/C15/C16/C16b/C17/C18):**
+      Astra `B26` sibling producers (`SOFT_FOR {v8, v9, v10}`, Opus C19),
+      parameterized `B24` (`v6` only), `OV11_sibling_producer_upval`/
+      `OV11_direct_call_result`/`OV11_pick_param` (`v4` only), and `v4`-only
+      matrix rows (`PM_*`/`PX_*` where `v16j` and `main` also fail). Note:
+      `B17_ownline_4lines` (formerly a C13 GAP on `v4–v9`) and all 117
+      `CONTRACT` rows across `B27`–`B30` and the 630-program producer matrix
+      now pass O2g1/O2g2 and are pinned in `tests/test_ci_tools.py`.
+    - **Accepted O1/O2 readability ceilings (C13–C19):**
       exact callee-scoped O1 ceilings (`OPUS_dyn_or_N4`,
       `SV8_Na_settableks_temp`, `S25_retparam_merge`, `S26_bucket_pool`,
       `SV8_S2a_*`, `SV9_NIT4_*`, `A9_S34_*`/`OV10_S34_*`), O2
