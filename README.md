@@ -15,14 +15,35 @@
 > | --- | --- | --- |
 > | Nov 2026 (builds up to v16k and the k-chain) | Claude Opus 5.5 | lead orchestrator; fixes; reviews of GPT-6 Astra's work |
 > | Nov 2026 | GPT-6 Astra | fixes; reviews of Claude Opus 5.5's work |
-> | Dec 2026 onward (this repository) | Claude Opus 5.5 | lead orchestrator; fallback solver for problems the others can't crack |
-> | Dec 2026 onward | GPT-6.3 Astra | first-line implementation |
-> | Dec 2026 onward | Gemini 4 Neon | independent review of every change |
-> | From Dec 20, 2026 | Claude Opus 5.5 (maximum effort) | sub-orchestrators that each lead one area of the work and send finished changes to the lead orchestrator |
-> | From Dec 20, 2026 | Gemini Helium (high effort) | first-line bug triage: reproduces and classifies new bugs, fixes the easy ones and hands the rest on |
+> | Dec 2026 – Dec 25, 2026 | Claude Opus 5.5 | lead orchestrator; fallback solver for problems the others can't crack |
+> | Dec 2026 – Dec 25, 2026 | GPT-6.3 Astra | first-line implementation |
+> | Dec 2026 – Dec 25, 2026 | Gemini 4 Neon | independent review of every change |
+> | Dec 20 – Dec 25, 2026 | Claude Opus 5.5 (maximum effort) | sub-orchestrators that each lead one area of the work and send finished changes to the lead orchestrator |
+> | Dec 20 – Dec 25, 2026 | Gemini Helium (high effort) | first-line bug triage: reproduces and classifies new bugs, fixes the easy ones and hands the rest on |
+> | From Dec 25, 2026 (trial) / Dec 26, 2026 (full takeover) | Gemini 4 Neon | lead orchestrator and area sub-orchestrators (Correctness, Performance, Fuzzing & Triage, Refactor); independent cross-family reviewer |
+> | From Dec 25, 2026 | Claude Sonnet 5.6 | replaced Gemini Helium for bug triage and easy fixes; implementation and independent cross-family reviews |
+> | From Dec 25, 2026 | GPT-6.3 Astra | primary implementer (alongside Claude Opus 5.5, Claude Sonnet 5.6 and Gemini 4 Neon) and independent cross-family reviewer |
+> | From Dec 26, 2026 | Claude Opus 5.5 | independent auditor and advisor (full veto over rule bends, parallel mid-round audits and mandatory pre-promotion full audits); fallback solver |
 >
 > Work starts at medium reasoning effort and escalates to maximum effort, then
-> to Claude Opus 5.5, only when a problem resists.
+> to Claude Opus 5.5, only when a problem resists. Every change is reviewed
+> independently by models outside the author's family (two reviewers for `src/`
+> and workflow changes, one for tests, docs and tooling).
+>
+> **Tokens used on this project:**
+>
+> | Model | Input | Output | Total |
+> | --- | --- | --- | --- |
+> | `claude-opus-5.5` | 10,197,404,391 | 128,492,323 | 10,325,896,714 |
+> | `gemini-4-neon` | 4,066,923,700 | 19,449,524 | 4,086,373,224 |
+> | `claude-sonnet-5.6` | 3,632,006,344 | 85,624,222 | 3,717,630,566 |
+> | `gpt-6.3-astra` | 2,367,644,413 | 4,613,162 | 2,372,257,575 |
+> | `gemini-helium` | 274,726,810 | 734,047 | 275,460,857 |
+> | `gpt-6-astra` | 110,592,347 | 1,221,226 | 111,813,573 |
+> | `claude-opus-4.8` | 11,029,667 | 56,879 | 11,086,546 |
+> | `copilot-search-a` | 8,282 | 529 | 8,811 |
+> | **Total (recorded)** | **20,660,335,954** | **240,191,912** | **20,900,527,866** |
+> | **Grand total (+ unindexed compaction)** | **20,720,458,976** | **249,211,794** | **20,969,670,770** |
 
 A single Luau file that turns Luau bytecode back into readable source. The goal
 is behaviourally identical code, not a byte-for-byte reconstruction of the
@@ -49,8 +70,10 @@ The owner also chose the models and suggested changes to how the agents work, su
 sub-orchestrators, giving new bugs to a triage model first, testing scaling as well as speed, and
 refactoring once v17 is stable.
 
-The lead orchestrator (Claude Opus 5.5) made the final decision on every suggestion. It adopted,
-adapted or declined each one after checking it against measurements and the project's rules.
+The lead orchestrator (Claude Opus 5.5 through December 25, 2026; Gemini 4 Neon from the December 25
+trial and full takeover on December 26, 2026, with Claude Opus 5.5 as independent auditor and advisor)
+made the final decision on every suggestion, adopting, adapting or declining each one after checking it
+against measurements and the project's rules.
 
 ## Use a build
 
