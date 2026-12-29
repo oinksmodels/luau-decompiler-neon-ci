@@ -14356,13 +14356,18 @@ end
 local function mergeSpans(raw)
 	if #raw == 0 then return nil end
 	table.sort(raw, sortOwnerIntervals)
-	local out = { { lo = raw[1].lo, hi = raw[1].hi, cpc = raw[1].cpc, caps = raw[1].caps, mv = raw[1].mv, bodyOps = raw[1].bodyOps } }
+	local out = { {
+		lo = raw[1].lo, hi = raw[1].hi, cpc = raw[1].cpc, caps = raw[1].caps,
+		mv = raw[1].mv, bodyOps = raw[1].bodyOps, po = raw[1].po, nbody = raw[1].nbody,
+	} }
 	for i = 2, #raw do
 		local sp, last = raw[i], out[#out]
 		if sp.lo <= last.hi then
 			if sp.hi > last.hi then last.hi = sp.hi end
 			if sp.cpc and (last.cpc == nil or sp.cpc < last.cpc) then last.cpc = sp.cpc end
 			if sp.mv then last.mv = true end
+			if not sp.po then last.po = nil end
+			if sp.nbody and (last.nbody == nil or sp.nbody < last.nbody) then last.nbody = sp.nbody end
 			if sp.caps then
 				if last.caps then
 					local c = table.clone(last.caps)
@@ -14382,7 +14387,10 @@ local function mergeSpans(raw)
 				end
 			end
 		else
-			table.insert(out, { lo = sp.lo, hi = sp.hi, cpc = sp.cpc, caps = sp.caps, mv = sp.mv, bodyOps = sp.bodyOps })
+			table.insert(out, {
+				lo = sp.lo, hi = sp.hi, cpc = sp.cpc, caps = sp.caps,
+				mv = sp.mv, bodyOps = sp.bodyOps, po = sp.po, nbody = sp.nbody,
+			})
 		end
 	end
 	return out
@@ -14404,7 +14412,7 @@ local function lineInSpans(spans, ln)
 	return false
 end
 
-local function spanAt(spans, ln)
+local function spanAtIdx(spans, ln)
 	local lo, hi = 1, #spans
 	while lo <= hi do
 		local mid = (lo + hi) // 2
@@ -14414,10 +14422,15 @@ local function spanAt(spans, ln)
 		elseif ln > sp.hi then
 			lo = mid + 1
 		else
-			return sp
+			return sp, mid
 		end
 	end
-	return nil
+	return nil, nil
+end
+
+local function spanAt(spans, ln)
+	local sp = spanAtIdx(spans, ln)
+	return sp
 end
 
 local function spansIntersectRange(spans, lo, hi)
@@ -14430,6 +14443,23 @@ local function spansIntersectRange(spans, lo, hi)
 		else
 			l = m + 1
 		end
+	end
+	return pos <= #spans and spans[pos].lo <= hi
+end
+
+local function spansIntersectRangeExcept(spans, lo, hi, skipIdx)
+	local l, r, pos = 1, #spans, #spans + 1
+	while l <= r do
+		local m = (l + r) // 2
+		if spans[m].hi >= lo then
+			pos = m
+			r = m - 1
+		else
+			l = m + 1
+		end
+	end
+	if pos == skipIdx then
+		pos += 1
 	end
 	return pos <= #spans and spans[pos].lo <= hi
 end
@@ -14893,6 +14923,28 @@ local function ptHasAnyInSpans(node, lvl, base, spans, subMemo)
 		row[spans] = ok
 	end
 	return ok
+end
+
+-- Radix-pruned intersection against `spans` excluding a single disjoint component `skipIdx` (S56c).
+local function ptHasAnyInSpansExcept(node, lvl, base, spans, skipIdx)
+	if lvl == 3 then
+		for _, k in node do
+			local sp, idx = spanAtIdx(spans, k)
+			if sp ~= nil and idx ~= skipIdx then
+				return true
+			end
+		end
+		return false
+	end
+	local stride = lvl == 0 and 4096 or (lvl == 1 and 256 or 16)
+	for s, ch in node do
+		local b = base + s * stride
+		if spansIntersectRangeExcept(spans, b - 2, b + stride - 3, skipIdx)
+			and ptHasAnyInSpansExcept(ch, lvl + 1, b, spans, skipIdx) then
+			return true
+		end
+	end
+	return false
 end
 
 -- Check whether provenance `pv` (`-1`, integer line, or persistent trie of lines) overlaps `spans`,
@@ -16314,15 +16366,57 @@ local function protoMayRetClosureOrParam(idx, pid, pr)
 	return res
 end
 
+-- Memoized contiguous backward body-opcode run length for a big (>32-word) producer span (N1):
+-- each instruction PC in `code` is visited at most ONCE per distinct big span (`bigRunMemo[sp][pc]`),
+-- bounding total footprint verification work to O(|code|) across the whole caller!
+local function bigBodyRunLen(code, ppc, sp, bigRunMemo)
+	local row = bigRunMemo[sp]
+	if not row then
+		row = {}
+		bigRunMemo[sp] = row
+	end
+	local cached = row[ppc]
+	if cached ~= nil then
+		return cached
+	end
+	local bodyOps = sp.bodyOps
+	local need = sp.nbody // 2
+	local chain = {}
+	local c, base = ppc, 0
+	while c >= 0 and #chain < need do
+		local hit = row[c]
+		if hit ~= nil then
+			base = hit
+			break
+		end
+		local j = code[c]
+		if j then
+			local jop = j.op
+			if not bodyOps[jop] or jumpTarget(j) ~= nil or jop == OP.CAPTURE
+				or jop == OP.NEWCLOSURE or jop == OP.DUPCLOSURE then
+				row[c] = 0
+				break
+			end
+			table.insert(chain, c)
+		end
+		c -= 1
+	end
+	local acc = base
+	for i = #chain, 1, -1 do
+		acc += 1
+		row[chain[i]] = acc
+	end
+	return row[ppc] or 0
+end
+
 -- Check whether `ins = code[pc]` (`MOVE` or `GETUPVAL` writing `dest = ins.a`) is the return-slot
 -- write of an inlined non-bare producer body (e.g. `eff` or `big` >32 words): Luau compiles an
 -- inlined body at frame base `>= dest + 1` (leaving `dest` untouched throughout the body) and then
 -- copies the return value down into `dest`, whereas hand-written statements (`OV12_bigprod_*` and
 -- normal O1 code) allocate temps starting at `dest` or read `dest` right before (`print(p)`).
--- Also requires `prev` (the last body op) to sit on a producer span line (`spanCheck` when given) so
--- ordinary consecutive statements on different lines (`fuzz_r2 3600068` L50->L53) never trigger!
--- O(1) bounded backward check (<= 6 instructions).
-local function isElevatedRetWrite(code, pc, qLines, allSpans, bigSpans)
+-- For big (>32-word) producer spans, requires a memoized contiguous backward run of >= nbody // 2
+-- matching `bodyOps` instructions (N1); on param-only (`po`) spans, rejects `GETUPVAL` (N2).
+local function isElevatedRetWrite(code, pc, qLines, allSpans, bigSpans, bigRunMemo)
 	local ins = code[pc]
 	if not ins or (ins.op ~= OP.MOVE and ins.op ~= OP.GETUPVAL) then return false end
 	local dest = ins.a
@@ -16361,7 +16455,14 @@ local function isElevatedRetWrite(code, pc, qLines, allSpans, bigSpans)
 		local hitSp = (psp and ppc > (psp.cpc or -1)) and psp
 			or ((bsp and ppc > (bsp.cpc or -1)) and bsp or nil)
 		if not hitSp then return false end
+		if hitSp.po and ins.op == OP.GETUPVAL then return false end
 		if hitSp.bodyOps and not hitSp.bodyOps[pop] then return false end
+		if hitSp == bsp and hitSp.bodyOps and hitSp.nbody then
+			local need = hitSp.nbody // 2
+			if bigBodyRunLen(code, ppc, hitSp, bigRunMemo) < need then
+				return false
+			end
+		end
 	elseif qLines then
 		-- No child spans in caller (sibling param-producer path 0b): require `prev` and `ins` on same line!
 		if qLines[ppc] ~= qLines[pc] then return false end
@@ -16497,18 +16598,23 @@ local function getLocalInlinedProducers(idx, p)
 				end
 			end
 		end
-		local pc2 = 0
+		local pc2, nbody = 0, 0
 		while pc2 < pr.sizecode do
 			local i2 = pcode[pc2]
 			if i2 then
 				bodyOps = bodyOps or {}
 				bodyOps[i2.op] = true
+				if i2.op ~= OP.RETURN then nbody += 1 end
 				pc2 += i2.size
 			else
 				pc2 += 1
 			end
 		end
-		local span = lo <= hi and { lo = lo, hi = hi, cpc = seenPc[pid], caps = caps, mv = retParam or nil, big = isBig or nil, bodyOps = bodyOps } or nil
+		local isParamOnly = (retParam and not gotSingle and not gotTries) or nil
+		local span = lo <= hi and {
+			lo = lo, hi = hi, cpc = seenPc[pid], caps = caps, mv = retParam or nil,
+			big = isBig or nil, bodyOps = bodyOps, po = isParamOnly, nbody = nbody,
+		} or nil
 		if gotSingle then
 			singleBy = singleBy or {}
 			for v in gotSingle do
@@ -16549,11 +16655,65 @@ local function getLocalInlinedProducers(idx, p)
 			trieSpans[tr] = mergeSpans(lst) or true
 		end
 	end
-	local paramMerged = nil
+	local paramMerged, paramNoSpan, paramByPid, paramCount, paramNoSpanCount, paramComps, paramCompOf = nil, nil, nil, 0, 0, nil, nil
 	if paramRaw then
-		local ps = {}
-		for _, e in paramRaw do if e.span then table.insert(ps, e.span) end end
-		paramMerged = mergeSpans(ps) or true
+		paramByPid = {}
+		paramCount = #paramRaw
+		local spanned = {}
+		for _, e in paramRaw do
+			paramByPid[e.pid] = e
+			if e.span then
+				table.insert(spanned, { lo = e.span.lo, hi = e.span.hi, e = e })
+			else
+				paramNoSpanCount += 1
+			end
+		end
+		paramNoSpan = (paramNoSpanCount > 0) or nil
+		if #spanned > 0 then
+			table.sort(spanned, sortOwnerIntervals)
+			paramMerged, paramComps, paramCompOf = {}, {}, {}
+			for _, it in spanned do
+				local e = it.e
+				local sp = e.span
+				local c = sp.cpc or -1
+				local last = paramMerged[#paramMerged]
+				if last and sp.lo <= last.hi then
+					local j = #paramMerged
+					local cj = paramComps[j]
+					if sp.lo ~= cj.lo or sp.hi ~= cj.hi then
+						cj.sameRange = false
+					end
+					if sp.hi > last.hi then
+						last.hi = sp.hi
+						cj.hi = sp.hi
+					end
+					if c < last.cpc then
+						last.cpc = c
+						cj.cpc = c
+					end
+					if c < cj.min1Cpc then
+						cj.min2Cpc = cj.min1Cpc
+						cj.min1Cpc = c
+						cj.min1Pid = e.pid
+					elseif cj.min2Cpc == nil or c < cj.min2Cpc then
+						cj.min2Cpc = c
+					end
+					table.insert(cj.entries, e)
+					paramCompOf[e.pid] = j
+				else
+					local j = #paramMerged + 1
+					paramMerged[j] = { lo = sp.lo, hi = sp.hi, cpc = c }
+					paramComps[j] = {
+						lo = sp.lo, hi = sp.hi, cpc = c,
+						entries = { e }, sameRange = true,
+						min1Pid = e.pid, min1Cpc = c, min2Cpc = nil,
+					}
+					paramCompOf[e.pid] = j
+				end
+			end
+		else
+			paramMerged = true
+		end
 	end
 	local res = {
 		singleBy = singleBy,
@@ -16561,6 +16721,12 @@ local function getLocalInlinedProducers(idx, p)
 		trieList = trieList,
 		paramEntries = paramRaw,
 		paramSpans = paramMerged,
+		paramNoSpan = paramNoSpan,
+		paramByPid = paramByPid,
+		paramCount = paramCount,
+		paramNoSpanCount = paramNoSpanCount,
+		paramComps = paramComps,
+		paramCompOf = paramCompOf,
 		calleeCache = {},
 		allSpans = rawAll and mergeSpans(rawAll) or nil,
 		bigSpans = bigAll and mergeSpans(bigAll) or nil,
@@ -16569,11 +16735,102 @@ local function getLocalInlinedProducers(idx, p)
 	return res
 end
 
--- Lazily resolve merged `{lo, hi, cpc, big}` spans for a specific queried `calleeId` (Astra S50 /
--- Sonnet LIP: avoids eager N^2 trie flattening across N producers x N dynamic callees!).
--- Excludes param-only producer entries where `e.pid == calleeId` so a callee returning its own
--- parameter (`F(x) return x end` in `R069_R4A_A1`) never counts as an inlined producer of itself!
-local function getLocalProdSpans(lprod, calleeId)
+-- Module-level helper for `buildTrieIndex` (avoids per-call nested closure allocation -> 0 closure-sharing delta).
+local function visitTrieIndex(node, lvl, par, keyLeaves, byLvl)
+	if lvl == 3 then
+		for _, k in node do
+			local l = keyLeaves[k]
+			if not l then
+				l = {}
+				keyLeaves[k] = l
+			end
+			table.insert(l, node)
+		end
+		return
+	end
+	local nxt = byLvl[lvl + 1]
+	for _, ch in node do
+		local pl = par[ch]
+		if pl then
+			table.insert(pl, node)
+		else
+			par[ch] = { node }
+			table.insert(nxt, ch)
+			visitTrieIndex(ch, lvl + 1, par, keyLeaves, byLvl)
+		end
+	end
+end
+
+-- Reverse DAG index over the shared 4-level persistent tries in `tl` (Opus S55): visits each distinct
+-- shared trie node once (`O(distinct nodes)`, never flattening). Because every node sits at one fixed
+-- slot path and each root has one child per slot, every root reaches a node along at most one path, so
+-- top-down `rc[node] = sum(rc[parent])` is the exact count of tries in `tl` containing `node`, and
+-- `m = sum(rc[leaf])` over `keyLeaves[k]` is the exact count of tries in `tl` containing `k`.
+local function buildTrieIndex(tl)
+	local par, keyLeaves, rootPos, rc = {}, {}, {}, {}
+	local byLvl = { {}, {}, {} }
+	for i, tr in tl do
+		rootPos[tr] = i
+		rc[tr] = 1
+		par[tr] = EMPTY_LIST
+		visitTrieIndex(tr, 0, par, keyLeaves, byLvl)
+	end
+	for lvl = 1, 3 do
+		for _, n in byLvl[lvl] do
+			local c = 0
+			for _, pn in par[n] do
+				c += rc[pn]
+			end
+			rc[n] = c
+		end
+	end
+	return { par = par, keyLeaves = keyLeaves, rootPos = rootPos, rc = rc }
+end
+
+-- Tries of `tl` containing `k`, in exact `tl` order; returns `nil` when `m * 4 >= #tl` so the caller
+-- falls back to a plain scan over `tl` (keeping per-query work bounded to O(m + #leaves(k))).
+local function trieHitsFor(ix, tl, k)
+	local leaves = ix.keyLeaves[k]
+	if not leaves then
+		return EMPTY_LIST
+	end
+	local rc, m = ix.rc, 0
+	for _, lf in leaves do
+		m += rc[lf]
+	end
+	if m * 4 >= #tl then
+		return nil
+	end
+	local par, rootPos = ix.par, ix.rootPos
+	local seen, stack, pos = {}, {}, {}
+	for _, lf in leaves do
+		seen[lf] = true
+		table.insert(stack, lf)
+	end
+	while #stack > 0 do
+		local n = table.remove(stack)
+		local i = rootPos[n]
+		if i then
+			table.insert(pos, i)
+		end
+		for _, pn in par[n] do
+			if not seen[pn] then
+				seen[pn] = true
+				table.insert(stack, pn)
+			end
+		end
+	end
+	table.sort(pos)
+	for j, i in pos do
+		pos[j] = tl[i]
+	end
+	return pos
+end
+
+-- Lazily resolve merged `{lo, hi, cpc}` spans from `singleBy` + reverse-indexed `trieList` only
+-- (Astra S50 / Sonnet LIP / Opus S55 / S56c: param-only producers are matched directly in O(1)/O(log K)
+-- by `localProdMatches` without ever looping over `paramEntries` per distinct alias callee!).
+local function getNonParamProdSpans(lprod, calleeId)
 	local cc = lprod.calleeCache
 	local hit = cc[calleeId]
 	if hit ~= nil then return hit end
@@ -16584,8 +16841,18 @@ local function getLocalProdSpans(lprod, calleeId)
 		raw = {}
 		for _, sp in sl do table.insert(raw, sp) end
 	end
-	if lprod.trieList then
-		for _, tr in lprod.trieList do
+	local tl = lprod.trieList
+	if tl then
+		local cand = tl
+		if #tl > 8 then
+			local ix = lprod.trieIx
+			if not ix then
+				ix = buildTrieIndex(tl)
+				lprod.trieIx = ix
+			end
+			cand = trieHitsFor(ix, tl, calleeId) or tl
+		end
+		for _, tr in cand do
 			if ptHas(tr, calleeId) then
 				local tsp = lprod.trieSpans[tr]
 				if tsp == true then cc[calleeId] = true; return true end
@@ -16594,18 +16861,298 @@ local function getLocalProdSpans(lprod, calleeId)
 			end
 		end
 	end
-	if lprod.paramEntries then
-		for _, e in lprod.paramEntries do
-			if e.pid ~= calleeId then
-				if not e.span then cc[calleeId] = true; return true end
-				raw = raw or {}
-				table.insert(raw, e.span)
-			end
-		end
-	end
 	local res = raw and (mergeSpans(raw) or true) or false
 	cc[calleeId] = res
 	return res
+end
+
+-- `mergeSpans` creation-PC min (`nil` = no PC).
+local function minCpcOf(a, b)
+	if a == nil then return b end
+	if b == nil or a <= b then return a end
+	return b
+end
+
+-- Lazy per-component index for `getParamCompRepl`: entry position by pid plus prefix/suffix max `hi` and
+-- min `cpc` over the `(lo, hi)`-sorted `cj.entries` (built once per multi-entry distinct-range component).
+local function paramCompIndex(cj)
+	local ix = cj.ix
+	if ix then return ix end
+	local ents = cj.entries
+	local n = #ents
+	local pos, P, PC, S, SC = {}, {}, {}, {}, {}
+	for i, e in ents do
+		local sp = e.span
+		pos[e.pid] = i
+		if i == 1 then
+			P[i], PC[i] = sp.hi, sp.cpc
+		else
+			P[i] = sp.hi > P[i - 1] and sp.hi or P[i - 1]
+			PC[i] = minCpcOf(PC[i - 1], sp.cpc)
+		end
+	end
+	S[n], SC[n] = ents[n].span.hi, ents[n].span.cpc
+	for i = n - 1, 1, -1 do
+		local sp = ents[i].span
+		S[i] = sp.hi > S[i + 1] and sp.hi or S[i + 1]
+		SC[i] = minCpcOf(sp.cpc, SC[i + 1])
+	end
+	ix = { pos = pos, P = P, PC = PC, S = S, SC = SC }
+	cj.ix = ix
+	return ix
+end
+
+-- Lazily compute the merged replacement span list for param component `cj` with `calleeId` excluded
+-- (only called when `calleeId` owns a span inside a multi-entry component with distinct ranges or in
+-- the rare overlapping-`extra` min-CPC expansion).
+local function getParamCompRepl(cj, calleeId)
+	if #cj.entries <= 1 then
+		return nil
+	end
+	if cj.sameRange then
+		local rc = (calleeId == cj.min1Pid) and cj.min2Cpc or cj.min1Cpc
+		return { { lo = cj.lo, hi = cj.hi, cpc = rc } }
+	end
+	local rc = cj.replCache
+	if rc then
+		local hit = rc[calleeId]
+		if hit ~= nil then return hit or nil end
+	else
+		rc = {}
+		cj.replCache = rc
+	end
+	-- Exact O(1) exclusion (amortized O(#entries) per component across all callees): `cj.entries` is sorted by
+	-- `(lo, hi)`, so the members before own stay one run `[lo1, P[j - 1]]`. If own does not raise the running max
+	-- `hi`, removing it leaves the sweep unchanged (one span). Otherwise only the members nested strictly inside
+	-- own before the first member reaching own's `hi` can split off; from that member on the sweep is unchanged,
+	-- so the tail is one span `[lo_t, S[t]]`. Those nested runs are disjoint across callees.
+	local ix = paramCompIndex(cj)
+	local ents, P, PC, S, SC = cj.entries, ix.P, ix.PC, ix.S, ix.SC
+	local n, j = #ents, ix.pos[calleeId]
+	local hj = ents[j].span.hi
+	local lo1 = ents[1].span.lo
+	local merged
+	if j > 1 and P[j - 1] >= hj then
+		if j == n then
+			merged = { { lo = lo1, hi = P[j - 1], cpc = PC[j - 1] } }
+		else
+			merged = { { lo = lo1, hi = S[j + 1] > P[j - 1] and S[j + 1] or P[j - 1], cpc = minCpcOf(PC[j - 1], SC[j + 1]) } }
+		end
+	else
+		local raw = {}
+		if j > 1 then
+			table.insert(raw, { lo = lo1, hi = P[j - 1], cpc = PC[j - 1] })
+		end
+		local t = j + 1
+		while t <= n and ents[t].span.hi < hj do
+			table.insert(raw, ents[t].span)
+			t += 1
+		end
+		if t <= n then
+			table.insert(raw, { lo = ents[t].span.lo, hi = S[t], cpc = SC[t] })
+		end
+		merged = mergeSpans(raw)
+	end
+	rc[calleeId] = merged or false
+	return merged
+end
+
+-- Exact connected-component min-CPC check across two sorted disjoint span lists (`extra` and
+-- `pSpans`, with `pSpans[skipIdx]` optionally replaced by sorted disjoint list `repl`) at line `ln`:
+-- entered only in the rare case where both lists exist, `dpc ~= nil`, and direct `spanAtIdx` hit
+-- with `cpc >= dpc`. Expands strictly over overlapping intervals (`O(log P + chain)`), preserving
+-- exact equivalence with `mergeSpans(extra ∪ activeParamSpans)`.
+local function mergedMinCpcAt(extra, pSpans, skipIdx, repl, ln, eIdx, pIdx, dpc)
+	local curLo, curHi, minCpc = ln, ln, math.huge
+	local eL, eR, pL, pR
+	if eIdx then
+		local es = extra[eIdx]
+		curLo, curHi, minCpc = es.lo, es.hi, es.cpc or -1
+		eL, eR = eIdx, eIdx
+	end
+	local replHit = repl and {} or nil
+	if pIdx then
+		if pIdx == skipIdx then
+			if repl then
+				local rs, rIdx = spanAtIdx(repl, ln)
+				if rs then
+					replHit[rIdx] = true
+					if rs.lo < curLo then curLo = rs.lo end
+					if rs.hi > curHi then curHi = rs.hi end
+					local rc = rs.cpc or -1
+					if rc < minCpc then minCpc = rc end
+				end
+			end
+		else
+			local ps = pSpans[pIdx]
+			if ps.lo < curLo then curLo = ps.lo end
+			if ps.hi > curHi then curHi = ps.hi end
+			local pc = ps.cpc or -1
+			if pc < minCpc then minCpc = pc end
+		end
+		pL, pR = pIdx, pIdx
+	end
+	if minCpc < dpc then return true end
+	if not eL then
+		local l, r, pos = 1, #extra, #extra + 1
+		while l <= r do
+			local m = (l + r) // 2
+			if extra[m].hi >= curLo then pos = m; r = m - 1 else l = m + 1 end
+		end
+		eL, eR = pos, pos - 1
+	end
+	if not pL then
+		local l, r, pos = 1, #pSpans, #pSpans + 1
+		while l <= r do
+			local m = (l + r) // 2
+			if pSpans[m].hi >= curLo then pos = m; r = m - 1 else l = m + 1 end
+		end
+		pL, pR = pos, pos - 1
+	end
+	while true do
+		local grew = false
+		while eL > 1 and extra[eL - 1].hi >= curLo do
+			eL -= 1
+			local s = extra[eL]
+			if s.lo < curLo then curLo = s.lo; grew = true end
+			if s.hi > curHi then curHi = s.hi; grew = true end
+			local c = s.cpc or -1
+			if c < minCpc then minCpc = c; if minCpc < dpc then return true end end
+		end
+		while eR < #extra and extra[eR + 1].lo <= curHi do
+			eR += 1
+			local s = extra[eR]
+			if s.lo < curLo then curLo = s.lo; grew = true end
+			if s.hi > curHi then curHi = s.hi; grew = true end
+			local c = s.cpc or -1
+			if c < minCpc then minCpc = c; if minCpc < dpc then return true end end
+		end
+		while pL > 1 and pSpans[pL - 1].hi >= curLo do
+			pL -= 1
+			if pL ~= skipIdx then
+				local s = pSpans[pL]
+				if s.lo < curLo then curLo = s.lo; grew = true end
+				if s.hi > curHi then curHi = s.hi; grew = true end
+				local c = s.cpc or -1
+				if c < minCpc then minCpc = c; if minCpc < dpc then return true end end
+			end
+		end
+		while pR < #pSpans and pSpans[pR + 1].lo <= curHi do
+			pR += 1
+			if pR ~= skipIdx then
+				local s = pSpans[pR]
+				if s.lo < curLo then curLo = s.lo; grew = true end
+				if s.hi > curHi then curHi = s.hi; grew = true end
+				local c = s.cpc or -1
+				if c < minCpc then minCpc = c; if minCpc < dpc then return true end end
+			end
+		end
+		if repl then
+			for ri, s in repl do
+				if not replHit[ri] and s.lo <= curHi and s.hi >= curLo then
+					replHit[ri] = true
+					if s.lo < curLo then curLo = s.lo; grew = true end
+					if s.hi > curHi then curHi = s.hi; grew = true end
+					local c = s.cpc or -1
+					if c < minCpc then minCpc = c; if minCpc < dpc then return true end end
+				end
+			end
+		end
+		if not grew then break end
+	end
+	return dpc > minCpc
+end
+
+-- Exact O(1)/O(log K) per-callee local-producer match (Opus S56c): avoids materializing merged
+-- `paramEntries` per alias callee while preserving exact exclusion of `calleeId`'s own param entry
+-- (`F(x) return x end` in `R069_R4A_A1`), exact S52 `dpc > sp.cpc` ordering, and shared `provSubMemo`.
+local function localProdMatches(idx, lprod, calleeId, hasLines, pv, dpc)
+	local own = lprod.paramByPid and lprod.paramByPid[calleeId]
+	local otherParams = lprod.paramCount - (own and 1 or 0)
+	local otherNoSpan = lprod.paramNoSpanCount - ((own and not own.span) and 1 or 0)
+	if otherNoSpan > 0 then
+		return true
+	end
+	if not hasLines or pv == -1 then
+		return otherParams > 0 or getNonParamProdSpans(lprod, calleeId) ~= false
+	end
+	if type(pv) ~= "table" then
+		return getNonParamProdSpans(lprod, calleeId) == true
+	end
+	local extra = getNonParamProdSpans(lprod, calleeId)
+	if extra == true then
+		return true
+	end
+	if otherParams == 0 then
+		return extra ~= false and provMatchesSpans(idx, pv, calleeId, extra, dpc)
+	end
+	local pSpans = lprod.paramSpans
+	local single = ptSingleElem(pv)
+	if not (own and own.span) then
+		if single ~= nil then
+			local esp, eIdx = nil, nil
+			if extra then
+				esp, eIdx = spanAtIdx(extra, single)
+				if esp and (dpc == nil or dpc > (esp.cpc or -1)) then return true end
+			end
+			local psp, pIdx = spanAtIdx(pSpans, single)
+			if psp and (dpc == nil or dpc > (psp.cpc or -1)) then return true end
+			if extra and dpc ~= nil and (esp or psp) then
+				return mergedMinCpcAt(extra, pSpans, nil, nil, single, eIdx, pIdx, dpc)
+			end
+			return false
+		end
+		local subMemo = idx.provSubMemo
+		if not subMemo then subMemo = {}; idx.provSubMemo = subMemo end
+		return (extra ~= false and ptHasAnyInSpans(pv, 0, 0, extra, subMemo))
+			or ptHasAnyInSpans(pv, 0, 0, pSpans, subMemo)
+	end
+	local skipIdx = lprod.paramCompOf[calleeId]
+	local cj = lprod.paramComps[skipIdx]
+	if single ~= nil then
+		local esp, eIdx = nil, nil
+		if extra then
+			esp, eIdx = spanAtIdx(extra, single)
+			if esp and (dpc == nil or dpc > (esp.cpc or -1)) then return true end
+		end
+		local psp, pIdx = spanAtIdx(pSpans, single)
+		if pIdx == skipIdx then
+			if #cj.entries == 1 then
+				psp, pIdx = nil, nil
+			elseif cj.sameRange then
+				local rCpc = (calleeId == cj.min1Pid) and cj.min2Cpc or cj.min1Cpc
+				if dpc == nil or dpc > rCpc then return true end
+			else
+				local repl = getParamCompRepl(cj, calleeId)
+				psp = repl and spanAt(repl, single) or nil
+				if psp and (dpc == nil or dpc > (psp.cpc or -1)) then return true end
+			end
+		elseif psp and (dpc == nil or dpc > (psp.cpc or -1)) then
+			return true
+		end
+		if extra and dpc ~= nil and (esp or psp) then
+			return mergedMinCpcAt(extra, pSpans, skipIdx, getParamCompRepl(cj, calleeId), single, eIdx, pIdx, dpc)
+		end
+		return false
+	end
+	local subMemo = idx.provSubMemo
+	if not subMemo then subMemo = {}; idx.provSubMemo = subMemo end
+	if extra ~= false and ptHasAnyInSpans(pv, 0, 0, extra, subMemo) then
+		return true
+	end
+	if not ptHasAnyInSpans(pv, 0, 0, pSpans, subMemo) then
+		return false
+	end
+	if cj.sameRange and #cj.entries >= 2 then
+		return true
+	end
+	if #cj.entries > 1 then
+		local repl = getParamCompRepl(cj, calleeId)
+		if repl and ptHasAnyInSpans(pv, 0, 0, repl, nil) then
+			return true
+		end
+	end
+	return ptHasAnyInSpansExcept(pv, 0, 0, pSpans, skipIdx)
 end
 
 local function joinProvGrew(a, b, memo)
@@ -16616,13 +17163,35 @@ local function joinProvGrew(a, b, memo)
 	return ptUnionLvl(a, b, 0, memo)
 end
 
+-- Check whether an `OP.MOVE` on a param-only (`po`) producer span immediately follows a producer
+-- body op on a line within `[spn.lo, spn.hi]` (Opus N2: keeps O2 B27 twins passing while rejecting
+-- unrelated same-line aliases like `local h = other` on O1!).
+local function poRetMove(code, pc, qLines, spn)
+	local ppc = pc - 1
+	while ppc >= 0 and not code[ppc] do ppc -= 1 end
+	if ppc < 0 then return false end
+	local prev = code[ppc]
+	local pop = prev.op
+	if pop == OP.FASTCALL or pop == OP.FASTCALL1 or pop == OP.FASTCALL2 or pop == OP.FASTCALL2K
+		or pop == OP.FASTCALL3 or pop == OP.CAPTURE or pop == OP.RETURN or pop == OP.CLOSEUPVALS
+		or pop == OP.LOADN or pop == OP.LOADK or pop == OP.LOADB or pop == OP.LOADNIL
+		or pop == OP.MOVE or pop == OP.GETUPVAL or pop == OP.GETIMPORT or pop == OP.GETGLOBAL
+		or pop == OP.GETTABLE or pop == OP.GETTABLEKS or pop == OP.GETTABLEN
+		or pop == OP.DUPCLOSURE or pop == OP.NEWCLOSURE or jumpTarget(prev) ~= nil then
+		return false
+	end
+	if spn.bodyOps and not spn.bodyOps[pop] then return false end
+	local pln = qLines[ppc]
+	return pln ~= nil and pln >= spn.lo and pln <= spn.hi
+end
+
 -- Live-cell `refCap` transfer (Astra S40) + O(1) forward line provenance (`prov`, Opus v11/v12):
 -- a register `r` is only `-3` while an open `CAPTURE REF` cell lives in `r`, and when `prov` is
 -- active (caller has local child producers + line info), `prov[r]` carries the persistent trie of
 -- producer-span line numbers (or `-1` for entry params) along MOVE chains, plus `provPc[r]` (latest
 -- stamping PC for per-callee S52 PC-order validation) and `elev[r]` (elevated inlined-frame return
 -- flag for B27/B28/B29 & PM_sib_param without tripping OV12_bigprod!).
-local function stepCallTarget(idx, q, code, multiWrite, cur, srcKind, liveRef, prov, provPc, elev, allSpans, bigSpans, qLines, ins, mrBase)
+local function stepCallTarget(idx, q, code, multiWrite, cur, srcKind, liveRef, prov, provPc, elev, allSpans, bigSpans, bigRunMemo, qLines, ins, mrBase)
 	local op = ins.op
 	if op == OP.CAPTURE then
 		if ins.a == 1 then
@@ -16643,7 +17212,7 @@ local function stepCallTarget(idx, q, code, multiWrite, cur, srcKind, liveRef, p
 	local memo = idx.ptUnionMemo
 	local addMemo = idx.ptAddMemo
 	local elevOp = (op == OP.MOVE or op == OP.GETUPVAL) and elev ~= nil
-		and isElevatedRetWrite(code, ins.pc, qLines, allSpans, bigSpans) or nil
+		and isElevatedRetWrite(code, ins.pc, qLines, allSpans, bigSpans, bigRunMemo) or nil
 	local isElevWrite = elevOp ~= nil
 	if elev then
 		if op == OP.MOVE then
@@ -16659,7 +17228,8 @@ local function stepCallTarget(idx, q, code, multiWrite, cur, srcKind, liveRef, p
 		local spn = ln ~= nil and allSpans and spanAt(allSpans, ln) or nil
 		local inSp = spn ~= nil and ins.pc > (spn.cpc or -1)
 		-- Large (>32-word) producer spans ONLY stamp provenance on an elevated inlined-frame return
-		-- write (`isElevWrite`), keeping `OV12_bigprod_*` and `bigprod_scale.py` at 0 guards (B29)!
+		-- write (`isElevWrite` with >= nbody // 2 body footprint, N1), keeping `OV12_bigprod_*` and
+		-- `bigprod_scale.py` at 0 guards (B29)!
 		if not inSp and isElevWrite and ln ~= nil and bigSpans then
 			local bsp = spanAt(bigSpans, ln)
 			if bsp ~= nil and ins.pc > (bsp.cpc or -1) then
@@ -16671,7 +17241,8 @@ local function stepCallTarget(idx, q, code, multiWrite, cur, srcKind, liveRef, p
 			if bp == -1 then
 				prov[ins.a] = -1
 				if provPc then provPc[ins.a] = nil end
-			elseif inSp and (isElevWrite or spn.mv or (spn.caps and spn.caps[ins.b])) then
+			elseif inSp and (isElevWrite or (spn.mv and (not spn.po or poRetMove(code, ins.pc, qLines, spn)))
+				or (spn.caps and spn.caps[ins.b])) then
 				prov[ins.a] = ptAddMemo(bp, ln, addMemo)
 				if provPc then provPc[ins.a] = ins.pc end
 			else
@@ -16679,8 +17250,11 @@ local function stepCallTarget(idx, q, code, multiWrite, cur, srcKind, liveRef, p
 				if provPc then provPc[ins.a] = provPc[ins.b] end
 			end
 		else
-			local pv = inSp and ptAddMemo(nil, ln, addMemo) or nil
-			local ppc = inSp and ins.pc or nil
+			-- An O2-inlined `return y` of a param-only (`po`) producer always reaches the caller as
+			-- an `OP.MOVE`, never a bare non-MOVE write (Opus N2).
+			local stampNM = inSp and not spn.po
+			local pv = stampNM and ptAddMemo(nil, ln, addMemo) or nil
+			local ppc = stampNM and ins.pc or nil
 			for _, w in writesOf(ins) do
 				prov[w] = pv
 				if provPc then provPc[w] = ppc end
@@ -16954,7 +17528,10 @@ end
 local function hasEnclosingParamProducerAtLine(idx, q, calleeId, ln, elevOp)
 	for _, par in idx.parents[q.id] or EMPTY_LIST do
 		local lprod = getLocalInlinedProducers(idx, par)
-		if lprod and lprod.paramEntries then
+		-- Opus S56b: `paramSpans` is the merged union of all param entry spans; when no span-less
+		-- entry exists, any line outside `paramSpans` matches no entry -> O(log P) reject.
+		if lprod and lprod.paramEntries and (lprod.paramNoSpan or lprod.paramSpans == true
+			or lineInSpans(lprod.paramSpans, ln)) then
 			for _, e in lprod.paramEntries do
 				if e.pid ~= calleeId and e.pid ~= q.id
 					and (not e.span or (ln >= e.span.lo and ln <= e.span.hi))
@@ -17031,6 +17608,7 @@ local function computeCallTargets(idx, q, code, qLines, lo)
 	local lprod = qLines and q.p[0] ~= nil and getLocalInlinedProducers(idx, q) or false
 	local allSpans = lprod and lprod.allSpans or nil
 	local bigSpans = lprod and lprod.bigSpans or nil
+	local bigRunMemo = bigSpans and {} or nil
 	local hasProv = allSpans ~= nil or bigSpans ~= nil
 	local entry = {}
 	local entryProv = hasProv and {} or nil
@@ -17045,11 +17623,7 @@ local function computeCallTargets(idx, q, code, qLines, lo)
 		local liveRef = hasRefCap and {} or nil
 		local prov = entryProv
 		local provPc = hasProv and {} or nil
-	-- Check whether an enclosing parent of `q` has a non-vararg param-only producer `pid ~= calleeId`
-	-- on `ln` (4 `PM_sib_param` CONTRACT rows): requires `prev` to match an opcode actually present
-	-- in that enclosing param producer (`bodyOps[pop]`) and `elev` to be on a `from_decl`/`upval`/
-	-- `alias` call (prevents `R112` / `CX_SEED42` O1 table-index/arith false positives!).
-	local elev = {}
+		local elev = {}
 		pc = 0
 		while pc < q.sizecode do
 			local ins = code[pc]
@@ -17057,7 +17631,7 @@ local function computeCallTargets(idx, q, code, qLines, lo)
 				if ins.op == OP.CALL then
 					recordCallTarget(idx, qLines, lo, cur, srcKind, prov, provPc, elev, ins, out)
 				end
-				stepCallTarget(idx, q, code, multiWrite, cur, srcKind, liveRef, prov, provPc, elev, allSpans, bigSpans, qLines, ins, mrBase)
+				stepCallTarget(idx, q, code, multiWrite, cur, srcKind, liveRef, prov, provPc, elev, allSpans, bigSpans, bigRunMemo, qLines, ins, mrBase)
 				pc += ins.size
 			else
 				pc += 1
@@ -17090,7 +17664,7 @@ local function computeCallTargets(idx, q, code, qLines, lo)
 			local pp = inProvPc and table.clone(inProvPc[bPc]) or nil
 			local el = table.clone(inElev[bPc])
 			for _, ins in blk.insns do
-				stepCallTarget(idx, q, code, multiWrite, cur, sk, lr, pr, pp, el, allSpans, bigSpans, qLines, ins, mrBase)
+				stepCallTarget(idx, q, code, multiWrite, cur, sk, lr, pr, pp, el, allSpans, bigSpans, bigRunMemo, qLines, ins, mrBase)
 			end
 			for _, sPc in blk.succs do
 				local sin = inSet[sPc]
@@ -17176,7 +17750,7 @@ local function computeCallTargets(idx, q, code, qLines, lo)
 				if ins.op == OP.CALL then
 					recordCallTarget(idx, qLines, lo, cur, sk, pr, pp, el, ins, out)
 				end
-				stepCallTarget(idx, q, code, multiWrite, cur, sk, lr, pr, pp, el, allSpans, bigSpans, qLines, ins, mrBase)
+				stepCallTarget(idx, q, code, multiWrite, cur, sk, lr, pr, pp, el, allSpans, bigSpans, bigRunMemo, qLines, ins, mrBase)
 			end
 		end
 	end
@@ -18360,20 +18934,16 @@ function Printer:inlinedCallAtLine(p, callPc, line, args, callee, callB)
 	--    S52 per-callee PC order) overlaps that producer's `[lo, hi]` line span (or `not p.lines`).
 	if callPc and p.p[0] ~= nil then
 		local lprod = getLocalInlinedProducers(idx, p)
-		local sp = lprod and getLocalProdSpans(lprod, callee.id)
-		if sp then
-			local pct = getCallTargets(idx, p)
-			local adpv = pct and pct.aliasDynPcs and pct.aliasDynPcs[callPc]
-			if pct and ((pct.aliasPcs and pct.aliasPcs[callPc] == callee.id)
-				or (adpv and ptHas(adpv, callee.id))) then
-				if not p.lines or sp == true then
-					return true
-				end
-				local pv = pct.aliasProvPcs and pct.aliasProvPcs[callPc]
-				local dpc = pct.aliasProvDefPcs and pct.aliasProvDefPcs[callPc]
-				if pv ~= nil and provMatchesSpans(idx, pv, callee.id, sp, dpc) then
-					return true
-				end
+		-- Opus S56a: test the alias condition BEFORE resolving per-callee producer spans so
+		-- non-alias calls never trigger per-callee producer lookups or span materialization.
+		local pct = lprod and getCallTargets(idx, p)
+		local adpv = pct and pct.aliasDynPcs and pct.aliasDynPcs[callPc]
+		if pct and ((pct.aliasPcs and pct.aliasPcs[callPc] == callee.id)
+			or (adpv and ptHas(adpv, callee.id))) then
+			local pv = pct.aliasProvPcs and pct.aliasProvPcs[callPc]
+			local dpc = pct.aliasProvDefPcs and pct.aliasProvDefPcs[callPc]
+			if localProdMatches(idx, lprod, callee.id, p.lines ~= nil, pv, dpc) then
+				return true
 			end
 		end
 	end
@@ -18535,26 +19105,6 @@ function Printer:noInlineCallee(e, fctx)
 	local line = p.lines[e.callPc]
 	if not line then
 		return nil
-	end
-	-- A ref-captured local that was reassigned (`local r = print; r = note; ...`) and split at O2g1
-	-- by `otherWeb` into a single-def `local v1 = note` (Astra B30 & all 36 `PM_*_ref_*` CONTRACT
-	-- rows): Luau's original bytecode could NOT inline `r()` because `r` was reassigned, so guarding
-	-- calls through `v1` (or its aliases / upval captures) preserves the original call frame ONLY
-	-- when `callee` is actually called on an inlined-producer path (i.e. NOT inside a bare
-	-- `local function a() return h() end` on O1/O2 where `h` was never returned by a producer!).
-	-- Specifically: a split-ref var `v1` was created in an enclosing proto `ownerP` that also has a
-	-- child producer `pick` returning `v1` (`getLocalInlinedProducers` finds `callee`!). Checking
-	-- `ownerP` (where `v1` was split) avoids guarding `S34`'s `a()` (`return h()`) which is NOT a
-	-- producer returning `note`, while covering all 37 `ref` CONTRACT rows (`top`, `child`, `sib`)!
-	if var.splitRefAlias and optimizedInput(self.chunk) then
-		local spP = var.splitRefProto
-		if spP and spP.p[0] ~= nil then
-			local idx = self:inlineOwnerIndex()
-			local lp = getLocalInlinedProducers(idx, spP)
-			if lp and getLocalProdSpans(lp, callee.id) then
-				return var
-			end
-		end
 	end
 	if not optimizedInput(self.chunk) then
 		-- Even without chunk-wide positive optimized-opcode witnesses (overwritten globals +
@@ -24705,7 +25255,47 @@ function Printer:replayTemplate(s, fctx, out, r, v, var)
 	return true
 end
 
-function Printer:declareClosure(s, fctx, out, r, v)
+-- Lazily index which register webs in `p` are actually REF-captured (matching `Lifter.cqCaptured`
+-- semantics, conservative-true when unknown): built once in O(|p.insns|) on the first split in `p`,
+-- then queried in O(1) per split so N splits in a proto never scan `p.insns` quadratically (Opus N3).
+local function webRefCaptured(p, r, pc)
+	local webOf = p.webOf
+	if not (webOf and pc) then return true end
+	local w = webOf(pc, r)
+	if not w then return true end
+	local cache = p.refCapWebs
+	if not cache then
+		local all, webs = {}, {}
+		for _, j in p.insns do
+			if j.capRefs then
+				for cr in j.capRefs do all[cr] = true end
+			end
+			if j.op == OP.CAPTURE and j.a == 1 then
+				local cr = j.b
+				local cdefs = j.useDefs and j.useDefs[cr]
+				if not cdefs then
+					all[cr] = true
+				else
+					local rw = webs[cr]
+					for _, e in cdefs do
+						local cw = e >= 0 and webOf(e, cr)
+						if not cw then
+							all[cr] = true
+							break
+						end
+						if not rw then rw = {}; webs[cr] = rw end
+						rw[cw] = true
+					end
+				end
+			end
+		end
+		cache = { all = all, webs = webs }
+		p.refCapWebs = cache
+	end
+	return cache.all[r] == true or (cache.webs[r] ~= nil and cache.webs[r][w] == true)
+end
+
+function Printer:declareClosure(s, fctx, out, r, v, splitRef)
 	local selfRef = false
 	local oldRef = false -- v16k fix_k (AP)
 	for _, c in v.caps do
@@ -24737,7 +25327,15 @@ function Printer:declareClosure(s, fctx, out, r, v)
 		-- inlined like `local function f`, `local f; f = function` never, like the original's assignment)
 		-- v17.1 PR F: DL R23 `protect` (`local f; function f(...)`) is retired in favor of call-site `(nil or f)(args)`
 		-- so self-recursive local functions keep `local function f` and DUPCLOSURE closure identity (`rawequal`).
-		if self:namedDef(p, name) then
+		-- Opus N3: when `otherWeb` splits a genuinely REF-captured closure web into a single-def local,
+		-- emit `local <name>` + `function <name>(...)` / `<name> = function(...)` so recompilation preserves
+		-- `CAPTURE REF` and `NEWCLOSURE` closure identity (`OV12_N3_loop_identity*`, `OV12_N3_clo_split*`).
+		if splitRef then
+			self:line(out, fctx, "local " .. name)
+			fctx:noteRef(name)
+			local head = self:namedDef(p, name) and ("function " .. name) or (name .. " = function")
+			self:line(out, fctx, self:closure(v, fctx, head))
+		elseif self:namedDef(p, name) then
 			self:line(out, fctx, self:closure(v, fctx, "local function " .. name))
 		elseif selfRef then
 			self:line(out, fctx, "local " .. name)
@@ -24750,6 +25348,12 @@ function Printer:declareClosure(s, fctx, out, r, v)
 	local str = self:closure(v, fctx, nil)
 	fctx:declare(r, name)
 	noteWeb(fctx, r, s.pc, v)
+	if splitRef then
+		self:line(out, fctx, "local " .. name)
+		fctx:noteRef(name)
+		self:line(out, fctx, name .. " = " .. str)
+		return
+	end
 	self:line(out, fctx, "local " .. name .. " = " .. str)
 end
 
@@ -24886,8 +25490,6 @@ function Printer:declareTargets(s, fctx, out, targets, values, valueStr)
 		if srcProto then
 			vars[n].aliasProto = srcProto
 			vars[n].selfRef = srcVar.selfRef
-			vars[n].splitRefAlias = srcVar.splitRefAlias
-			vars[n].splitRefProto = srcVar.splitRefProto
 		end
 		noteWeb(fctx, tg.r, s.pc, #targets == 1 and values[1] or nil)
 		names[n] ..= self:fixfMark(vars[n], fxs[n])
@@ -24939,7 +25541,8 @@ function Printer:assign(s, fctx, out)
 				other = true
 			end
 			if other then
-				if not nested and fctx.p.refCaptured and fctx.p.refCaptured[r] and not fctx.p.locvars then
+				if not nested and fctx.p.refCaptured and fctx.p.refCaptured[r] and not fctx.p.locvars
+					and webRefCaptured(fctx.p, r, s.pc) then
 					splitRef = true
 				end
 				if not nested then -- v16k fix_scopes D2b (review R6): a nested new local only hides var in its block
@@ -25011,7 +25614,7 @@ function Printer:assign(s, fctx, out)
 			return
 		end
 		if v.t == "closure" then
-			self:declareClosure(s, fctx, out, r, v)
+			self:declareClosure(s, fctx, out, r, v, splitRef)
 			return
 		end
 		-- v16k read2 BT: only printed identifier fields fund an exact natural module allocation (R19).
@@ -25072,13 +25675,6 @@ function Printer:assign(s, fctx, out)
 			if srcProto then
 				declared.aliasProto = srcProto
 				declared.selfRef = srcVar.selfRef
-				if splitRef then
-					declared.splitRefAlias = true
-					declared.splitRefProto = fctx.p
-				elseif srcVar.splitRefAlias then
-					declared.splitRefAlias = true
-					declared.splitRefProto = srcVar.splitRefProto
-				end
 			end
 		end
 		if v.t == "table" and #v.items == 0 and v.ntB == 0 and v.ntAux == 0
@@ -25086,6 +25682,15 @@ function Printer:assign(s, fctx, out)
 			declared.reusableTable = true
 		end
 		noteWeb(fctx, r, s.pc, v)
+		-- Opus N3: when `otherWeb` splits a genuinely REF-captured local web into a new declaration,
+		-- emit `local <name>` + `<name> = <str>` so the recompiler treats `<name>` as mutated and
+		-- preserves `CAPTURE REF` (preventing O2 constant-folding/inlining and frame mismatches).
+		if splitRef then
+			self:line(out, fctx, "local " .. name)
+			fctx:noteRef(name)
+			self:line(out, fctx, name .. " = " .. str)
+			return
+		end
 		-- v16k fix_k (CR): a definition read by a power as a run-time value (Lifter:bindNonConst): written after its
 		-- declaration, the local is no compile-time constant the recompiler could fold
 		local nc = fctx.p.nonConstDefs
