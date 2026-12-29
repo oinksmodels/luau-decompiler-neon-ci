@@ -338,24 +338,29 @@ emits `(nil or f)(args)` (wrapped in `do ... end` at statement start by
     heuristic was removed).
   - Additional documented non-regression limits tracked for F2 / v17.2 (0
     regressions and 0 contract losses vs `v16j`/`main`/`v8–v10`):
-    - **Pure GAPs (3 cells across 2 cases; fail on `v16j`, `main`, and all PR
-      #53 heads):** `PRF_OPEN_INFO_DYN_ONLY_REASSIGN` (`O2g1`, C13, committed
-      verbatim in `tests/open_bugs.luau`: dynamically reached `t[1](print)`
-      function reassigning its callee internally) and
-      `OV11_sibling_producer_upval_ml` (`O2g1`/`O2g2`: multi-line sibling
-      producer captured as an upvalue rather than a child of `g`).
-    - **Soft-ref `HEAD-LOSS` (169 cells across the 923-case ratchet; fail on
-      `v16j` and `main`, passing only on rejected soft-ref heuristics):**
-      `PRF_OPEN_SV10_V1_CAVEAT_REAL_REASSIGN` (`O2g1`, committed verbatim in
-      `tests/open_bugs.luau`, Opus `SOFT_FOR` from Sonnet `V10-1` Variant C),
-      Astra `B26` sibling producers (`SOFT_FOR {v8, v9, v10}`, Opus C19),
+    - **Pure GAPs (111 cells across 56 programs in the 1,005-case external
+      ratchet; fail on `v16j`, `main`, and all PR #53 heads):** 3 legacy cells
+      (`PRF_OPEN_INFO_DYN_ONLY_REASSIGN` O2g1 in `tests/open_bugs.luau` and
+      `OV11_sibling_producer_upval_ml` O2g1/O2g2) plus 36 `PM_*` and 72 `PX_*`
+      multi-line bare/sibling matrix cells (e.g., `PM_top_upval_bare_ml_direct`
+      at O2g1/O2g2).
+    - **Soft-ref `HEAD-LOSS` (171 cells across 86 programs in the 1,005-case
+      external ratchet; fail on `v16j` and `main`, passing only on rejected
+      soft-ref builds):** 156 external matrix cells (140 passing only `v4` and
+      16 passing `v4` and `v5`, e.g. `PX_multi_upcons_sib_eff_1l`), plus 15
+      non-matrix soft-ref cells: `PRF_OPEN_SV10_V1_CAVEAT_REAL_REASSIGN` (O2g1,
+      in `tests/open_bugs.luau`, Opus `SOFT_FOR` from Sonnet `V10-1` Variant
+      C), Astra `B26` sibling producers (`SOFT_FOR {v8, v9, v10}`, Opus C19),
       parameterized `B24` (`v6` only), `OV11_sibling_producer_upval`/
-      `OV11_direct_call_result`/`OV11_pick_param` (`v4` only), and `v4`-only
-      matrix rows (`PM_*`/`PX_*` where `v16j` and `main` also fail). Note:
-      `B17_ownline_4lines` (formerly a C13 GAP on `v4–v9`) and all 117
-      `CONTRACT` rows across `B27`–`B30` and the 630-program producer matrix
-      now pass O2g1/O2g2 and are pinned in `tests/test_ci_tools.py`.
-    - **Accepted O1/O2 readability ceilings (C13–C19):**
+      `OV11_direct_call_result`/`OV11_pick_param` (`v4` only), and
+      `AV12E_R3a_n1_specialized` (`v12pre` only). Note: `B17_ownline_4lines`
+      (formerly a C13 GAP on `v4–v9`), all 117 historical v11 `CONTRACT` cells
+      (80 distinct programs across `B27`–`B30` and the external 630-program
+      producer matrix), and Astra v12e `B31`–`B34`/`R1`–`R2`/`R3b`/`S57`–`S60`
+      + Sonnet `SF1` are verified externally, with representative pins
+      committed in `tests/test_ci_tools.py`.
+    - **Accepted O1/O2 readability ceilings (C13–C18; distinct from C19
+      soft-ref `HEAD-LOSS` above):**
       exact callee-scoped O1 ceilings (`OPUS_dyn_or_N4`,
       `SV8_Na_settableks_temp`, `S25_retparam_merge`, `S26_bucket_pool`,
       `SV8_S2a_*`, `SV9_NIT4_*`, `A9_S34_*`/`OV10_S34_*`), O2

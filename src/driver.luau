@@ -664,6 +664,10 @@ local function buildWebs(p)
 	-- v16i: also captures inside collapsed value regions (regress R056)
 	local refCaptured = refCapturedSet(p)
 	p.refCaptured = refCaptured
+	-- Opus N3 / Astra B31+S57: attribute each REF capture (`OP.CAPTURE REF` AND collapsed-region
+	-- `j.capRefs`) strictly to the web of that captured read in O(1) per capture (never scanning
+	-- `j.useDefs[r]` lists or marking unrelated VAL webs of the same register!).
+	local refCapWebs = nil
 	-- pc range (defs and uses) of every web, and the loops (backward jumps) of the function
 	local lo, hi = {}, {}
 	local back = {}
@@ -684,6 +688,21 @@ local function buildWebs(p)
 					end
 				end
 			end
+			if j.op == OP.CAPTURE and j.a == 1 then
+				local w = duRun.readWeb(j, j.b, find)
+				if w ~= nil then
+					refCapWebs = refCapWebs or {}
+					refCapWebs[w] = true
+				end
+			elseif j.capRefs then
+				for cr in j.capRefs do
+					local w = duRun.readWeb(j, cr, find)
+					if w ~= nil then
+						refCapWebs = refCapWebs or {}
+						refCapWebs[w] = true
+					end
+				end
+			end
 		end
 		-- All reaching definitions share a web. Their writes contribute their own
 		-- pcs below; only the parameter (-1, appended last) has no write.
@@ -696,6 +715,10 @@ local function buildWebs(p)
 			end
 			if not h or jpc > h then
 				hi[w] = jpc
+			end
+			if (j.op == OP.CAPTURE and j.a == 1 and r == j.b) or (j.capRefs and j.capRefs[r]) then
+				refCapWebs = refCapWebs or {}
+				refCapWebs[w] = true
 			end
 		end
 		for _, r in j.writes do -- v16k perf_c1 (CB): = the keys of j.defUses (a lazy table has none yet)
@@ -714,6 +737,7 @@ local function buildWebs(p)
 			table.insert(back, { t, j.pc })
 		end
 	end
+	p.refCapWebs = refCapWebs
 	if duRun then
 		for r = 0, p.numparams - 1 do
 			if duRun.paramLive(r) then
@@ -905,7 +929,7 @@ local function resetToOriginalCode(p, fresh)
 	end
 	p.locvars = p.locvarsBefore.list and table.clone(p.locvarsBefore.list)
 	p.locvarsByReg, p.inlinedLvCache, p.inlinedLvPreps, p.kvInfo, p.insns = nil, nil, nil, nil, nil
-	p.nonConstDefs = nil
+	p.nonConstDefs, p.refCapWebs = nil, nil
 end
 
 local function analyzeProto(chunk, p)
