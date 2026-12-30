@@ -338,13 +338,13 @@ emits `(nil or f)(args)` (wrapped in `do ... end` at statement start by
     heuristic was removed).
   - Additional documented non-regression limits tracked for F2 / v17.2 (0
     regressions and 0 contract losses vs `v16j`/`main`/`v8–v10`):
-    - **Pure GAPs (111 cells across 56 programs in the 1,005-case external
+    - **Pure GAPs (111 cells across 56 programs in the 1,135-case external
       ratchet; fail on `v16j`, `main`, and all PR #53 heads):** 3 legacy cells
       (`PRF_OPEN_INFO_DYN_ONLY_REASSIGN` O2g1 in `tests/open_bugs.luau` and
       `OV11_sibling_producer_upval_ml` O2g1/O2g2) plus 36 `PM_*` and 72 `PX_*`
       multi-line bare/sibling matrix cells (e.g., `PM_top_upval_bare_ml_direct`
       at O2g1/O2g2).
-    - **Soft-ref `HEAD-LOSS` (171 cells across 86 programs in the 1,005-case
+    - **Soft-ref `HEAD-LOSS` (171 cells across 86 programs in the 1,135-case
       external ratchet; fail on `v16j` and `main`, passing only on rejected
       soft-ref builds):** 156 external matrix cells (140 passing only `v4` and
       16 passing `v4` and `v5`, e.g. `PX_multi_upcons_sib_eff_1l`), plus 15
@@ -356,10 +356,13 @@ emits `(nil or f)(args)` (wrapped in `do ... end` at statement start by
       `AV12E_R3a_n1_specialized` (`v12pre` only). Note: `B17_ownline_4lines`
       (formerly a C13 GAP on `v4–v9`), all 117 historical v11 `CONTRACT` cells
       (80 distinct programs across `B27`–`B30` and the external 630-program
-      producer matrix), and Astra v12e `B31`–`B34`/`R1`–`R2`/`R3b`/`S57`–`S60`
-      + Sonnet `SF1` are verified externally, with representative pins
-      committed in `tests/test_ci_tools.py`.
-    - **Accepted O1/O2 readability ceilings (C13–C18; distinct from C19
+      producer matrix), Astra v12e `B31`–`B34`/`R1`–`R2`/`R3b`/`S57`–`S60` +
+      Sonnet `SF1`, Astra/Sonnet v13 `B35`–`B38`/`R5`/`S61`–`S65`, and Opus C28
+      `DECL`/`DM1`/`DLC`/`R4TW`/`R4I`/`R2SI`/`R2SI2`/`MULTI`/`PRE`/`S66`
+      (per-code-table weak event index replacing forward B32/B38b register
+      scans) are verified externally, with representative pins committed in
+      `tests/test_ci_tools.py`.
+    - **Accepted O1/O2 readability ceilings (C13–C18, C28; distinct from C19
       soft-ref `HEAD-LOSS` above):**
       exact callee-scoped O1 ceilings (`OPUS_dyn_or_N4`,
       `SV8_Na_settableks_temp`, `S25_retparam_merge`, `S26_bucket_pool`,
@@ -369,14 +372,19 @@ emits `(nil or f)(args)` (wrapped in `do ... end` at statement start by
       producer-alias twins (`OV11_dead_pick_plain_alias*`,
       `OV11_ref_plain_alias_1l*`, `OV11_getter_alias_ml_x20` O2 = 20 / O1 = 0,
       C16; captured-and-returned local direct calls on the producer's line
-      `OV11_capret_alias_1l_x20`/`_sameline_x20`/`_condconst_1l_x20`, C16b),
+      `OV11_capret_alias_1l_x20`/`_sameline_x20`/`_condconst_1l_x20`, C16b;
+      `OC28_PRE_TW_{rd_blk, rd_if, big_q_blk, big_p_blk}_x20` = 1 at g2 only /
+      0 at g1, C28),
       and same-line line-granularity ceilings after a dead producer's real
       return statement (`OV11_sameline_stmt_alias*`, C17) or a parameter-/
       conditionally-returning producer (`OV11_paramret_mixed_1l_x20`/
       `_sameline_x20`, `OV11_capret_cond_1l_x20`, `OV11_twoprod_mv_1l_x20`,
       `OV11_andor_jump_or_1l_x20`, `OV11_andor_jump_or_sl_x20`,
       `OV11_andor_jump_hork_1l_x20`, `OV11_andor_jump_kandh_1l_x20`,
-      `OV11_andor_jump_candhor_1l_x20`, `OV11_andor_jump_candh_1l_x20`, C18).
+      `OV11_andor_jump_candhor_1l_x20`, `OV11_andor_jump_candh_1l_x20`, C18;
+      byte-identical O1==O2 twins `AV13_R4_b33_o1`, `AV13_R4_both_print`,
+      `SV13_1_R2S_x20`, `SV13_1_R2S_n_x20`, `OC28_store_t_p_2_x20` = 20,
+      whose O2 identity twins require those guards, C28).
       Multi-line, header-line, closing-`end`-line, pre-producer PC-order,
       non-returned-capture, two-producer disjoint-capture, and `ANDK`/`ORK`
       and `AND`/`OR` left-operand return controls all stay `0` via

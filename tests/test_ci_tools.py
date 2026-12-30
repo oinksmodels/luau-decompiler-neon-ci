@@ -2114,6 +2114,50 @@ print(pcall(use, setmetatable({}, mt)))
             ("AV12E_B34_small_shadows_big", 'local function note() return debug.info(1,"f") end\nlocal x={}\nlocal function pick() x.a=1 x.b=1 x.c=1 x.d=1 x.e=1 x.f=1 x.g=1 x.h=1 return note end local function small(y) print(y) return y end\nlocal h=pick()\nreturn h()==note\n'),
             ("AV12E_B34_ctrl_nextline", 'local function note() return debug.info(1,"f") end\nlocal x={}\nlocal function pick() x.a=1 x.b=1 x.c=1 x.d=1 x.e=1 x.f=1 x.g=1 x.h=1 return note end\nlocal function small(y) print(y) return y end\nlocal h=pick()\nreturn h()==note\n'),
             ("AV12E_R3b_sibling_0b", 'local function note() return debug.info(1,"f") end local x={} local function pick(y) x.a=1 return y end local function g() local function extra(z) print(z) return z end return pick(note)()==note end local ok,v=pcall(g) return ok,v\n'),
+            ("AV13_B35_store_param", 'local function note(x) return debug.info(1,"f") end\nlocal x={}\nlocal function pick(y) x.a=y return y end\nlocal h=pick(note)\nreturn h()==note\n'),
+            ("AV13_B35_idx1", 'local function note(x) return debug.info(1,"f") end\nlocal x={}\nlocal function pick(y) x[1]=y return y end\nlocal h=pick(note)\nreturn h()==note\n'),
+            ("AV13_B35_idxy", 'local function note(x) return debug.info(1,"f") end\nlocal x={}\nlocal function pick(y) x[y]=y return y end\nlocal h=pick(note)\nreturn h()==note\n'),
+            ("AV13_B35_global", 'local function note(x) return debug.info(1,"f") end\nlocal function pick(y) G=y return y end\nlocal h=pick(note)\nreturn h()==note\n'),
+            ("AV13_B37a_b32_b33", 'local function note(x) return debug.info(1,"f") end\nlocal x={}\nlocal function pick(y) x.a=1 local v=x.a return y end\nreturn pick(note)(1)==note\n'),
+            ("AV13_B37b_big_read", 'local function note(x) return debug.info(1,"f") end\nlocal x={}\nlocal function pick(y) x.a=1 x.b=2 x.c=3 x.d=4 x.e=5 x.f=6 x.g=7 x.h=8 local v=x.a return y end\nlocal h=pick(note)\nreturn h()==note\n'),
+            ("AV13_B38a_sparse_len", 'local function note(x) return debug.info(1,"f") end local x={} local function pick(y) print(1) return y end return pick(note)(x.a,1)==note\n'),
+            ("AV13_B38b_four_args", 'local function note(x) return debug.info(1,"f") end local x={} local function pick(y) print(1) return y end return pick(note)(1,2,3,4)==note\n'),
+            ("AV13_B38c_three_args", 'local function note(x) return debug.info(1,"f") end local x={} local function pick(y) print(1) return y end return pick(note)(1,2,3)==note\n'),
+            ("SV13_S_addk", 'local function note(x) return debug.info(1,"f") end\nlocal n=0\nlocal function idx(x) n+=1 return x end\nlocal h=idx(note)\nprint(h(1)==note)\n'),
+            ("SV13_S_concat", 'local function note(x) return debug.info(1,"f") end\nlocal s=""\nlocal function idx(x) s=s.."a" return x end\nlocal h=idx(note)\nprint(h(1)==note)\n'),
+            ("SV13_S_store_k", 'local function note(x) return debug.info(1,"f") end\nlocal t, k = {}, 1\nlocal function idx(x) t.v = k return x end\nlocal h=idx(note)\nprint(h(1)==note)\n'),
+            ("SV13_S_b32_pad", 'print()\nprint()\nprint()\nprint()\nlocal function note(x) return debug.info(1,"f") end local function pick() print(1) return note end print(pick()(1)==note)\n'),
+            ("SV13_S_big_print", 'local function note() return debug.info(1,"f") end\nlocal x={}\nlocal function pick(y) x.a=1 x.b=1 x.c=1 x.d=1 x.e=1 x.f=1 x.g=1 x.h=1 local f=print return y end\nlocal h=pick(note)\nreturn h()==note\n'),
+            # Opus C28 O2 identity pins (DECL, DM1, DLC, R4TW/R4I, R2SI/R2SI2, MULTI, PRE):
+            ("OC28_DECL_self_ml", 'local function note() return debug.info(1,"f") end\nlocal t={}\nlocal function p(y) t.p = p return y end\nlocal h=p(note)\nprint(h()==note)\n'),
+            ("OC28_DECL_qstore_ml", 'local function note() return debug.info(1,"f") end\nlocal t={}\nlocal function k() end\nlocal function q(y) t.v = k return y end\nlocal h=q(note)\nprint(h()==note)\n'),
+            ("OC28_DECL_qglob_ml", 'local function note() return debug.info(1,"f") end\nlocal function k() end\nlocal function q(y) G = k return y end\nlocal h=q(note)\nprint(h()==note)\n'),
+            ("OC28_DECL_qidx_ml", 'local function note() return debug.info(1,"f") end\nlocal t={}\nlocal function k() end\nlocal function q(y) t[1] = k return y end\nlocal h=q(note)\nprint(h()==note)\n'),
+            ("OC28_DECL_eff_1l", 'local function note() return debug.info(1,"f") end\nlocal t={} local function k() end local function p(y) print(1) t.v = k return y end local h=p(note) print(h()==note)\n'),
+            ("OC28_DM1_param_ml", 'local function note() return debug.info(1,"f") end\nlocal function p(tt, y) tt[y] = true return y end\nlocal t = {}\nlocal h = p(t, note)\nprint(h()==note)\n'),
+            ("OC28_DM1_kv_ml", 'local function note() return debug.info(1,"f") end\nlocal function p(tt, kk, y) tt[kk] = 1 return y end\nlocal t = {}\nlocal h = p(t, {}, note)\nprint(h()==note)\n'),
+            ("OC28_DLC_mvcall_st", 'local function note() return debug.info(1,"f") end\nlocal t = {} local x = 0 local s = ""\nlocal function p(y) t.v = y return y end\nx = tonumber("1")\nlocal h = p(note)\nprint(h() == note)\n'),
+            ("OC28_DLC_cat_st", 'local function note() return debug.info(1,"f") end\nlocal t = {} local x = 0 local s = ""\nlocal function p(y) t.v = y return y end\ns = s .. tostring(x)\nlocal h = p(note)\nprint(h() == note)\n'),
+            ("OC28_DLC_gcall_G", 'local function note() return debug.info(1,"f") end\nlocal t = {} local x = 0 local s = ""\nlocal function p(y) G = y return y end\nG2 = tonumber("1")\nlocal h = p(note)\nprint(h() == note)\n'),
+            ("OC28_DLC_cmp_st", 'local function note() return debug.info(1,"f") end\nlocal t = {} local x = 0 local s = ""\nlocal function p(y) t.v = y return y end\nx = (tonumber("1") == 1) and 1 or 0\nlocal h = p(note)\nprint(h() == note)\n'),
+            ("OC28_R4TW_b33", 'local function note() return debug.info(1,"f") end\nlocal x={}\nlocal function p(y) local f=x.a return y end do local a={} end local h=p(note)\nprint(h()==note)\n'),
+            ("OC28_R4TW_print", 'local function note() return debug.info(1,"f") end\nlocal x={}\nlocal function p(y) local f=print return y end do local a={} end local h=p(note)\nprint(h()==note)\n'),
+            ("OC28_R4I_b33", 'local function note() return debug.info(1,"f") end\nlocal x={}\nlocal function p(y) local f=x.a return y end do local a={} local v=x.a end local h=if true then note else print\nprint(h()==note)\n'),
+            ("OC28_R4I_print", 'local function note() return debug.info(1,"f") end\nlocal x={}\nlocal function p(y) local f=print return y end do local a={} local v=print end local h=if true then note else print\nprint(h()==note)\n'),
+            ("OV13_R2SI_ident", 'local function note() return debug.info(1,"f") end\nlocal t={}\nlocal function p(y) t.v = y return y end t.p = p local h=if true then note else print\nprint(h()==note)\n'),
+            ("OV13_R2SI_G_ident", 'local function note() return debug.info(1,"f") end\nlocal function p(y) G = y return y end G = p local h=if true then note else print\nprint(h()==note)\n'),
+            ("OV13_R2SI_vst_ident", 'local function note() return debug.info(1,"f") end\nlocal t={}\nlocal function p(y) t.v = y return y end t.v = p local h=if true then note else print\nprint(h()==note)\n'),
+            ("OC28_R2SI2_ident", 'local function note() return debug.info(1,"f") end\nlocal t, k = {}, 1\nlocal function p(y) t.v = k return y end t.p = p local h=if true then note else print\nprint(h()==note)\n'),
+            ("OC28_MULTI_call_1l", 'local function note() return debug.info(1,"f") end local t={d=1} local function p(y) print(y) return y end local h0=p(note) t.c=t.d local h1=p(note) t.c=t.d local h2=p(note) t.c=t.d\nt.b=1\nt.b=2\nprint(h0()==note, h1()==note, h2()==note)\n'),
+            ("OC28_MULTI_st_1l", 'local function note() return debug.info(1,"f") end local t={d=1} local function p(y) t.a=y return y end local h0=p(note) t.c=t.d local h1=p(note) t.c=t.d local h2=p(note) t.c=t.d\nt.b=1\nt.b=2\nprint(h0()==note, h1()==note, h2()==note)\n'),
+            ("OC28_PRE_RD_1l", 'local function note() return debug.info(1,"f") end\nlocal x={} local function p(y) local f=x.a return y end local h=p(note) print(h()==note)\n'),
+            ("OC28_PRE_RD_blk", 'local function note() return debug.info(1,"f") end\nlocal x={} local function p(y) local f=x.a return y end do local a=1 print() end local h=p(note) print(h()==note)\n'),
+            ("OC28_PRE_RD_dc", 'local function note() return debug.info(1,"f") end\nlocal x={} local function p(y) local f=x.a return y end do local a=1 print() end print(p(note)()==note)\n'),
+            ("OC28_PRE_RD_1l_declk", 'local function note() return debug.info(1,"f") end\nlocal t={} local x={} local function k() end local function p(y) t.v = k local f=x.a return y end local h=p(note) print(h()==note)\n'),
+            ("OC28_PRE_BIG_decl_1l", 'local function note() return debug.info(1,"f") end\nlocal t={} local function k() end local function q() ' + " ".join(f"t.f{i}={i}" for i in range(14)) + ' t.v = k return note end local h=q() print(h()==note)\n'),
+            ("OC28_PRE_BIG_decl_ml", 'local function note() return debug.info(1,"f") end\nlocal t={} local function k() end\nlocal function q() ' + " ".join(f"t.f{i}={i}" for i in range(14)) + ' t.v = k return note end\nlocal h=q()\nprint(h()==note)\n'),
+            ("OC28_PRE_BIG_none_1l", 'local function note() return debug.info(1,"f") end\nlocal t={} local function q() ' + " ".join(f"t.f{i}={i}" for i in range(14)) + ' return note end local h=q() print(h()==note)\n'),
+            ("OC28_PRE_BIG_q_blk", 'local function note() return debug.info(1,"f") end\nlocal t={} local function q() ' + " ".join(f"t.f{i}={i}" for i in range(14)) + ' return note end do local a=0 end local h=q() print(h()==note)\n'),
             ("SV11_depth_limit_flag", 'local function note() return debug.info(1,"f") end local function other() return 0 end local function pick() return note end local function X(cond) if cond then print("c") end local t = note local y = t local function o(c) local function n1() local function n2() local function n3() local function n4() local function n5() local function n6() local function n7() local function n8() print(y) end n8() end n7() end n6() end n5() end n4() end n3() end n2() end local z = c and y or other z() return n1 end return o end local function g() local h = pick() return h() == note end local a, b = pcall(g) return b, X\n'),
             ("Sonnet_v7_S2_1", s7_s2_1),
             ("Sonnet_v7_N1_vararg_b2", s7_n1_vararg_b2),
@@ -2321,6 +2365,29 @@ print(big(2))
             "local function p(y) print(y) return y end print(p) local h=if true then note else print\n"
             + "h()\n" * 20
         )
+        # Astra v13 B36 (renamed self-recursive local function DUPCLOSURE sharing, normal + forced) +
+        # R5 (exact per-line min cpc, 0 guards at O2) + Opus C28 exact == 20 guards on byte-identical
+        # R4 / R2S / store_t_p_2 shapes (their O2 identity twins require those guards).
+        for b36_lbl, b36_src in (
+            ("AV13_B36_rec_rename", 'local function tick() end\nlocal t={}\nfor i=1,tonumber("2") do\n    local function tick(j)\n        if j>0 then return tick(j-1) end\n        return j\n    end\n    t[i]=tick\nend\nreturn rawequal(t[1],t[2])\n'),
+            ("AV13_B36_print", 'print(1)\nlocal t={}\nfor i=1,tonumber("2") do\n    local function print(j)\n        if j>0 then return print(j-1) end\n        return j\n    end\n    t[i]=print\nend\nreturn rawequal(t[1],t[2])\n'),
+        ):
+            for opt in (1, 2):
+                for g in (1, 2):
+                    for mode, dec_m in (("normal", dec_plain), ("forced", dec_forced)):
+                        with self.subTest(case=b36_lbl, mode=mode, config=f"O{opt}g{g}"):
+                            bc = H.compile_src(b36_src, opt, g)
+                            status, detail, _ = H.check(dec_m, b36_src, opt, g, bc=bc)
+                            self.assertEqual(status, "pass", f"{b36_lbl} {mode} O{opt}g{g}: {detail}")
+        av13_r_pre = "local function note() for i=1,100 do end end\nlocal x={}\n"
+        av13_r4_b33 = av13_r_pre + "local function p(y) local f=x.a return y end do local a={} local v=x.a end local h=if true then note else print\n" + "h()\n" * 20
+        av13_r4_print = av13_r_pre + "local function p(y) local f=print return y end do local a={} local v=print end local h=if true then note else print\n" + "h()\n" * 20
+        av13_r5 = av13_r_pre + "local function pre() x.a=1 end\nlocal function pa() return note end\nlocal h=if true then note else print\nlocal function pb() pre() return note end\n" + "h()\n" * 20
+        r5_param_mixed = av13_r_pre + "local function pre() x.a=1 end\nlocal function pa(y, c) if c then return note end return y end\nlocal h=if true then note else print\nlocal function pb(y) pre() return y end\nprint(pa, pb)\n" + "h()\n" * 20
+        r5_cross_s_p = av13_r_pre + "local function pre() x.a=1 end\nlocal function pa() return note end\nlocal h=if true then note else print\nlocal function pb(y) pre() return y end\n" + "h()\n" * 20
+        r5_cross_p_s = av13_r_pre + "local function pre() x.a=1 end\nlocal function pa(y) print(y) return y end\nlocal h=if true then note else print\nlocal function pb() pre() return note end\n" + "h()\n" * 20
+        sv13_store_t_p = "local function note() for i=1,100 do end end\nlocal t={}\nlocal function p(y) t.v = y return y end t.p = p local h=if true then note else print\n" + "h()\n" * 20
+        sv13_store_t_p_2 = "local function note() for i=1,100 do end end\nlocal t, k = {}, 1\nlocal function p(y) t.v = k return y end t.p = p local h=if true then note else print\n" + "h()\n" * 20
         s7_forloop = "local function note() return 1 end local function a(t) for _, v in t do end local function y() return 2 end return y(), 1 end local function b() return note() end return a({}), b()\n"
         s7_ifblock = "local function note() return 1 end local function a(c) if c then local t = {} print(t ~= nil) end local function y() return 2 end return y(), 1 end local function b() return note() end return a(true), b()\n"
         s7_wrapcall = "local function note() return 1 end local function a() return note() end local function b() return coroutine.wrap(note)() end return a(), b()\n"
@@ -2469,6 +2536,14 @@ print(big(2))
             ("AV12E_R1_s52_multiline_defpc_O2", av12e_r1, 2, "(nil or "),
             ("AV12E_R2_n2_printp_alias_O1", av12e_r2, 1, "(nil or "),
             ("AV12E_R2_n2_printp_alias_O2", av12e_r2, 2, "(nil or "),
+            ("AV13_R5_merged_cpc_O1", av13_r5, 1, "(nil or "),
+            ("AV13_R5_merged_cpc_O2", av13_r5, 2, "(nil or "),
+            ("R5_param_mixed_O1", r5_param_mixed, 1, "(nil or "),
+            ("R5_param_mixed_O2", r5_param_mixed, 2, "(nil or "),
+            ("R5_cross_s_p_O1", r5_cross_s_p, 1, "(nil or "),
+            ("R5_cross_s_p_O2", r5_cross_s_p, 2, "(nil or "),
+            ("R5_cross_p_s_O1", r5_cross_p_s, 1, "(nil or "),
+            ("R5_cross_p_s_O2", r5_cross_p_s, 2, "(nil or "),
             ("Sonnet_v7_forloop", s7_forloop, 1, "(nil or "),
             ("Sonnet_v7_ifblock", s7_ifblock, 1, "(nil or "),
             ("Sonnet_v7_wrapcall", s7_wrapcall, 1, "(nil or "),
@@ -2491,6 +2566,27 @@ print(big(2))
                     okd, text, errs = dec_plain.decompile(bc)
                     self.assertTrue(okd and errs == 0, text)
                     self.assertNotIn(forbid, text)
+                    ok1, got, _ = H.run_program(text, opt, g)
+                    self.assertTrue(ok1 and got == exp, got)
+        # Opus C28: exact == 20 guards required on byte-identical R4 / R2S / store_t_p_2 shapes
+        # (their O2 identity twins OC28_R4TW/R4I/OV13_R2SI/OC28_R2SI2 print false without them).
+        for label, src, opt in (
+            ("AV13_R4_b33_O1", av13_r4_b33, 1),
+            ("AV13_R4_b33_O2", av13_r4_b33, 2),
+            ("AV13_R4_both_print_O1", av13_r4_print, 1),
+            ("AV13_R4_both_print_O2", av13_r4_print, 2),
+            ("SV13_S_store_t_p_O1", sv13_store_t_p, 1),
+            ("SV13_S_store_t_p_O2", sv13_store_t_p, 2),
+            ("SV13_S_store_t_p_2_O1", sv13_store_t_p_2, 1),
+            ("SV13_S_store_t_p_2_O2", sv13_store_t_p_2, 2),
+        ):
+            for g in (1, 2):
+                with self.subTest(case=label, config=f"O{opt}g{g}"):
+                    ok0, exp, bc = H.run_program(src, opt, g)
+                    self.assertTrue(ok0, exp)
+                    okd, text, errs = dec_plain.decompile(bc)
+                    self.assertTrue(okd and errs == 0, text)
+                    self.assertEqual(text.count("(nil or "), 20, f"{label} O{opt}g{g} expected 20 guards")
                     ok1, got, _ = H.run_program(text, opt, g)
                     self.assertTrue(ok1 and got == exp, got)
         # Astra S21 permutation invariance: a >4-element table mixing 4 direct-call callbacks with a
@@ -2681,8 +2777,9 @@ print(big(2))
         m_ref_scc = "for sid = 1, #sccs do"
         m_cw_fold = "for i = n, 1, -1 do\n\t\tlocal sameSeg = i < n and closeAt[i] == closeAt[i + 1]"
         m_dyn_probe = "for _, entry in dtl do\n\t\t\t\t\t\tif ptHas(entry.dt, callee.id)"
-        m_dyn_hits = "for _, dt in hits do\n\t\t\t\t\t\t\tif checkOwnerList("
-        m_prov_leaf = "if lvl == 3 then\n\t\tfor _, k in node do\n\t\t\tlocal sp = spanAt(spans, k)"
+        m_dyn_hits = "for _, dt in hits do\n\t\t\t\t\t\tif checkOwnerList("
+        m_prov_leaf = "if lvl == 3 then\n\t\tfor _, k in node do\n\t\t\tlocal sp = spanAt(spans, k)\n\t\t\tif sp then\n\t\t\t\tlocal c = sp.cpc or -1"
+        m_prov_memo_w = "row[spans] = best"
         m_s57_lazy_cap = "if j.op == OP.CAPTURE and j.a == 1 then\n\t\t\t\tlocal w = duRun.readWeb(j, j.b, find)"
         m_s57_lazy_cr = "elseif j.capRefs then\n\t\t\t\tfor cr in j.capRefs do"
         m_s57_eager_cap = "if (j.op == OP.CAPTURE and j.a == 1 and r == j.b) or (j.capRefs and j.capRefs[r]) then"
@@ -2690,28 +2787,34 @@ print(big(2))
         m_s55_ix_leaf = "if lvl == 3 then\n\t\tfor _, k in node do\n\t\t\tlocal l = keyLeaves[k]"
         m_s55_ix_ch = "local nxt = byLvl[lvl + 1]\n\tfor _, ch in node do"
         m_s55_ix_rc = "for _, pn in par[n] do\n\t\t\t\tc += rc[pn]"
-        m_s55_up = "for _, pn in par[n] do\n\t\t\tif not seen[pn] then"
-        m_s60_walk = "while #stack > 0 do\n\t\tlocal n = table.remove(stack)\n\t\tlocal i = rootPos[n]"
-        m_s55_scan = "for _, tr in cand do\n\t\tif ptHas(tr, calleeId) then"
-        m_s58_line = "for _, it in el do\n\t\t\t\t\t\tif ptHas(it.tr, calleeId) then"
+        m_s55_up = "for _, pn in par[n] do\n\t\t\t\tif not seen[pn] then"
+        m_s60_walk = "while #stack > 0 do\n\t\t\tlocal n = table.remove(stack)\n\t\t\tlocal i = rootPos[n]"
+        m_s65_dense = "for _, tr in tl do\n\t\t\tif ptHas(tr, k) then\n\t\t\t\tpos[#pos + 1] = tr"
+        m_s62_leaf = "for _, lf in leaves do\n\t\tm += rc[lf]"
+        m_s62_cand = "for _, tr in cand do\n\t\tif ix or ptHas(tr, calleeId) then\n\t\t\tlocal tsp = lprod.trieSpans[tr]\n\t\t\tif tsp == true then\n\t\t\t\tbestMin = -2"
+        m_s62_sgl_multi = "for i = hiIdx, 1, -1 do\n\t\t\t\t\t\t\t\tif pmax[i] < single then break end"
+        m_s58_line = "for _, it in el do\n\t\t\t\t\t\t\t\tif ptHas(it.tr, calleeId) and it.cpc < bestCpc then"
         m_s58_sgl = "local function getSingleProdSpans(lprod, calleeId)"
-        m_s59_he_small = "for _, e in lprod.paramEntries do\n\t\t\t\t\tif e.pid ~= calleeId and e.pid ~= q.id"
-        m_s59_he_rec = "local function recordHeEntry(row, e)"
-        m_s56_pe_build = "for _, it in spanned do\n\t\t\t\tlocal e = it.e"
+        m_s58_tpm = "local function trieProdMatches(idx, lprod, calleeId, hasLines, pv, dpc)"
+        m_s58_tli = "local function getTrieLineIndex(lprod)"
+        m_s59_he_small = "for _, e in lprod.paramEntries do\n\t\t\t\t\tif e.pid ~= calleeId and e.pid ~= qId"
+        m_s63_he_node = "local function addHeEntryToNode(node, e)"
+        m_s63_he_query = "if heNodeMatches(tree[nodeIdx], calleeId, qId, elevOp) then"
+        m_s56_pe_build = "local cpc1, id1 = hCpc[1], hId[1]"
         m_s56_pe_entry = "local function localProdMatches(idx, lprod, calleeId, hasLines, pv, dpc)"
-        m_s56_pe_repl = "local function getParamCompRepl(cj, calleeId)"
-        m_s56_pe_ix = "for i, e in ents do\n\t\tlocal sp = e.span"
-        m_s56_pe_nested = "while t <= n and ents[t].span.hi < hj do\n\t\t\ttable.insert(raw, ents[t].span)"
-        m_s56_pe_exc = "local sp, idx = spanAtIdx(spans, k)\n\t\t\tif sp ~= nil and idx ~= skipIdx then"
+        m_s56_pe_exc = "local c = (sp.pid1 == calleeId) and (sp.cpc2 or math.huge) or (sp.cpc or -1)\n\t\t\t\tif c < best then best = c end"
+        m_s66_rw = "local function readsWrites(i)"
         for m, exp_cnt in (
             (m_s5_str_call, 1), (m_s5_blk_call, 2), (m_s5_str, 2), (m_s9, 1), (m_s10, 1),
             (m_s17, 1), (m_s20, 1), (m_s29, 1), (m_s30_for, 1), (m_s30_wh, 1),
             (m_ac_for, 1), (m_ac_wh, 1), (m_pt_add, 1), (m_pt_ul1, 1), (m_pt_ul2, 1),
-            (m_r7_leaf, 1), (m_ref_scc, 1), (m_cw_fold, 1), (m_dyn_probe, 1), (m_dyn_hits, 1), (m_prov_leaf, 1),
+            (m_r7_leaf, 1), (m_ref_scc, 1), (m_cw_fold, 1), (m_dyn_probe, 1), (m_dyn_hits, 1), (m_prov_leaf, 1), (m_prov_memo_w, 1),
             (m_s57_lazy_cap, 1), (m_s57_lazy_cr, 1), (m_s57_eager_cap, 1), (m_n1_bigstep, 1),
-            (m_s55_ix_leaf, 1), (m_s55_ix_ch, 1), (m_s55_ix_rc, 1), (m_s55_up, 1), (m_s60_walk, 1), (m_s55_scan, 1),
-            (m_s58_line, 1), (m_s58_sgl, 1), (m_s59_he_small, 1), (m_s59_he_rec, 1),
-            (m_s56_pe_build, 1), (m_s56_pe_entry, 1), (m_s56_pe_repl, 1), (m_s56_pe_ix, 1), (m_s56_pe_nested, 1), (m_s56_pe_exc, 1),
+            (m_s55_ix_leaf, 1), (m_s55_ix_ch, 1), (m_s55_ix_rc, 1), (m_s55_up, 1), (m_s60_walk, 1), (m_s65_dense, 1),
+            (m_s62_leaf, 1), (m_s62_cand, 1), (m_s62_sgl_multi, 1),
+            (m_s58_line, 1), (m_s58_sgl, 1), (m_s58_tpm, 1), (m_s58_tli, 1),
+            (m_s59_he_small, 1), (m_s63_he_node, 1), (m_s63_he_query, 1),
+            (m_s56_pe_build, 1), (m_s56_pe_entry, 1), (m_s56_pe_exc, 1), (m_s66_rw, 1),
         ):
             self.assertEqual(bundle_src.count(m), exp_cnt, f"marker count mismatch for {m!r}")
         inst_src = (
@@ -2734,8 +2837,9 @@ print(big(2))
             .replace(m_ref_scc, "for sid = 1, #sccs do\n\t\t_G.__REF_SCC = (_G.__REF_SCC or 0) + 1", 1)
             .replace(m_cw_fold, "for i = n, 1, -1 do\n\t\t_G.__CW_FOLD = (_G.__CW_FOLD or 0) + 1\n\t\tlocal sameSeg = i < n and closeAt[i] == closeAt[i + 1]", 1)
             .replace(m_dyn_probe, "for _, entry in dtl do\n\t\t\t\t\t\t_G.__DYN_PROBES = (_G.__DYN_PROBES or 0) + 1\n\t\t\t\t\t\tif ptHas(entry.dt, callee.id)", 1)
-            .replace(m_dyn_hits, "for _, dt in hits do\n\t\t\t\t\t\t\t_G.__DYN_HITS = (_G.__DYN_HITS or 0) + 1\n\t\t\t\t\t\t\tif checkOwnerList(", 1)
-            .replace(m_prov_leaf, "if lvl == 3 then\n\t\tfor _, k in node do\n\t\t\t_G.__PROV_LEAVES = (_G.__PROV_LEAVES or 0) + 1\n\t\t\tlocal sp = spanAt(spans, k)", 1)
+            .replace(m_dyn_hits, "for _, dt in hits do\n\t\t\t\t\t\t_G.__DYN_HITS = (_G.__DYN_HITS or 0) + 1\n\t\t\t\t\t\tif checkOwnerList(", 1)
+            .replace(m_prov_leaf, "if lvl == 3 then\n\t\tfor _, k in node do\n\t\t\t_G.__PROV_LEAVES = (_G.__PROV_LEAVES or 0) + 1\n\t\t\tlocal sp = spanAt(spans, k)\n\t\t\tif sp then\n\t\t\t\tlocal c = sp.cpc or -1", 1)
+            .replace(m_prov_memo_w, "row[spans] = best\n\t\t_G.__S62_MEM = (_G.__S62_MEM or 0) + 1", 1)
             .replace(m_s57_lazy_cap, "if j.op == OP.CAPTURE and j.a == 1 then\n\t\t\t\t_G.__S57_REFCAP = (_G.__S57_REFCAP or 0) + 1\n\t\t\t\tlocal w = duRun.readWeb(j, j.b, find)", 1)
             .replace(m_s57_lazy_cr, "elseif j.capRefs then\n\t\t\t\tfor cr in j.capRefs do\n\t\t\t\t\t_G.__S57_REFCAP = (_G.__S57_REFCAP or 0) + 1", 1)
             .replace(m_s57_eager_cap, "if (j.op == OP.CAPTURE and j.a == 1 and r == j.b) or (j.capRefs and j.capRefs[r]) then\n\t\t\t\t_G.__S57_REFCAP = (_G.__S57_REFCAP or 0) + 1", 1)
@@ -2743,19 +2847,23 @@ print(big(2))
             .replace(m_s55_ix_leaf, "if lvl == 3 then\n\t\tfor _, k in node do\n\t\t\t_G.__S55_WORK = (_G.__S55_WORK or 0) + 1\n\t\t\tlocal l = keyLeaves[k]", 1)
             .replace(m_s55_ix_ch, "local nxt = byLvl[lvl + 1]\n\tfor _, ch in node do\n\t\t_G.__S55_WORK = (_G.__S55_WORK or 0) + 1", 1)
             .replace(m_s55_ix_rc, "for _, pn in par[n] do\n\t\t\t\t_G.__S55_WORK = (_G.__S55_WORK or 0) + 1\n\t\t\t\tc += rc[pn]", 1)
-            .replace(m_s55_up, "for _, pn in par[n] do\n\t\t\t_G.__S55_WORK = (_G.__S55_WORK or 0) + 1\n\t\t\tif not seen[pn] then", 1)
-            .replace(m_s60_walk, "while #stack > 0 do\n\t\t_G.__S60_WALK = (_G.__S60_WALK or 0) + 1\n\t\tlocal n = table.remove(stack)\n\t\tlocal i = rootPos[n]", 1)
-            .replace(m_s55_scan, "for _, tr in cand do\n\t\t_G.__S55_WORK = (_G.__S55_WORK or 0) + 1\n\t\t_G.__S58_WORK = (_G.__S58_WORK or 0) + 1\n\t\tif ptHas(tr, calleeId) then", 1)
-            .replace(m_s58_line, "for _, it in el do\n\t\t\t\t\t\t_G.__S58_WORK = (_G.__S58_WORK or 0) + 1\n\t\t\t\t\t\tif ptHas(it.tr, calleeId) then", 1)
-            .replace(m_s58_sgl, "local function getSingleProdSpans(lprod, calleeId)\n\t_G.__S58_WORK = (_G.__S58_WORK or 0) + 1", 1)
-            .replace(m_s59_he_small, "for _, e in lprod.paramEntries do\n\t\t\t\t\t_G.__S56_HE = (_G.__S56_HE or 0) + 1\n\t\t\t\t\tif e.pid ~= calleeId and e.pid ~= q.id", 1)
-            .replace(m_s59_he_rec, "local function recordHeEntry(row, e)\n\t_G.__S56_HE = (_G.__S56_HE or 0) + 1", 1)
-            .replace(m_s56_pe_build, "for _, it in spanned do\n\t\t\t\t_G.__S56_PE = (_G.__S56_PE or 0) + 1\n\t\t\t\tlocal e = it.e", 1)
+            .replace(m_s55_up, "for _, pn in par[n] do\n\t\t\t\t_G.__S55_WORK = (_G.__S55_WORK or 0) + 1\n\t\t\t\tif not seen[pn] then", 1)
+            .replace(m_s60_walk, "while #stack > 0 do\n\t\t\t_G.__S60_WALK = (_G.__S60_WALK or 0) + 1\n\t\t\tlocal n = table.remove(stack)\n\t\t\tlocal i = rootPos[n]", 1)
+            .replace(m_s65_dense, "for _, tr in tl do\n\t\t\t_G.__S65_DENSE = (_G.__S65_DENSE or 0) + 1\n\t\t\tif ptHas(tr, k) then\n\t\t\t\tpos[#pos + 1] = tr", 1)
+            .replace(m_s62_leaf, "for _, lf in leaves do\n\t\t_G.__S62_WORK = (_G.__S62_WORK or 0) + 1\n\t\tm += rc[lf]", 1)
+            .replace(m_s62_cand, "for _, tr in cand do\n\t\t_G.__S62_WORK = (_G.__S62_WORK or 0) + 1\n\t\t_G.__S55_WORK = (_G.__S55_WORK or 0) + 1\n\t\tif ix or ptHas(tr, calleeId) then\n\t\t\tlocal tsp = lprod.trieSpans[tr]\n\t\t\tif tsp == true then\n\t\t\t\tbestMin = -2", 1)
+            .replace(m_s62_sgl_multi, "for i = hiIdx, 1, -1 do\n\t\t\t\t\t\t\t\t_G.__S62_SGL = (_G.__S62_SGL or 0) + 1\n\t\t\t\t\t\t\t\tif pmax[i] < single then break end", 1)
+            .replace(m_s58_line, "for _, it in el do\n\t\t\t\t\t\t\t\t_G.__S58_LINE = (_G.__S58_LINE or 0) + 1\n\t\t\t\t\t\t\t\tif ptHas(it.tr, calleeId) and it.cpc < bestCpc then", 1)
+            .replace(m_s58_sgl, "local function getSingleProdSpans(lprod, calleeId)\n\t_G.__S58_SGL = (_G.__S58_SGL or 0) + 1", 1)
+            .replace(m_s58_tpm, "local function trieProdMatches(idx, lprod, calleeId, hasLines, pv, dpc)\n\t_G.__S58_TPM = (_G.__S58_TPM or 0) + 1", 1)
+            .replace(m_s58_tli, "local function getTrieLineIndex(lprod)\n\t_G.__S58_TLI = (_G.__S58_TLI or 0) + 1", 1)
+            .replace(m_s59_he_small, "for _, e in lprod.paramEntries do\n\t\t\t\t\t_G.__S56_HE = (_G.__S56_HE or 0) + 1\n\t\t\t\t\tif e.pid ~= calleeId and e.pid ~= qId", 1)
+            .replace(m_s63_he_node, "local function addHeEntryToNode(node, e)\n\t_G.__S56_HE = (_G.__S56_HE or 0) + 1\n\t_G.__S63_HE = (_G.__S63_HE or 0) + 1", 1)
+            .replace(m_s63_he_query, "_G.__S63_HE = (_G.__S63_HE or 0) + 1\n\t\t\t\t\t\t\tif heNodeMatches(tree[nodeIdx], calleeId, qId, elevOp) then", 1)
+            .replace(m_s56_pe_build, "_G.__S56_PE = (_G.__S56_PE or 0) + 1\n\t\t\t\t_G.__S56_MPCS = (_G.__S56_MPCS or 0) + 1\n\t\t\t\tlocal cpc1, id1 = hCpc[1], hId[1]", 1)
             .replace(m_s56_pe_entry, "local function localProdMatches(idx, lprod, calleeId, hasLines, pv, dpc)\n\t_G.__S56_MATCH = (_G.__S56_MATCH or 0) + 1\n\t_G.__S56_PE = (_G.__S56_PE or 0) + 1", 1)
-            .replace(m_s56_pe_repl, "local function getParamCompRepl(cj, calleeId)\n\t_G.__S56_REPL = (_G.__S56_REPL or 0) + 1", 1)
-            .replace(m_s56_pe_ix, "for i, e in ents do\n\t\t_G.__S56_PE = (_G.__S56_PE or 0) + 1\n\t\t_G.__S56_PCIX = (_G.__S56_PCIX or 0) + 1\n\t\tlocal sp = e.span", 1)
-            .replace(m_s56_pe_nested, "while t <= n and ents[t].span.hi < hj do\n\t\t\t_G.__S56_PE = (_G.__S56_PE or 0) + 1\n\t\t\ttable.insert(raw, ents[t].span)", 1)
-            .replace(m_s56_pe_exc, "_G.__S56_PE = (_G.__S56_PE or 0) + 1\n\t\t\tlocal sp, idx = spanAtIdx(spans, k)\n\t\t\tif sp ~= nil and idx ~= skipIdx then", 1)
+            .replace(m_s56_pe_exc, "_G.__S56_PE = (_G.__S56_PE or 0) + 1\n\t\t\t\t_G.__S61_EX = (_G.__S61_EX or 0) + 1\n\t\t\t\tlocal c = (sp.pid1 == calleeId) and (sp.cpc2 or math.huge) or (sp.cpc or -1)\n\t\t\t\tif c < best then best = c end", 1)
+            .replace(m_s66_rw, "local function readsWrites(i)\n\t_G.__S66_RW = (_G.__S66_RW or 0) + 1", 1)
         )
         vm = pluau.Lua()
         # Retain loaded module and compare `lastErrorCount == 0` directly (no `or 0`, Astra T1!).
@@ -2895,8 +3003,19 @@ print(big(2))
             # inner-loop work, positive witness, `lastErrorCount == 0`, and growth <= 2.3):
             ("S55_a_pick_trie", lambda n: "local out = 0 " + " ".join(f"do local a, b = function() return {i} end, function() return -{i} end local function pick(c) if c then return a end return b end local h = pick(true) out = out + h() end" for i in range(n)) + " print(out)\n", 2, "__S55_WORK"),
             ("S55_a_pick_trie_ml", lambda n: "local out = 0\n" + "".join(f"do\nlocal a, b = function() return {i} end, function() return -{i} end\nlocal function pick(c)\nif c then return a end\nreturn b\nend\nlocal h = pick(true)\nout = out + h()\nend\n" for i in range(n)) + "print(out)\n", 2, "__S55_WORK"),
-            ("S58_shared_ref_trie", lambda n: "local h\nlocal out = 0\n" + "do local function pick() return h end print(pick) end\n" * n + "do local function fn() return 1 end h=fn local function get() return fn end local k=get() out+=k() end\n" * n + "return out\n", 2, "__S58_WORK"),
-            ("S58b_staggered_trie", lambda n: "local h\nlocal out = 0\n" + ("do local function pick() return h end print(pick) end\n" + "do local function fn() return 1 end h=fn local function get() return fn end local k=get() out+=k() end\n") * n + "return out\n", 2, "__S58_WORK"),
+            ("S58_shared_ref_trie", lambda n: "local h\nlocal out = 0\n" + "do local function pick() return h end print(pick) end\n" * n + "do local function fn() return 1 end h=fn local function get() return fn end local k=get() out+=k() end\n" * n + "return out\n", 2, "__S58_SGL"),
+            ("S58b_staggered_trie", lambda n: "local h\nlocal out = 0\n" + ("do local function pick() return h end print(pick) end\n" + "do local function fn() return 1 end h=fn local function get() return fn end local k=get() out+=k() end\n") * n + "return out\n", 2, "__S58_SGL"),
+            # Astra v13 S61-S65 + T2 separate inner-loop positive witnesses:
+            ("S61_excl_memo", lambda n: "local function note(x) print(x) return x end\nlocal function other() return 2 end\nlocal h0=if true then note else print\n" + ("do local function p(x) print(x) return x end end do local function q(x,c) if c then return other end return x end end do local v=if true then h0 else print h0=if true then v else print end\n") * n + "h0(1)\n" * (4 * n), 1, "__S61_EX"),
+            ("SV13_excl_chain", lambda n: "local function main(c)\nlocal function pa(x) print(1) return x end local h = pa\n" + "".join(f"do local function pb(x) print({i}) return x end h = pb(h) end\n" for i in range(n)) + "h(0)\n" * n + "end main()\n", 2, "__S61_EX"),
+            ("S62_multi_trie", lambda n: "local function note() return 1 end\n" + "do local function b() end local function pick(c) if c then return note else return b end end print(pick) end\n" * n + "local function q(y) print(y) return y end\nlocal h=q(note)\nlocal function q2(y) print(y) return y end\nlocal k=q2(h)\n" + "print(k())\n" * n, 2, "__S62_WORK"),
+            ("S62_sgl_multi_iv", lambda n: "local function note() return 1 end\nlocal x={}\nlocal function pre() x.a=1 end\nlocal function q(y) print(y) return y end\nlocal h=q(note)\n" + "do local function b() end local function pick(c) pre() if c then return note else return b end end print(pick) end\n" * n + "print(h())\n" * n, 2, "__S62_SGL"),
+            ("S62_mem_linear", lambda n: "local h\nlocal out=0\n" + ("do local function pick() return h end print(pick) end\n" + "do local function fn() return 1 end h=fn local function q(y) print(y) return y end local k=q(fn)\nlocal function g(y) print(y) return y end local kk=g(k) out+=kk() end\n") * n + "return out\n", 2, "__S62_MEM"),
+            ("S63_segtree_he", lambda n: "local function outer()\nlocal x={}\nlocal function pre() x.a=1 end\nlocal function k() for i=1,100 do end return 1 end\nlocal function inner() local o=0\n" + "o+=k()\n" * n + "return o end\n" + "do local function p(y) pre() return y end print(p) end\n" * n + "return inner end print(outer()())\n", 2, "__S63_HE"),
+            ("S64_big_footprint_share", lambda n: "local function note() return 1 end\nlocal x={}\n" + "".join(f"local function p{i}(y) print(y) x.a=1 x.b=2 x.c=3 x.d=4 x.e=5 x.f=6 x.g=7 x.h=8 return y end\n" for i in range(n)) + "x.a=1\n" * (32 * n) + "".join(f"print(p{i}(note)())\n" for i in range(n)), 2, "__N1_BIGSTEP"),
+            ("S65_dense_cluster", lambda n: "local function note() return 1 end local function a() end " + "do local function b() end local function run(c) local h if c then h=a else h=b end return h() end print(run) end " * (n // 2) + "do local function b() end local function run(c) local h if c then h=note else h=b end return h() end print(run) end " * (n // 2) + "print(note()) " * n + "\n", 1, "__S65_DENSE"),
+            ("S66_scan_idx_call", lambda n: 'local function note() return debug.info(1,"f") end local t={d=1} local function p(y) print(y) return y end ' + " ".join(f"local h{i}=p(note) t.c=t.d" for i in range(n)) + "\n" + "t.b=1\n" * (8 * n) + "print(" + ", ".join(f"h{i}()==note" for i in range(n)) + ")\n", 2, "__S66_RW"),
+            ("S66_scan_idx_st", lambda n: 'local function note() return debug.info(1,"f") end local t={d=1} local function p(y) t.a=y return y end ' + " ".join(f"local h{i}=p(note) t.c=t.d" for i in range(n)) + "\n" + "t.b=1\n" * (8 * n) + "print(" + ", ".join(f"h{i}()==note" for i in range(n)) + ")\n", 2, "__S66_RW"),
             ("S59_late_he_O1", lambda n: "local function outer()\n" + "do local function p(x) print(x) return x end print(p) end\n" * n + "local function k() for j=1,3 do print(j) end return 1 end\nlocal function q(y) print(y) return y end local function inner() local o=0 " + "o += k() " * n + "return o end return inner end print(outer()())\n", 1, "__S56_HE"),
             ("S59b_late_he_O2", lambda n: "local function outer() local x={} " + "do local function p(x) print(x) return x end print(p) end " * n + 'local function q(y) x.a=1 return y end local function note() return debug.info(1,"f") end local function inner() ' + "print(q(note)()==note) " * n + "end return inner end print(outer()())\n", 2, "__S56_HE"),
             ("S60_dyn_neg_miss", lambda n: "local function note() return 1 end local function a() end local function b() end " + "do local function b() end local function run(c) local h if c then h=a else h=b end return h() end print(run) end " * n + "print(note()) " * n + "\n", 1, "__S55_WORK"),
@@ -2911,50 +3030,61 @@ print(big(2))
             ("S56c_ap_mixed_ml_O2", lambda n: "local out = 0\n" + "".join(f"do\nlocal function p(x)\nprint(x)\nreturn x\nend\nlocal function note() return {i} end\nlocal function pick()\nreturn note\nend\nlocal h = pick()\nout = out + h() + p(1)\nend\n" for i in range(n)) + "print(out)\n", 2, "__S56_PE"),
             ("S56c_ap_chain_O2", lambda n: "local out = 0\n" + "".join(f"do local function p(x) print(x)\nreturn x end local function q(x) print(x)\nreturn x end local h = q(p) out = out + h({i}) end " for i in range(n)) + "\nprint(out)\n", 2, "__S56_PE"),
         ):
-            ns = (16, 32, 64, 128, 256) if label == "S57_lazy_refcap" else ((16, 32, 64, 128) if (label.startswith("S45") or label.startswith("S55_") or label.startswith("S56") or label.startswith("S58") or label.startswith("S59") or label.startswith("S60")) else ((4, 8, 16, 32) if label in ("S47_deep_cyclic_scc", "S51_prov_leaves") else (8, 16, 32, 64)))
+            ns = (16, 32, 64, 128, 256) if label == "S57_lazy_refcap" else ((15, 30, 60, 120) if label.startswith("S66_") else ((32, 64, 128, 256) if label == "S63_segtree_he" else ((16, 32, 64) if label == "S64_big_footprint_share" else ((16, 32, 64, 128) if (label.startswith("S45") or label.startswith("S55_") or label.startswith("S56") or label.startswith("S58") or label.startswith("S59") or label.startswith("S60") or label.startswith("S61") or label.startswith("S62") or label.startswith("S65") or label == "SV13_excl_chain") else ((4, 8, 16, 32) if label in ("S47_deep_cyclic_scc", "S51_prov_leaves") else (8, 16, 32, 64))))))
             visits = []
             for n in ns:
                 bc = H.compile_src(gen(n), opt, 1)
                 vm.globals().set(key, 0)
                 txt = run_inst(bc)
                 visits.append(vm.globals().get(key))
-                # Semantic/guard checks on S58/S59/S60/S56c (Astra T1: verify outcomes, not just ratios!).
-                if label in ("S58_shared_ref_trie", "S58b_staggered_trie", "S59b_late_he_O2", "S56c_ap_chain_O2"):
+                # Semantic/guard checks on S58/S59/S60/S61-S66/S56c (Astra T1/T2 + Opus C28: verify outcomes!).
+                if label in ("S58_shared_ref_trie", "S58b_staggered_trie", "S59b_late_he_O2", "S56c_ap_chain_O2", "S60_quarter_hit", "S64_big_footprint_share", "S65_dense_cluster", "SV13_excl_chain", "S66_scan_idx_call", "S66_scan_idx_st"):
                     self.assertEqual(txt.count("(nil or "), n, f"{label} n={n} guard count mismatch")
                 elif label in ("S59_late_he_O1", "S60_dyn_neg_miss"):
                     self.assertEqual(txt.count("(nil or "), 0, f"{label} n={n} unexpected guards")
-                elif label == "S60_quarter_hit":
-                    self.assertEqual(txt.count("(nil or "), n, f"{label} n={n} guard count mismatch")
+                elif label == "S63_segtree_he":
+                    self.assertEqual(txt.count("(nil or "), 1, f"{label} n={n} guard count mismatch")
             self.assertGreater(visits[-1], 0, f"{label} zero witness count: {visits}")
             for i in range(1, len(visits)):
                 self.assertLessEqual(
                     visits[i] / max(visits[i - 1], 1), 2.3,
                     f"{label} non-linear visit growth: {visits}",
                 )
-        # Astra T1 per-path positive & negative count verification:
-        # - S56a: `p1` (direct) has 0 `localProdMatches` entries; `ap_param_O2` has n entries; `ap_chain_O2`
-        #   exercises `getParamCompRepl` + `paramCompIndex` linearly (`n` entries each).
-        # - S60: `hits` loop runs 0 times on unrelated `note` misses (while `buildTrieIndex` runs once).
+        # Astra T1/T2 per-path positive & negative witness verification:
+        # - Verify `trieProdMatches` and `getTrieLineIndex` are ACTUALLY entered with positive witnesses
+        #   on trie-only shapes (`S62_multi_trie` enters `trieProdMatches`, `S62_sgl_multi_iv` enters
+        #   BOTH `trieProdMatches` AND `getTrieLineIndex`, NOT bypassed via `getSingleProdSpans`!).
+        # - Verify S65 dense clustered hits execute the dense scan ONLY ONCE (`n` iterations total, not n^2).
         for n in (16, 32):
             ap_ch = "local out = 0\n" + "".join(f"do local function p(x) print(x)\nreturn x end local function q(x) print(x)\nreturn x end local h = q(p) out = out + h({i}) end " for i in range(n)) + "\nprint(out)\n"
             vm.globals().set("__S56_MATCH", 0)
-            vm.globals().set("__S56_REPL", 0)
-            vm.globals().set("__S56_PCIX", 0)
+            vm.globals().set("__S56_MPCS", 0)
             txt = run_inst(H.compile_src(ap_ch, 2, 1))
             self.assertEqual(txt.count("(nil or "), n)
             self.assertEqual(vm.globals().get("__S56_MATCH"), n)
-            self.assertGreaterEqual(vm.globals().get("__S56_REPL"), n)
-            self.assertGreater(vm.globals().get("__S56_PCIX"), 0)
+            self.assertGreater(vm.globals().get("__S56_MPCS"), 0)
+            s62_sgl = "local function note() return 1 end\nlocal x={}\nlocal function pre() x.a=1 end\nlocal function q(y) print(y) return y end\nlocal h=q(note)\n" + "do local function b() end local function pick(c) pre() if c then return note else return b end end print(pick) end\n" * n + "print(h())\n" * n
+            vm.globals().set("__S58_TPM", 0)
+            vm.globals().set("__S58_TLI", 0)
+            run_inst(H.compile_src(s62_sgl, 2, 1))
+            self.assertGreater(vm.globals().get("__S58_TPM"), 0, f"T2 S62_sgl did not enter trieProdMatches at n={n}")
+            self.assertGreater(vm.globals().get("__S58_TLI"), 0, f"T2 S62_sgl did not enter getTrieLineIndex at n={n}")
             s60_src = "local function note() return 1 end local function a() end local function b() end " + "do local function b() end local function run(c) local h if c then h=a else h=b end return h() end print(run) end " * n + "print(note()) " * n + "\n"
             vm.globals().set("__DYN_HITS", 0)
             vm.globals().set("__DYN_PROBES", 0)
             run_inst(H.compile_src(s60_src, 1, 1))
             self.assertEqual(vm.globals().get("__DYN_HITS"), 0, f"S60 unexpected dyn hit at n={n}")
             self.assertEqual(vm.globals().get("__DYN_PROBES"), 0, f"S60 fell back to linear scan at n={n}")
+            s65_src = "local function note() return 1 end local function a() end " + "do local function b() end local function run(c) local h if c then h=a else h=b end return h() end print(run) end " * (n // 2) + "do local function b() end local function run(c) local h if c then h=note else h=b end return h() end print(run) end " * (n // 2) + "print(note()) " * n + "\n"
+            vm.globals().set("__S65_DENSE", 0)
+            vm.globals().set("__DYN_HITS", 0)
+            run_inst(H.compile_src(s65_src, 1, 1))
+            self.assertEqual(vm.globals().get("__S65_DENSE"), n, f"S65 dense collect ran more than once at n={n}")
+            self.assertEqual(vm.globals().get("__DYN_HITS"), n, f"S65 dense hits did not hit first owner in O(1) per call at n={n}")
         # Sonnet SF1 unit test: `bigBodyRunLen` must be exact and query-order-independent (`[7]` -> 8,
         # `[9, 7]` -> `10,8`, never cap-truncated to `3`).
-        sf1_a = bundle_src.index("local function bigBodyRunLen(")
-        sf1_b = bundle_src.index("\nend\n", sf1_a) + 5
+        sf1_a = bundle_src.index("local function bodyOpsSignature(")
+        sf1_b = bundle_src.index("\nend\n", bundle_src.index("local function bigBodyRunLen(")) + 5
         sf1_fn = bundle_src[sf1_a:sf1_b]
         sf1_run = vm.load_chunk(
             "local OP = {CAPTURE=70, NEWCLOSURE=64, DUPCLOSURE=65}\n"

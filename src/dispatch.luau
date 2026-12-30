@@ -263,9 +263,13 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 			end
 		end
 	end
-	-- v17.1 PR F: at g0 (no debug names), emit `local function self_fn` instead of split `local`/`=`
-	-- so self-recursive forced-dispatch closures preserve DUPCLOSURE sharing (`rawequal`) without inventing a name.
-	local namedSelf = djName or (selfName and (not proto or not proto.lines) and selfName) or nil
+	-- v17.1 PR F + Astra B36: emit `local function <selfName>` instead of split `local`/`=` whenever
+	-- `djName` succeeded, at g0 (no debug names), OR when a named self-recursive closure captured itself
+	-- by VAL (`selfName` with `proto.debugname ~= nil`, e.g. `local function print` shadowed by outer
+	-- `print(1)` in forced dispatch) so recompilation preserves `DUPCLOSURE + CAPTURE VAL` sharing!
+	local namedSelf = djName
+		or (selfName and (not proto or not proto.lines or proto.debugname ~= nil) and selfName)
+		or nil
 	local inner = baseClosure(self, e, fctx, namedSelf and ("local function " .. namedSelf) or nil, selfMethod)
 	fctx.indent -= 1
 	fctx:popScope()
