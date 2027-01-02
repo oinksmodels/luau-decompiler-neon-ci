@@ -2285,6 +2285,46 @@ print(pcall(use, setmetatable({}, mt)))
             ("OC38b_D6_kov_k299", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local m=0 m=m+1 local function k() end\nlocal PAD={' + ",".join(f'"k{i}"' for i in range(300)) + '}\nlocal function p(y) if m > 0 then t.a = m + 1 t.c = m + 2 t.d = m + 3 t.e = m + 4 t.f = m + 5 t.g = m + 6 t.h = m + 7 t.i = m + 8 t.j = m + 9 end t.b=k return y end\nprint(p(note)()==note) print(p(note)()==note)\nreturn t.b, PAD[1]\n'),
             ("OC39_GX249_0053_needPrevStore", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local function k(x) end\nlocal function p(a, y) t.b=k k(a+1) return y end\nprint(p(1, note)()==note) print(p(2, note)()==note)\nreturn t.b\n'),
             ("OC39b_F8b_oadd_else_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0 local w=G1 local function k() end local function f(x) return x end local m2=0 m2=m2+1 local s3=tostring(3)\nlocal function p(y) if q then t.zz = m else n = t.x + m t.a = m t.c = r t.d = s t.e = m2 t.f = s3 t.g = w t.h = q t.i = f t.j = u end t.b=k return y end\nprint(p(note)()==note) print(p(note)()==note)\nreturn t.b, t.a, t.c, n, m, r\n'),
+            # Astra c4a58c7 / Opus C40 v15j pins (A1 specialized/eliminated extras, A2 bwIx sig collisions,
+            # A3 B41+B44 sibling arg composition, A7 OC40_ID_sib_same_store):
+            ("AC4_A1_not_z", 'local function note(a) return debug.info(1,"f") end\nlocal t={} local function k() end\nlocal function p(y,z) t.v=k return y, not z end return p(note,1)()==note\n'),
+            ("AC4_A1_zplus1_nl", 'local function note(a) return debug.info(1,"f") end\nlocal t={} local function k() end\nlocal function p(y,z) t.v=k return y, z+1 end\nreturn p(note,1)()==note\n'),
+            ("AC4_A1_zeqm", 'local function note(a) return debug.info(1,"f") end\nlocal t={} local function k() end local m=0 m=m+1\nlocal function p(y,z) t.v=k return y, z==m end return p(note,1)()==note\n'),
+            ("OC40_A1_e10_zeq1", 'local function note(a) return debug.info(1,"f") end\nlocal t={} local function k() end local m=0 m=m+1\nlocal function p(y,z) t.v=k return y, z==1 end return p(note,1)()==note\n'),
+            ("OC40_A1_e11_zgt1", 'local function note(a) return debug.info(1,"f") end\nlocal t={} local function k() end local m=0 m=m+1\nlocal function p(y,z) t.v=k return y, z>1 end return p(note,1)()==note\n'),
+            ("OC40_A1_e12_mplusz", 'local function note(a) return debug.info(1,"f") end\nlocal t={} local function k() end local m=0 m=m+1\nlocal function p(y,z) t.v=k return y, m+z end return p(note,1)()==note\n'),
+            ("AC4_A2_12prod_subk", 'local function note(a) return debug.info(1,"f") end\nlocal t={} local m=0 m=m+1 local r=0 r=r+1 local q=G0 local function k() end\n' + " ".join(f"local function p{i}(y) if q then t.a=m{'+' if i < 11 else '-'}1 t.c=r t.d=m t.e=r t.f=m t.g=r t.h=m t.i=r t.j=m end t.b=k return y end" for i in range(12)) + ' print(p11(note)()==note) print(p0(note)()==note)\nreturn t.b\n'),
+            ("OC40_COLL_om_or_lhs", 'local function note(a) return debug.info(1,"f") end\nlocal t={} local m=0 m=m+1 local r=0 r=r+1 local q=G0 local n=0 n=n+1 local function k() end\n' + " ".join(f"local function p{i}(y) if q then n={'q' if i < 11 else 'm'} or r t.c=r t.d=m t.e=r t.f=m t.g=r t.h=m t.i=r t.j=m end t.b=k return y end" for i in range(12)) + ' print(p11(note)()==note) print(p0(note)()==note)\nreturn t.b,n\n'),
+            ("OC40_COLL_om_gtks_nest", 'local function note(a) return debug.info(1,"f") end\nlocal t={} local m=0 m=m+1 local r=0 r=r+1 local q=G0 local n=0 n=n+1 local function k() end\n' + " ".join(f"local function p{i}(y) if q then n=t.{'x' if i < 11 else 'z'}.y t.c=r t.d=m t.e=r t.f=m t.g=r t.h=m t.i=r t.j=m end t.b=k return y end" for i in range(12)) + ' print(p11(note)()==note) print(p0(note)()==note)\nreturn t.b,n\n'),
+            ("AC4_A3_pick_arg", 'local function note(a) return debug.info(1,"f") end\nlocal function pick(y) print(1) return y end\nlocal function g() return pick(note)(1)==note end\nreturn pcall(g)\n'),
+            ("AC4_A3_pick_branch_arg", 'local function note(a,b) return debug.info(1,"f") end\nlocal x={}\nlocal function pick(y) print(1) return y end\nlocal function g() return pick(note)(1, if x.a then 1 else 3)==note end\nreturn pcall(g)\n'),
+            ("AC4_A3_gu_arg", 'local function note(a) return debug.info(1,"f") end\nlocal function pick() print(1) return note end\nlocal function g() return pick()(1)==note end\nreturn pcall(g)\n'),
+            ("OC40_ID_sib_same_store", 'local function note() return debug.info(1,"f") end\nlocal t={}\nlocal function p() t.x=1 print(1) return note end local function g() local u={} local h={} t.x=1 return p()()==note end return pcall(g)\n'),
+            # Sonnet c4a58c7 v15j pins (A const-arg lowering, B folded-arm prev stores, C bigWin const-folded values,
+            # E1-E3 multi-producer sigs):
+            ("SC4_B_R1_ifelse_fold", 'local function note()\n  return debug.info(1, "f")\nend\nlocal state = {}\nlocal function setMode(on)\n  if on then\n    state.mode = "on"\n  else\n    state.mode = "off"\n  end\n  return note\nend\nprint(setMode(true)() == note)\n'),
+            ("SC4_B_R2_if_fold_false", 'local function note()\n  return debug.info(1, "f")\nend\nlocal state = {}\nlocal function init(verbose)\n  state.ready = true\n  if verbose then\n    state.log = {}\n  end\n  return note\nend\nprint(init(false)() == note)\n'),
+            ("SC4_A_R3_addk_lower", 'local function note()\n  return debug.info(1, "f")\nend\nlocal count = 0\nlocal function bump(n) count += n return note end\nprint(bump(1)() == note)\nprint(count)\n'),
+            ("SC4_A_R4_settablen_lower", 'local function note()\n  return debug.info(1, "f")\nend\nlocal slots = {}\nlocal function put(i, v) slots[i] = v return note end\nprint(put(1, true)() == note)\nprint(slots[1])\n'),
+            ("SC4_A_for_unroll", 'local function note() return debug.info(1,"f") end\nlocal x = {a = 1}\nlocal function p(z) x.a=1 for i=1,z do x[i]=i end return note end\nprint(p(2)() == note)\n'),
+            ("SC4_C_big_const_fold", 'local function note()\n  return debug.info(1, "f")\nend\nlocal x = {a = 1}\nlocal function p(z, w)\n  x.f0 = w + 0 x.f1 = w + 1 x.f2 = w + 2 x.f3 = w + 3 x.f4 = w + 4 x.f5 = w + 5\n  x.f6 = w + 6 x.f7 = w + 7 x.f8 = w + 8 x.f9 = w + 9 x.f10 = w + 10 x.f11 = w + 11\n  if z then x.z = 1 end\n  x.m = w\n  return note\nend\nprint(p(true, 2)() == note)\n'),
+            ("SC4_E_valOp", 'local function note() return debug.info(1,"f") end\nlocal x = { b = 2 }; local v = tonumber("1"); local n = 0\n' + " ".join(f'local function p{i}(z) if z then x.f0=x.b{op}1 x.g0=1 x.g1=1 x.g2=1 x.g3=1 x.g4=1 x.g5=1 x.g6=1 x.g7=1 x.g8=1 x.g9=1 x.g10=1 end x.a=1 return note end' for i, op in enumerate(["+", "-", "*", "/", "%"])) + ' print(p4(v)() == note)\n'),
+            ("SC4_E_cat", 'local function note() return debug.info(1,"f") end\nlocal x = {}; local v = "q"; local n = 0\n' + " ".join(f'local function p{i}(z) if z then x.g0=1 x.g1=1 x.g2=1 x.g3=1 x.g4=1 x.g5=1 x.g6=1 x.g7=1 x.g8=1 x.g9=1 x.g10=1 end n = z.."{c}" return note end' for i, c in enumerate("abcde")) + ' ' + " ".join(f'print(p{i}(v)() == note)' for i in range(5)) + ' print(n)\n'),
+            ("SC4_E_msByOp", 'local function note() return debug.info(1,"f") end\nlocal function k() end; local v = tonumber("3"); local r = tonumber("4")\n' + " ".join(f'local function p{i}(z) if z == {i} then k(r == v) end return note end' for i in range(6)) + ' print(p3(v)() == note)\n'),
+            ("SC4_E3_exIx_bigWin", 'local function note() return debug.info(1,"f") end\nlocal x = { k = 5, b = 2 }; local v = tonumber("1")\n' + " ".join(f'local function p{i}(z) if z then x.s0=1 x.s1=1 x.s2=1 x.s3=1 x.s4=1 x.s5=1 x.s6=1 x.s7=1 x.s8=1 x.s9=1 end x.m{i}=1 x.a=1 return note, #x end' for i in range(6)) + ' print(p5(v)() == note)\n'),
+            # Opus C40c pins (per-arm bwIx without foldSig pooling + compound pBlocks: elseif, and, nested if):
+            ("OC40C_FD_ie_n5", 'local function note() return debug.info(1,"f") end\nlocal x = {}\n' + " ".join(f'local function p{i}(y,z) if z then x.f0={i} ' + " ".join(f"x.f{j}=1" for j in range(1, 12)) + f' else x.e={100 + i} end x.a=1 return y end' for i in range(5)) + '\nprint(p3(note,true)()==note) print(p4(note,false)()==note)\n'),
+            ("OC40C_EL_cmp_big", 'local function note() return debug.info(1,"f") end\nlocal x = {}\nlocal function p(y,z) if z==1 then x.f0=7 ' + " ".join(f"x.f{j}=1" for j in range(1, 12)) + ' elseif z==2 then x.e=8 else x.h=9 end x.a=1 return y end\nprint(p(note,1)()==note) print(p(note,2)()==note)\n'),
+            ("OC40C_G_and_nest", 'local function note() return debug.info(1,"f") end\nlocal x = {}\nlocal function p1(y,z,w) if z and w then ' + " ".join(f"x.a{j}=1" for j in range(11)) + ' end x.z=1 return y end\nlocal function p2(y,z,w) if z then ' + " ".join(f"x.a{j}=1" for j in range(6)) + ' if w then ' + " ".join(f"x.b{j}=1" for j in range(6)) + ' end end x.z=1 return y end\nprint(p1(note,true,true)()==note) print(p2(note,true,true)()==note)\n'),
+            # Opus C40d pins (uncapped bwIx._f outerSig bucket + zero-token leaf arm registration):
+            ("OC40D_FC_n9_K8", 'local function note() return debug.info(1,"f") end\nlocal x = {}\n' + " ".join(f'local function p{i}(y,z) x.a=1 if z then x.a={1 if i < 8 else 7} x.f0={100 + i} ' + " ".join(f"x.f{j}=1" for j in range(1, 11)) + ' end x.z=1 return y end' for i in range(9)) + '\nprint(p8(note,false)()==note)\nprint(x.a, x.f0, x.z)\n'),
+            ("OC40D_tokenless_arm", 'local function note() return debug.info(1,"f") end\nlocal x = {}\nlocal k1, v1 = tostring(x), tonumber("2")\n' + " ".join(f'local function p{i}(y,z) if z then x[k1]=v1 x[k1]=v1 else x.a{i}=1 ' + " ".join(f"x.f{j}=1" for j in range(1, 13)) + ' end return y end' for i in range(6)) + '\nprint(p5(note,true)()==note)\nprint(x[k1], x.a5)\n'),
+            # Opus C40e pin (`hasElse` with all-no-op `else n=n end` under runtime condition):
+            ("OC40E_hasElse_nop_else_r", 'local function note() return debug.info(1,"f") end\nlocal x = {}\nlocal n, v = 0, tonumber("1")\nlocal function p(y,z) ' + " ".join(f"x.p{j}=1" for j in range(11)) + ' if z then x.b0=1 x.b1=2 x.b2=3 else n=n end x.z=1 return y end\nprint(p(note,v)()==note)\nprint(x.p0, x.b0, x.z, n)\n'),
+            # Opus C40f pins (compound `and` condition with `else`/`elseif` arms: TT, TTT, Fv/TF):
+            ("OC40F_and2e_TT", 'local function note() return debug.info(1,"f") end\nlocal x = {}\nlocal function p(y,a,b) if a and b then ' + " ".join(f"x.a{j}={j+1}" for j in range(11)) + ' else x.b0=1 x.b1=2 x.b2=3 end x.z=1 return y end\nprint(p(note,true,true)()==note)\nprint(x.a0, x.b0, x.z)\n'),
+            ("OC40F_and2eb_Fv", 'local function note() return debug.info(1,"f") end\nlocal x = {}\nlocal v = tonumber("1")\nlocal function p(y,a,b) if a and b then x.a0=1 x.a1=2 x.a2=3 else ' + " ".join(f"x.b{j}={j+1}" for j in range(11)) + ' end x.z=1 return y end\nprint(p(note,false,v)()==note)\nprint(x.a0, x.b0, x.z)\n'),
+            ("OC40F_and3e_TTT", 'local function note() return debug.info(1,"f") end\nlocal x = {}\nlocal function p(y,a,b,c) if a and b and c then ' + " ".join(f"x.a{j}={j+1}" for j in range(11)) + ' else x.b0=1 x.b1=2 x.b2=3 end x.z=1 return y end\nprint(p(note,true,true,true)()==note)\nprint(x.a0, x.b0, x.z)\n'),
             ("SV11_depth_limit_flag", 'local function note() return debug.info(1,"f") end local function other() return 0 end local function pick() return note end local function X(cond) if cond then print("c") end local t = note local y = t local function o(c) local function n1() local function n2() local function n3() local function n4() local function n5() local function n6() local function n7() local function n8() print(y) end n8() end n7() end n6() end n5() end n4() end n3() end n2() end local z = c and y or other z() return n1 end return o end local function g() local h = pick() return h() == note end local a, b = pcall(g) return b, X\n'),
             ("Sonnet_v7_S2_1", s7_s2_1),
             ("Sonnet_v7_N1_vararg_b2", s7_n1_vararg_b2),
@@ -2297,8 +2337,14 @@ print(pcall(use, setmetatable({}, mt)))
                     bc = H.compile_src(src, 2, g)
                     status, detail, out = H.check(dec_plain, src, 2, g, bc=bc)
                     self.assertEqual(status, "pass", detail)
-                    if label.startswith(("OC33_H1_", "OC34_", "OC35_", "OC36_", "OC37_", "OC38", "OC39")):
+                    if label.startswith(("OC33_H1_", "OC34_", "OC35_", "OC36_", "OC37_", "OC38", "OC39", "AC4_A2", "OC40_COLL_", "OC40C_")):
                         self.assertEqual((out or "").count("(nil or "), 2, f"{label} O2g{g} expected 2 guards")
+                        self.assertEqual(len(re.findall(r"\(nil or \w+\)\([^)]*\) == note", out or "")), 2, f"{label} O2g{g} expected 2 note-call guards")
+                    elif label == "SC4_E_cat":
+                        self.assertEqual((out or "").count("(nil or note)() == note"), 5, f"{label} O2g{g} expected 5 note guards")
+                    elif label.startswith(("AC4_A1_", "OC40_A1_", "AC4_A3_", "OC40_ID_sib_", "SC4_", "OC40D_", "OC40E_", "OC40F_")):
+                        self.assertEqual((out or "").count("(nil or "), 1, f"{label} O2g{g} expected 1 guard")
+                        self.assertEqual(len(re.findall(r"\(nil or \w+\)\([^)]*\) == note", out or "")), 1, f"{label} O2g{g} expected 1 note-call guard")
                 with self.subTest(case=label, mode="roblox", config=f"O2g{g}"):
                     bc = H.compile_src(src, 2, g)
                     status, detail, _ = H.check(
@@ -2503,9 +2549,13 @@ print(big(2))
             ("AV14B_B45_name_digit", 'local function tick() end\nlocal t={}\nfor i=1,tonumber("2") do\n    local function tick(j)\n        if j>0 then return tick(j-1) end\n        return j\n    end\n    t[i]=tick\nend\nreturn string.find(debug.info(t[1],"n"),"%d")~=nil\n', (0, 1, 2)),
             ("AV14B_B45_print_name", 'print(1)\nlocal t={}\nfor i=1,tonumber("2") do\n    local function print(j)\n        if j>0 then return print(j-1) end\n        return j\n    end\n    t[i]=print\nend\nreturn rawequal(t[1],t[2]), debug.info(t[1],"n")\n', (0, 1, 2)),
             ("OC31_B45NAME_outer_live", 'local function tick() return "outer" end\nlocal t={}\nfor i=1,tonumber("2") do\n    local function tick(j)\n        if j>0 then return tick(j-1) end\n        return j\n    end\n    t[i]=tick\nend\nreturn rawequal(t[1],t[2]), debug.info(t[1],"n"), tick()\n', (0, 1, 2)),
+            # Astra c4a58c7 A4: unshadowed self-VAL NEWCLOSURE & g0 shadowed B39 preserve fresh allocation + debug.info("n").
+            ("AC4_A4_unshadowed_B39", 'local t={}\nfor i=1,tonumber("2") do local y=t local function tick(j) if j>0 then return tick(j-1) end return y end t[i]=tick end\nreturn rawequal(t[1],t[2]),debug.info(t[1],"n")\n', (0, 1, 2)),
+            ("AC4_A4_shadowed_B39", 'local function tick() end\nlocal t={}\nfor i=1,tonumber("2") do local y=t local function tick(j) if j>0 then return tick(j-1) end return y end t[i]=tick end\nreturn rawequal(t[1],t[2])\n', (0, 1, 2)),
         ):
+            gs = (0, 1, 2) if b36_lbl.startswith("AC4_A4_") else (1, 2)
             for opt in opts:
-                for g in (1, 2):
+                for g in gs:
                     for mode, dec_m in (("normal", dec_plain), ("forced", dec_forced)):
                         with self.subTest(case=b36_lbl, mode=mode, config=f"O{opt}g{g}"):
                             bc = H.compile_src(b36_src, opt, g)
@@ -2598,6 +2648,17 @@ print(big(2))
         oc39_f8_key_loc = oc39_hdr + f'local function p(y) if q then t[m+1]=r {oc39_st10} end t.b=k return y end ' + f'if q then t[m]=r {oc39_st10} end t.b=k note() ' * 20 + '\nreturn t.b\n'
         oc39_f8_br_loc = oc39_hdr + f'local function p(y) if #s == r then {oc39_st10} t.l=n end t.b=k return y end ' + f'if n == r then {oc39_st10} t.l=n end t.b=k note() ' * 20 + '\nreturn t.b\n'
         oc39_f8_om_loc = oc39_hdr + 'local function p(y) if q then t.a=m t.c=r t.d=s t.e=m2 t.f=s3 n=t.x+m t.g=w t.h=q t.i=f t.j=u end t.b=k return y end ' + 'if q then t.a=m t.c=r t.d=s t.e=m2 t.f=s3 n=r+m t.g=w t.h=q t.i=f t.j=u end t.b=k note() ' * 20 + '\nreturn t.b, n\n'
+        # Astra c4a58c7 / Opus C40 v15j zero-guard readability controls (A5, A6, A7):
+        ac4_hdr = "local function note(a) for i=1,100 do end end\nlocal t={} local u={} local q=G0 local m=0 m=m+1 local r=0 r=r+1 local n=0 n=n+1 local function k() end\n"
+        ac4_a = "t.c=r t.d=m t.e=r t.f=m t.g=r t.h=m t.i=r t.j=m"
+        ac4_a5_ify = ac4_hdr + "local function p(y) if y then t.a=m " + ac4_a + " end t.b=k return y end " + "t.b=k note() " * 20 + "\nreturn t.b,n\n"
+        ac4_a5_ta_y = ac4_hdr + "local function p(y) if q then t.a=y " + ac4_a + " end t.b=k return y end " + ("if q then t.a=m " + ac4_a + " end t.b=k note() ") * 20 + "\nreturn t.b,n\n"
+        ac4_a5_ify_q = ac4_hdr + "local function p(y) if y then t.a=m " + ac4_a + " end t.b=k return y end " + ("if q then t.a=m " + ac4_a + " end t.b=k note() ") * 20 + "\nreturn t.b,n\n"
+        ac4_a6_prev = ac4_hdr + "local function p(y) t.b=k n=q or r return y end " + "u.b=1 n=q or r note() " * 20 + "\nreturn t.b,n\n"
+        ac4_a6_recv = ac4_hdr + "local function p(y) t.b=k n=q or r return y end " + "u.b=k n=q or r note() " * 20 + "\nreturn t.b,n\n"
+        ac4_a6_inter = ac4_hdr + "local function p(y) t.b=k n=q or r return y end " + "t.b=k t.c=m n=q or r note() " * 20 + "\nreturn t.b,n\n"
+        ac4_a7_sib = "local function note() for i=1,100 do end end\nlocal t={}\nlocal function p() t.x=1 print(1) return note end local function g() local u={} local h={} " + "u.z=h note() " * 20 + "return u.z end return pcall(g)\n"
+        ac4_a7_noprint = "local function note() for i=1,100 do end end\nlocal t={}\nlocal function p() t.x=1 return note end local function g() local u={} local h={} " + "u.z=h note() " * 20 + "return u.z end return pcall(g)\n"
         oc32_c18_par2k = 'local function note(a) for i=1,100 do end end\nlocal t={x=1} local u={} local tt={t} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y, w) t.v=w return y end ' + 't.v=k note() ' * 20 + '\nreturn t.v\n'
         oc32_c18g2_cf_c = 'local function note(a) for i=1,100 do end end\nlocal t={x=1} local c=0 local s="key"\nlocal function k() end\nlocal function p(y) t.v=c return y end ' + 't.v=c note() ' * 20 + '\nreturn t.v\n'
         oc30_r6arg_stpar = "local function note(a) for i=1,100 do end end\nlocal t={}\nlocal function k() end\nlocal v={}\nlocal function p(y) t.v=y return y end " + "t.v=k note(1) " * 20 + "\nreturn t.v\n"
@@ -2878,6 +2939,22 @@ print(big(2))
             ("OC39b_F8_br_loc_O2", oc39_f8_br_loc, 2, "(nil or "),
             ("OC39b_F8_om_loc_O1", oc39_f8_om_loc, 1, "(nil or "),
             ("OC39b_F8_om_loc_O2", oc39_f8_om_loc, 2, "(nil or "),
+            ("AC4_A5_ify_O1", ac4_a5_ify, 1, "(nil or "),
+            ("AC4_A5_ify_O2", ac4_a5_ify, 2, "(nil or "),
+            ("AC4_A5_ta_y_O1", ac4_a5_ta_y, 1, "(nil or "),
+            ("AC4_A5_ta_y_O2", ac4_a5_ta_y, 2, "(nil or "),
+            ("AC4_A5_ify_q_O1", ac4_a5_ify_q, 1, "(nil or "),
+            ("AC4_A5_ify_q_O2", ac4_a5_ify_q, 2, "(nil or "),
+            ("AC4_A6_prev_O1", ac4_a6_prev, 1, "(nil or "),
+            ("AC4_A6_prev_O2", ac4_a6_prev, 2, "(nil or "),
+            ("AC4_A6_recv_O1", ac4_a6_recv, 1, "(nil or "),
+            ("AC4_A6_recv_O2", ac4_a6_recv, 2, "(nil or "),
+            ("AC4_A6_inter_O1", ac4_a6_inter, 1, "(nil or "),
+            ("AC4_A6_inter_O2", ac4_a6_inter, 2, "(nil or "),
+            ("AC4_A7_sib_O1", ac4_a7_sib, 1, "(nil or "),
+            ("AC4_A7_sib_O2", ac4_a7_sib, 2, "(nil or "),
+            ("AC4_A7_noprint_O1", ac4_a7_noprint, 1, "(nil or "),
+            ("AC4_A7_noprint_O2", ac4_a7_noprint, 2, "(nil or "),
             ("Sonnet_v7_forloop", s7_forloop, 1, "(nil or "),
             ("Sonnet_v7_ifblock", s7_ifblock, 1, "(nil or "),
             ("Sonnet_v7_wrapcall", s7_wrapcall, 1, "(nil or "),
@@ -3153,6 +3230,13 @@ print(big(2))
         m_s66_rw = "local function readsWrites(i)"
         m_s71_mlp = "local b = ix.byOp[pop]\n\tlocal allowPo = (ins.op ~= OP.GETUPVAL)"
         m_s71_b40 = "local cix = getCloCalleeIndex(lprod, calleeId)"
+        m_c40_rec = "function V15I.bwRecMatch(st, ei, ci, budget, pbi)"
+        m_c40_bw = "function V15I.bigWinMatches(bw, code, qK, ppc, dest, retSrc, qLines, regSingleConst)"
+        m_c40_om = "for _, slot in slotRow do"
+        m_c40_big = "for _, pr in bl do\n\t\t\t\t\t\t\tif ppc > (pr.cpc or -1)\n\t\t\t\t\t\t\t\tand not (pr.po and ins.op == OP.GETUPVAL)\n\t\t\t\t\t\t\t\tand prodAllowsStore("
+        m_c40_ex = "function V15I.matchCellRow(row, allowPo, ppc, pop, prev, code, sizecode, pc, insSize, qK, dest, retSrc, iln, qLines, regSingleConst, forDirectCall, sx)\n\tif not row then return nil end\n\tfor _, cell in row do"
+        m_c40_a10 = "local dk = type(keyV)"
+        m_sc4_ms = "function V15I.msEndMatches(pr, pop, prev, code, qK, pc, ppc, dest, retSrc, regSingleConst)"
         for m, exp_cnt in (
             (m_s5_str_call, 1), (m_s5_blk_call, 2), (m_s5_str, 2), (m_s9, 1), (m_s10, 1),
             (m_s17, 1), (m_s20, 1), (m_s29, 1), (m_s30_for, 1), (m_s30_wh, 1),
@@ -3164,6 +3248,7 @@ print(big(2))
             (m_s58_sgl, 1), (m_s58_tpm, 1), (m_s58_tli, 1),
             (m_s59_he_small, 1), (m_s63_he_node, 1), (m_s63_he_query, 1),
             (m_s56_pe_build, 1), (m_s56_pe_entry, 1), (m_s56_pe_exc, 1), (m_s66_rw, 1), (m_s71_mlp, 1), (m_s71_b40, 1),
+            (m_c40_rec, 1), (m_c40_bw, 1), (m_c40_om, 1), (m_c40_big, 1), (m_c40_ex, 1), (m_c40_a10, 1), (m_sc4_ms, 1),
         ):
             self.assertEqual(bundle_src.count(m), exp_cnt, f"marker count mismatch for {m!r}")
         inst_src = (
@@ -3215,6 +3300,13 @@ print(big(2))
             .replace(m_s66_rw, "local function readsWrites(i)\n\t_G.__S66_RW = (_G.__S66_RW or 0) + 1", 1)
             .replace(m_s71_mlp, "_G.__S71_MLP = (_G.__S71_MLP or 0) + 1\n\tlocal b = ix.byOp[pop]\n\tlocal allowPo = (ins.op ~= OP.GETUPVAL)", 1)
             .replace(m_s71_b40, "_G.__S71_B40 = (_G.__S71_B40 or 0) + 1\n\t\t\tlocal cix = getCloCalleeIndex(lprod, calleeId)", 1)
+            .replace(m_c40_rec, m_c40_rec + "\n\t_G.__C40_REC = (_G.__C40_REC or 0) + 1", 1)
+            .replace(m_c40_bw, m_c40_bw + "\n\t_G.__C40_BW = (_G.__C40_BW or 0) + 1", 1)
+            .replace(m_c40_om, m_c40_om + "\n\t\t\t\t\t\t\t\t\t\t_G.__C40_OM = (_G.__C40_OM or 0) + 1", 1)
+            .replace(m_c40_big, "for _, pr in bl do\n\t\t\t\t\t\t\t_G.__C40_BIG = (_G.__C40_BIG or 0) + 1\n\t\t\t\t\t\t\tif ppc > (pr.cpc or -1)\n\t\t\t\t\t\t\t\tand not (pr.po and ins.op == OP.GETUPVAL)\n\t\t\t\t\t\t\t\tand prodAllowsStore(", 1)
+            .replace(m_c40_ex, m_c40_ex + "\n\t\t_G.__C40_EX = (_G.__C40_EX or 0) + 1", 1)
+            .replace(m_c40_a10, "_G.__C40_A10 = (_G.__C40_A10 or 0) + 1\n\t\t" + m_c40_a10, 1)
+            .replace(m_sc4_ms, m_sc4_ms + "\n\t_G.__SC4_MS = (_G.__SC4_MS or 0) + 1", 1)
         )
         vm = pluau.Lua()
         # Retain loaded module and compare `lastErrorCount == 0` directly (no `or 0`, Astra T1!).
@@ -3503,6 +3595,88 @@ print(big(2))
             p2b_txt = run_inst(H.compile_src(p2b_src, 1, 1))
             self.assertEqual(p2b_txt.count("(nil or "), 0, f"S56b_p2b_he unexpected guards at n={n}")
             self.assertEqual(vm.globals().get("__S56_HE"), 0, f"S56b_p2b_he non-zero HE scan at n={n}")
+        # Astra c4a58c7 A8/A9/A10 inner-work pins (count actual recursive entries, row fan-out, and dedup ops):
+        c40_p = (
+            "local function note(a) for i=1,100 do end end\n"
+            "local t={} local m=0 m=m+1 local r=0 r=r+1 local q=G0 "
+            "local function k(x) end local n=0 n=n+1\n"
+        )
+        c40_z = "\nreturn t.b,n"
+        c40_h = "t.e=r t.f=m t.g=r t.h=m t.i=r t.j=m t.b=k "
+        c40_a = "t.c=r t.d=m t.e=r t.f=m t.g=r t.h=m t.i=r t.j=m"
+        a8_entries = []
+        for n in (4, 6, 8, 12):
+            a8_src = c40_p + "local function p(y,z) t.x=m " + "if z then n=n end " * n + c40_h + "return y end t.x=r " + c40_h + "note()" + c40_z
+            vm.globals().set("__C40_REC", 0)
+            a8_txt = run_inst(H.compile_src(a8_src, 2, 1))
+            self.assertEqual(a8_txt.count("(nil or "), 0, f"A8 unexpected guards at n={n}")
+            a8_entries.append(vm.globals().get("__C40_REC"))
+        self.assertGreater(a8_entries[0], 0, f"A8 zero witness count: {a8_entries}")
+        self.assertLessEqual(max(a8_entries), 128, f"A8 exponential bwRecMatch entries: {a8_entries}")
+        # Compound-pBlock (`and`-chain / nested `if`) polynomial backtracking pin (Opus C40c):
+        and_entries = []
+        for n in (4, 8, 10):
+            and_src = c40_p + f"local function p(y,z) t.x=m if {' and '.join(['z'] * n)} then {c40_a} end t.b=k return y end t.x=r {c40_a} t.b=k note()" + c40_z
+            vm.globals().set("__C40_REC", 0)
+            and_txt = run_inst(H.compile_src(and_src, 2, 1))
+            self.assertEqual(and_txt.count("(nil or "), 0, f"C40c_and_chain unexpected guards at n={n}")
+            and_entries.append(vm.globals().get("__C40_REC"))
+        self.assertLessEqual(max(and_entries), 128, f"C40c_and_chain exponential bwRecMatch entries: {and_entries}")
+        for n in (8, 16, 32):
+            bw_src = c40_p + "".join(f"do local function p(y) if q then t.a={i} {c40_a} end t.b=k return y end print(p) end " for i in range(n)) + f"if q then t.a=m {c40_a} end t.b=k note() " * n + c40_z
+            vm.globals().set("__C40_BW", 0)
+            bw_txt = run_inst(H.compile_src(bw_src, 2, 1))
+            self.assertEqual(bw_txt.count("(nil or "), 0, f"A9_bw unexpected guards at n={n}")
+            self.assertEqual(vm.globals().get("__C40_BW"), 0, f"A9_bw non-zero bigWinMatches scan at n={n}")
+            om_src = c40_p + "".join(f"do local function p(y) t.b{i}=k n=q or r return y end print(p) end " for i in range(n)) + "n=q or r note() " * n + c40_z
+            vm.globals().set("__C40_OM", 0)
+            om_txt = run_inst(H.compile_src(om_src, 2, 1))
+            self.assertEqual(om_txt.count("(nil or "), 0, f"A9_om unexpected guards at n={n}")
+            self.assertEqual(vm.globals().get("__C40_OM"), 0, f"A9_om non-zero logic slotRow scan at n={n}")
+            big_src = c40_p + "".join(f"do local function p(y) {c40_a} t.a{i}=k return y end print(p) end " for i in range(n)) + "t.b=k note() " * n + c40_z
+            vm.globals().set("__C40_BIG", 0)
+            big_txt = run_inst(H.compile_src(big_src, 2, 1))
+            self.assertEqual(big_txt.count("(nil or "), 0, f"A9_big unexpected guards at n={n}")
+            self.assertEqual(vm.globals().get("__C40_BIG"), 0, f"A9_big non-zero big bucket scan at n={n}")
+            ex_src = c40_p + "".join("do local function p(y) t.b=k return y," + ",".join("t.a" if x == "0" else "t.b" for x in f"{i:05b}") + " end print(p) end " for i in range(n)) + "t.b=k note(t.a,t.b,t.b,t.a,t.b) " * n + c40_z
+            vm.globals().set("__C40_EX", 0)
+            ex_txt = run_inst(H.compile_src(ex_src, 2, 1))
+            self.assertEqual(ex_txt.count("(nil or "), 0, f"A9_ex unexpected guards at n={n}")
+            self.assertLessEqual(vm.globals().get("__C40_EX"), 2 * n, f"A9_ex super-linear cell checks at n={n}")
+        a10_ops = []
+        for m in (32, 64, 128):
+            a10_src = c40_p + "local function p(y,z) if z then " + "".join(f"t.b{i}=k " for i in range(m)) + "end return y end t.a=k note() " + c40_z
+            vm.globals().set("__C40_A10", 0)
+            a10_txt = run_inst(H.compile_src(a10_src, 2, 1))
+            self.assertEqual(a10_txt.count("(nil or "), 0, f"A10 unexpected guards at m={m}")
+            a10_ops.append(vm.globals().get("__C40_A10"))
+        self.assertEqual(a10_ops, [32, 64, 128], f"A10 recordProdStore dedup not linear: {a10_ops}")
+        # Sonnet c4a58c7 D1/D2/E3 inner-work pins (distinct constants inside pBlock / msByOp / exIx-bigWin):
+        for n in (16, 32, 64):
+            d1_src = 'local function note() return 1 end local x={} local v=tonumber("1")\n' + " ".join(f'do local function p(z) if z then x.f0={i} x.f1=1 x.f2=1 x.f3=1 x.f4=1 x.f5=1 x.f6=1 x.f7=1 x.f8=1 x.f9=1 end x.a=1 return note end local h=p(v) h() end' for i in range(n)) + "\n"
+            vm.globals().set("__C40_BW", 0)
+            d1_txt = run_inst(H.compile_src(d1_src, 2, 1))
+            self.assertEqual(d1_txt.count("(nil or "), n, f"SC4_D1 guard count mismatch at n={n}")
+            self.assertLessEqual(vm.globals().get("__C40_BW"), 3 * n, f"SC4_D1 super-linear bigWinMatches at n={n}")
+            d2_src = 'local function note() return 1 end local function k() end local v=tonumber("1") local r=tonumber("4")\n' + " ".join(f'do local function p(z) if z then k(r == {i}) end return note end local h=p(v) h() end' for i in range(n)) + "\n"
+            vm.globals().set("__SC4_MS", 0)
+            d2_txt = run_inst(H.compile_src(d2_src, 2, 1))
+            self.assertEqual(d2_txt.count("(nil or "), n, f"SC4_D2 guard count mismatch at n={n}")
+            self.assertLessEqual(vm.globals().get("__SC4_MS"), 2 * n, f"SC4_D2 super-linear msEndMatches at n={n}")
+        # Sonnet F: explicit forbid pin exercising the `isEl.loc` gate (a same-line local producer with
+        # mismatching store must NOT fall back to `sibOk` alias promotion when called directly!).
+        sc4_loc_forbid = 'local function note() for i=1,100 do end end\nlocal t={}\nlocal function p(y) t.a=1 return y end ' + "t.b=1 note() " * 10 + "\nreturn t.a, t.b\n"
+        for opt in (1, 2):
+            self.assertEqual(run_inst(H.compile_src(sc4_loc_forbid, opt, 1)).count("(nil or "), 0, f"SC4_loc_forbid unexpected guards at O{opt}g1")
+        # Retain separate discontiguous-line no-contamination control for S63/R6B (`pre()` inlined across `g()`).
+        s63_discontig = (
+            "local t={}\nlocal function pre() t.z=1 end\nlocal function g()\n"
+            "local function h() for i=1,100 do end end\nlocal u={}\n"
+            + "u.a=h h()\n" * 10
+            + "end\nlocal function q(y) pre() return y end\nreturn pcall(g)\n"
+        )
+        for opt in (1, 2):
+            self.assertEqual(run_inst(H.compile_src(s63_discontig, opt, 1)).count("(nil or "), 0, f"S63 discontiguous control guards at O{opt}g1")
         self.assertEqual(s46_probes, [16, 32, 64], f"S46 shared-capturer probes not 1/call: {s46_probes}")
         # Astra S12 & S31: ref-captured local initialized from GETIMPORT must not be treated as
         # definitely-global, AND CALL transfer must stay monotone (`-3`) across >= 17 protos.
