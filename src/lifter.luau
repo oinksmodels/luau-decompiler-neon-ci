@@ -2030,8 +2030,10 @@ local function liftClosure(self, i, A, op, p)
 		pc += 1
 	end
 	-- v16k fix_k (AP): dest = the register the closure is made in (a capture of it is a self-capture)
+	-- Astra B39: record whether the original opcode was DUPCLOSURE (`dup`) so B36 closure-sharing
+	-- only applies at genuine DUPCLOSURE sites and never converts a fresh NEWCLOSURE into DUPCLOSURE.
 	self:set(i, A, { t = "closure", proto = protoId, caps = caps, bindPc = bindPc, dest = A,
-		unusedHome = unusedHome, keepBinding = keepBinding })
+		dup = (op == OP.DUPCLOSURE) or nil, unusedHome = unusedHome, keepBinding = keepBinding })
 end
 
 function Lifter:fixedSetlistStmt(i, tbl, vals, grow)
