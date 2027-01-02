@@ -3266,66 +3266,144 @@ function V15I.storeOperandMatches(want, altRegs, reg, retSrc, dest, code, qK, pp
 	end
 end
 
--- Exact extra-return op verifier (Opus C32 G2 + C33 LB_MLT per-op line check):
+-- Exact extra-return op verifier (Opus C32 G2 + C33 LB_MLT per-op line check + C40 A1):
 -- verifies every non-trivial extra-return op emitted after `retLo` (`return y, expr`) matches the
--- caller's post-`MOVE` ops on the expected line (when `sd.extra` is non-nil).
-function V15I.extraOpsMatch(extra, code, sizecode, qK, pc, insSize, dest, retSrc, iln, qLines, forDirectCall, sx)
+-- caller's post-`MOVE` ops on the expected line (when `sd.extra` is non-nil). Non-returned-param
+-- (`isP1`) extra ops may be constant-folded away by O2 (`not z`, `z+1`, `z and 1`, `z==1`, ...)
+-- or specialized (`JUMPIFEQ`/`JUMPIFNOTEQ` -> `JUMPXEQK*`, `ADD`/`SUB`/`MUL`/`DIV`/`MOD`/`IDIV`/`POW`/`AND`/`OR` -> `*K` or `SUBRK`/`DIVRK`).
+V15I.ARITH_R_TO_K = {
+	[OP.ADD] = OP.ADDK, [OP.SUB] = OP.SUBK, [OP.MUL] = OP.MULK,
+	[OP.DIV] = OP.DIVK, [OP.MOD] = OP.MODK, [OP.IDIV] = OP.IDIVK,
+	[OP.POW] = OP.POWK, [OP.AND] = OP.ANDK, [OP.OR] = OP.ORK,
+}
+
+function V15I.extraOpMatchesOne(want, j, cur, code, qK, dest, retSrc, regSingleConst)
+	local jop = j.op
+	local wop = want.op
+	local opOk = (jop == wop)
+		or (wop == OP.JUMPIFNOT and (jop == OP.AND or jop == OP.ANDK))
+		or (wop == OP.JUMPIF and (jop == OP.OR or jop == OP.ORK))
+	if not opOk and want.isP1 then
+		if V15I.ARITH_R_TO_K[wop] == jop
+			or (wop == OP.SUB and jop == OP.SUBRK)
+			or (wop == OP.DIV and jop == OP.DIVRK) then
+			opOk = true
+		elseif want.isCmp and want.cmpA ~= nil then
+			if V15I.callerJumpMatches(wop, want.cmpA, want.cmpB, want.cmpAuxK, j, cur, code, qK, dest, retSrc, regSingleConst) then
+				return true
+			end
+		end
+	end
+	if not opOk then
+		return false
+	end
+	if want.key ~= nil and (jop == OP.GETTABLEKS or jop == OP.GETGLOBAL) then
+		local ck = qK and qK[j.aux]
+		if not (ck and ck.value == want.key) then return false end
+	elseif want.src ~= nil then
+		local sreg = j.b
+		if want.src == "p0" then
+			if retSrc == nil or sreg ~= retSrc then return false end
+		elseif string.sub(want.src, 1, 2) == "r:" then
+			if ("r:" .. sreg) ~= want.src then return false end
+		end
+	end
+	return true
+end
+
+function V15I.extraOpsMatch(extra, code, sizecode, qK, pc, insSize, dest, retSrc, iln, qLines, forDirectCall, sx, regSingleConst)
 	if not extra then return true end
 	local nExtra = #extra
-	local ei = 1
+	-- Collect caller's post-MOVE extra core ops (up to 20 steps, stopping as soon as `nExtra`
+	-- ops are collected or a `w <= dest` clobber starts the next statement!).
+	local cOps, nC = nil, 0
 	local cur, steps = pc + insSize, 0
-	local lastMatchedPc, lastExReg = nil, nil
-	while cur < sizecode and steps < 20 and ei <= nExtra do
+	while cur < sizecode and steps < 20 and nC < nExtra do
 		local j = code[cur]
 		if j then
 			local jop = j.op
 			if jop == OP.RETURN then break end
 			if jop == OP.CALL and j.a == dest then break end
 			steps += 1
+			local clob = false
 			for _, w in writesOf(j) do
-				if w <= dest then return false end
+				if w <= dest then clob = true; break end
 			end
+			if clob then break end
 			if isExtraCoreOp(j) then
-				local want = extra[ei]
-				local cln = qLines and qLines[cur] or nil
-				if cln ~= nil and want.ln ~= nil and cln ~= want.ln then
-					if iln == nil or cln ~= iln or want.ln ~= iln then break end
-				elseif cln ~= nil and iln ~= nil and cln ~= iln and want.ln == nil then
-					break
-				end
-				local opOk = (jop == want.op)
-					or (want.op == OP.JUMPIFNOT and (jop == OP.AND or jop == OP.ANDK))
-					or (want.op == OP.JUMPIF and (jop == OP.OR or jop == OP.ORK))
-				if not opOk then
-					return false
-				end
-				if want.key ~= nil and (jop == OP.GETTABLEKS or jop == OP.GETGLOBAL) then
-					local ck = qK and qK[j.aux]
-					if not (ck and ck.value == want.key) then return false end
-				elseif want.src ~= nil then
-					local sreg = j.b
-					if want.src == "p0" then
-						if retSrc == nil or sreg ~= retSrc then return false end
-					elseif string.sub(want.src, 1, 2) == "r:" then
-						if ("r:" .. sreg) ~= want.src then return false end
-					end
-				end
-				lastMatchedPc = cur + j.size
-				local isFusedLogic = (jop == OP.AND or jop == OP.ANDK or jop == OP.OR or jop == OP.ORK)
-				lastExReg = (want.isCmp and not isFusedLogic) and (dest + 1) or j.a
-				ei += 1
+				cOps = cOps or {}
+				nC += 1
+				cOps[nC] = { pc = cur, ins = j }
 			end
 			cur += j.size
 		else
 			cur += 1
 		end
 	end
-	if ei <= nExtra then
-		return false
+	-- Fast path when no extra op is `p1`-optional (preserves exact sequential matching).
+	local hasP1 = false
+	for i = 1, nExtra do
+		if extra[i].isP1 then hasP1 = true; break end
 	end
-	if forDirectCall then
+	local lastMatchedPc, lastExReg, lastWasCmp = nil, nil, false
+	if not hasP1 then
+		if nC < nExtra then return false end
+		for ei = 1, nExtra do
+			local want = extra[ei]
+			local ce = cOps[ei]
+			local j, jpc = ce.ins, ce.pc
+			local cln = qLines and qLines[jpc] or nil
+			if cln ~= nil and want.ln ~= nil and cln ~= want.ln then
+				if iln == nil or cln ~= iln or want.ln ~= iln then return false end
+			elseif cln ~= nil and iln ~= nil and cln ~= iln and want.ln == nil then
+				return false
+			end
+			if not V15I.extraOpMatchesOne(want, j, jpc, code, qK, dest, retSrc, regSingleConst) then
+				return false
+			end
+			lastMatchedPc = jpc + j.size
+			local jop = j.op
+			local isFusedLogic = (jop == OP.AND or jop == OP.ANDK or jop == OP.OR or jop == OP.ORK)
+			lastExReg = (want.isCmp and not isFusedLogic) and (dest + 1) or j.a
+			lastWasCmp = want.isCmp == true
+		end
+	else
+		-- Match `extra[1..nExtra]` allowing `isP1` entries to either match a caller op (incl. specialized
+		-- `JUMPXEQK*`/`*K`/`SUBRK`/`DIVRK`) OR be specialized away by O2 (never skipping a mandatory op,
+		-- and never leaving an unmatched leading caller op before the next matched op!).
+		local ei, ci = 1, 1
+		while ei <= nExtra do
+			local want = extra[ei]
+			local matched = false
+			if ci <= nC then
+				local ce = cOps[ci]
+				local j, jpc = ce.ins, ce.pc
+				local cln = qLines and qLines[jpc] or nil
+				local lineOk = true
+				if cln ~= nil and want.ln ~= nil and cln ~= want.ln then
+					if iln == nil or cln ~= iln or want.ln ~= iln then lineOk = false end
+				elseif cln ~= nil and iln ~= nil and cln ~= iln and want.ln == nil then
+					lineOk = false
+				end
+				if lineOk and V15I.extraOpMatchesOne(want, j, jpc, code, qK, dest, retSrc, regSingleConst) then
+					matched = true
+					lastMatchedPc = jpc + j.size
+					local jop = j.op
+					local isFusedLogic = (jop == OP.AND or jop == OP.ANDK or jop == OP.OR or jop == OP.ORK)
+					lastExReg = (want.isCmp and not isFusedLogic) and (dest + 1) or j.a
+					lastWasCmp = want.isCmp == true
+					ci += 1
+				end
+			end
+			if not matched and not want.isP1 then
+				return false
+			end
+			ei += 1
+		end
+	end
+	if forDirectCall and lastMatchedPc ~= nil then
 		local afterPc = lastMatchedPc
-		if extra[nExtra].isCmp then
+		if lastWasCmp then
 			local c2, s2 = afterPc, 0
 			while c2 < sizecode and s2 < 3 do
 				local j2 = code[c2]
@@ -3362,8 +3440,8 @@ function V15I.extraOpsMatch(extra, code, sizecode, qK, pc, insSize, dest, retSrc
 	return true
 end
 
--- Collect ALL caller extra-return core ops in `(pc + insSize .. <=12 steps)` (typically 0..3 ops)
--- so `byEx`/`wEx` indexed by min-bucket key matches `extra_qd2` (`return y, t.x, t.f{i}`) in strict O(1)!
+-- Collect ALL caller extra-return core ops in `(pc + insSize .. <=12 steps)` (typically 0..5 ops)
+-- plus exact ordered `(op, k1)` prefix signatures for O(1) exact-sequence lookup (`A9 ex` + `extra_qd2`!).
 function V15I.callerExtraOps(code, sizecode, qK, pc, insSize, dest, retSrc)
 	local out = nil
 	local cur, steps = pc + insSize, 0
@@ -3399,29 +3477,92 @@ function V15I.callerExtraOps(code, sizecode, qK, pc, insSize, dest, retSrc)
 	return out
 end
 
--- Insert `sd` (`sd.extra ~= nil`) into `exIx` under the rarest `(op, key)` among `sd.extra[1..#sd.extra]`
--- (min-bucket insertion guarantees O(1) lookup on `extra_qd2` where `extra[1]` is shared and `extra[2]` is distinct!).
+-- Build exact ordered sequence signature for a producer's mandatory extra ops (when all are non-`p1`
+-- and have no AND/OR/p0 ambiguity, hashing into `exIx.exact[len][seqSig]` avoids scanning unrelated
+-- `A9 ex` producers that share the same two keys `{t.a, t.b}`).
+function V15I.prodExtraSeqKey(ex)
+	local parts = {}
+	for i = 1, #ex do
+		local e = ex[i]
+		local eop = e.op
+		if e.isP1 or eop == OP.JUMPIF or eop == OP.JUMPIFNOT or e.src == "p0" then
+			return nil
+		end
+		if e.key == nil and e.src == nil
+			and (eop == OP.GETTABLEKS or eop == OP.GETGLOBAL
+				or eop == OP.NOT or eop == OP.MINUS or eop == OP.LENGTH
+				or eop == OP.ADDK or eop == OP.SUBK or eop == OP.MULK or eop == OP.DIVK) then
+			return nil
+		end
+		parts[i] = tostring(eop) .. ":" .. tostring(e.key ~= nil and e.key or (e.src ~= nil and e.src or "*"))
+	end
+	return table.concat(parts, "|")
+end
+
+-- Insert `sd` (`sd.extra ~= nil`) into `exIx`:
+-- (1) if all ops are mandatory non-ambiguous -> `exIx.exact[#ex][seqSig]` (keyed sequence bucket for `A9 ex`),
+-- (2) if all ops are `isP1` -> `exIx.allOpt` (matches 0 or more specialized caller ops),
+-- (3) otherwise -> rarest mandatory `(op, key)` in `exIx.byTok` (rarest-token bucket for `extra_qd2`).
+-- Sonnet E3: `bigWin` producers use `cell.bwIx` inside the cell so distinct `bigWin` bodies with
+-- identical `sd.sig` never collapse and stay token-indexed.
+function V15I.addExtraCellWitness(cell, po, pr)
+	if pr.bigWin then
+		local bwIx = cell.bwIx
+		if not bwIx then bwIx = {}; cell.bwIx = bwIx end
+		V15I.addBwIx(bwIx, pr)
+	else
+		addWitnessMinCpc(cell, po and 2 or 1, pr)
+	end
+end
+
 function V15I.addExtraIx(exIx, sd, po, pr)
 	local ex = sd.extra
+	local sig = sd.sig or ""
+	local seqKey = V15I.prodExtraSeqKey(ex)
+	if seqKey ~= nil then
+		local exact = exIx.exact
+		if not exact then exact = {}; exIx.exact = exact end
+		local byLen = exact[#ex]
+		if not byLen then byLen = {}; exact[#ex] = byLen end
+		local row = byLen[seqKey]
+		if not row then row = {}; byLen[seqKey] = row end
+		local cell = row[sig]
+		if not cell then cell = { sd = sd }; row[sig] = cell end
+		V15I.addExtraCellWitness(cell, po, pr)
+		return
+	end
 	local bestOp, bestKey, bestCnt = nil, nil, math.huge
 	local cnts = exIx._c
 	if not cnts then cnts = {}; exIx._c = cnts end
 	for i = 1, #ex do
 		local e = ex[i]
-		local eop = e.op
-		local ek = e.key ~= nil and e.key or (e.src ~= nil and e.src or "*")
-		local cRow = cnts[eop]
-		local c = (cRow and cRow[ek]) or 0
-		if c < bestCnt then
-			bestCnt, bestOp, bestKey = c, eop, ek
-			if c == 0 then break end
+		if not e.isP1 then
+			local eop = e.op
+			local ek = e.key ~= nil and e.key or (e.src ~= nil and e.src or "*")
+			local cRow = cnts[eop]
+			local c = (cRow and cRow[ek]) or 0
+			if c < bestCnt then
+				bestCnt, bestOp, bestKey = c, eop, ek
+				if c == 0 then break end
+			end
 		end
 	end
-	local byK = exIx[bestOp]
-	if not byK then byK = {}; exIx[bestOp] = byK end
+	if bestOp == nil then
+		-- All extra ops are `p1`-optional (`return y, not z` / `z+1` / `z==m` / `z, not z`):
+		-- may be specialized away completely (0 caller extra ops) or rewritten (`JUMPXEQK*`/`*K`).
+		local ao = exIx.allOpt
+		if not ao then ao = {}; exIx.allOpt = ao end
+		local cell = ao[sig]
+		if not cell then cell = { sd = sd }; ao[sig] = cell end
+		V15I.addExtraCellWitness(cell, po, pr)
+		return
+	end
+	local byTok = exIx.byTok
+	if not byTok then byTok = {}; exIx.byTok = byTok end
+	local byK = byTok[bestOp]
+	if not byK then byK = {}; byTok[bestOp] = byK end
 	local row = byK[bestKey]
 	if not row then row = {}; byK[bestKey] = row end
-	local sig = sd.sig or ""
 	local cell = row[sig]
 	if not cell then
 		cell = { sd = sd }
@@ -3430,25 +3571,81 @@ function V15I.addExtraIx(exIx, sd, po, pr)
 		if not cRow then cRow = {}; cnts[bestOp] = cRow end
 		cRow[bestKey] = (cRow[bestKey] or 0) + 1
 	end
-	addWitnessMinCpc(cell, po and 2 or 1, pr)
+	V15I.addExtraCellWitness(cell, po, pr)
 end
 
--- Query `exIx` against `cExOps` (collected ONCE by `V15I.callerExtraOps`).
+-- Query `exIx` against `cExOps` (collected ONCE by `V15I.callerExtraOps`, may be nil when O2 folded
+-- all `p1`-optional extra returns away!). Deduplicates checked rows per call (`A9 ex`).
 function V15I.matchExtraIx(exIx, cExOps, allowPo, ppc, pop, prev, code, sizecode, pc, insSize, qK, dest, retSrc, iln, qLines, regSingleConst, forDirectCall, sx)
-	if not exIx or not cExOps then return nil end
-	for i = 1, #cExOps do
-		local ce = cExOps[i]
-		local altOp = (ce.op == OP.AND or ce.op == OP.ANDK) and OP.JUMPIFNOT
-			or ((ce.op == OP.OR or ce.op == OP.ORK) and OP.JUMPIF or nil)
-		for oi = 1, (altOp and 2 or 1) do
-			local byK = exIx[oi == 1 and ce.op or altOp]
-			if byK then
-				local hit = (ce.k1 ~= nil and V15I.matchCellRow(byK[ce.k1], allowPo, ppc, pop, prev, code, sizecode, pc, insSize, qK, dest, retSrc, iln, qLines, regSingleConst, forDirectCall, sx))
-					or (ce.k2 ~= nil and ce.k2 ~= ce.k1 and V15I.matchCellRow(byK[ce.k2], allowPo, ppc, pop, prev, code, sizecode, pc, insSize, qK, dest, retSrc, iln, qLines, regSingleConst, forDirectCall, sx))
-					or V15I.matchCellRow(byK["*"], allowPo, ppc, pop, prev, code, sizecode, pc, insSize, qK, dest, retSrc, iln, qLines, regSingleConst, forDirectCall, sx)
+	if not exIx then return nil end
+	local nC = cExOps and #cExOps or 0
+	if nC > 0 and exIx.exact then
+		local parts = nil
+		for L = 1, nC do
+			local byLen = exIx.exact[L]
+			if byLen then
+				if not parts then
+					parts = {}
+					for i = 1, nC do
+						local ce = cExOps[i]
+						parts[i] = tostring(ce.op) .. ":" .. tostring(ce.k1 ~= nil and ce.k1 or "*")
+					end
+				end
+				local seqKey = table.concat(parts, "|", 1, L)
+				local hit = V15I.matchCellRow(byLen[seqKey], allowPo, ppc, pop, prev, code, sizecode, pc, insSize, qK, dest, retSrc, iln, qLines, regSingleConst, forDirectCall, sx)
 				if hit then return hit end
+				-- Also check wildcard-key entries (`*`) for small `L <= 2` (e.g. `CONCAT`/`NEWTABLE`/`JUMPIFEQ`).
+				if L <= 2 then
+					local ce1 = cExOps[1]
+					local wKey = L == 1 and (tostring(ce1.op) .. ":*")
+						or (tostring(ce1.op) .. ":*|" .. tostring(cExOps[2].op) .. ":*")
+					if wKey ~= seqKey then
+						local hit2 = V15I.matchCellRow(byLen[wKey], allowPo, ppc, pop, prev, code, sizecode, pc, insSize, qK, dest, retSrc, iln, qLines, regSingleConst, forDirectCall, sx)
+						if hit2 then return hit2 end
+					end
+					if L == 2 then
+						local w1 = parts[1] .. "|" .. tostring(cExOps[2].op) .. ":*"
+						if w1 ~= seqKey then
+							local h1 = V15I.matchCellRow(byLen[w1], allowPo, ppc, pop, prev, code, sizecode, pc, insSize, qK, dest, retSrc, iln, qLines, regSingleConst, forDirectCall, sx)
+							if h1 then return h1 end
+						end
+						local w2 = tostring(ce1.op) .. ":*|" .. parts[2]
+						if w2 ~= seqKey then
+							local h2 = V15I.matchCellRow(byLen[w2], allowPo, ppc, pop, prev, code, sizecode, pc, insSize, qK, dest, retSrc, iln, qLines, regSingleConst, forDirectCall, sx)
+							if h2 then return h2 end
+						end
+					end
+				end
 			end
 		end
+	end
+	if nC > 0 and exIx.byTok then
+		local byTok = exIx.byTok
+		local seenRows = nil
+		for i = 1, nC do
+			local ce = cExOps[i]
+			local altOp = (ce.op == OP.AND or ce.op == OP.ANDK) and OP.JUMPIFNOT
+				or ((ce.op == OP.OR or ce.op == OP.ORK) and OP.JUMPIF or nil)
+			for oi = 1, (altOp and 2 or 1) do
+				local byK = byTok[oi == 1 and ce.op or altOp]
+				if byK then
+					for ki = 1, 3 do
+						local kk = ki == 1 and ce.k1 or (ki == 2 and (ce.k2 ~= ce.k1 and ce.k2 or nil) or "*")
+						local row = kk ~= nil and byK[kk] or nil
+						if row and not (seenRows and seenRows[row]) then
+							seenRows = seenRows or {}
+							seenRows[row] = true
+							local hit = V15I.matchCellRow(row, allowPo, ppc, pop, prev, code, sizecode, pc, insSize, qK, dest, retSrc, iln, qLines, regSingleConst, forDirectCall, sx)
+							if hit then return hit end
+						end
+					end
+				end
+			end
+		end
+	end
+	if exIx.allOpt then
+		local hit = V15I.matchCellRow(exIx.allOpt, allowPo, ppc, pop, prev, code, sizecode, pc, insSize, qK, dest, retSrc, iln, qLines, regSingleConst, forDirectCall, sx)
+		if hit then return hit end
 	end
 	return nil
 end
@@ -3458,6 +3655,13 @@ V15I.ARITH_K_TO_R = {
 	[OP.ADDK] = OP.ADD, [OP.SUBK] = OP.SUB, [OP.MULK] = OP.MUL,
 	[OP.DIVK] = OP.DIV, [OP.MODK] = OP.MOD, [OP.IDIVK] = OP.IDIV,
 	[OP.POWK] = OP.POW, [OP.ANDK] = OP.AND, [OP.ORK] = OP.OR,
+}
+-- Constant-argument lowered variants of register-form ops (Sonnet Issue A: O2 lowers e.g. `ADD`->`ADDK`,
+-- `SUB`->`SUBK`/`SUBRK`, `AND`->`ANDK`, `OR`->`ORK` when a constant arg is inlined).
+V15I.LOWER_OPS = {
+	[OP.ADD] = { OP.ADDK }, [OP.SUB] = { OP.SUBK, OP.SUBRK }, [OP.MUL] = { OP.MULK },
+	[OP.DIV] = { OP.DIVK, OP.DIVRK }, [OP.MOD] = { OP.MODK }, [OP.POW] = { OP.POWK },
+	[OP.IDIV] = { OP.IDIVK }, [OP.AND] = { OP.ANDK }, [OP.OR] = { OP.ORK },
 }
 V15I.UNARY_OM_OP = { [OP.NOT] = true, [OP.MINUS] = true, [OP.LENGTH] = true }
 V15I.BIN_OM_OP = {
@@ -4078,33 +4282,68 @@ function V15I.foldedJumpPc(code, tgt)
 	return cur
 end
 
--- Extract `(valOp, valK)` for a 1-op computed store value (`t.a = m + 1` -> `ADDK, "kn:1"`) in producer `pr`.
-function V15I.prodValOpDesc(pcode, prK, stPc, r)
+-- Extract `(valOp, valK, valP1)` for a 1-op computed store value (`t.a = m + 1` -> `ADDK, "kn:1", false`;
+-- `x.f0 = w + 0` where `w` is a `p1` param -> `ADDK, "kn:0", true`, Sonnet Issue C!).
+function V15I.prodValOpDesc(pcode, pr, stPc, r, retParamIdx, capMap, jumpTgts)
+	local prK = pr.k
 	local cur, steps = stPc - 1, 0
 	while cur >= 0 and steps < 6 do
 		local j = pcode[cur]
 		if j then
-			if jumpTarget(j) ~= nil then return nil, nil end
+			if jumpTarget(j) ~= nil then return nil, nil, false end
 			steps += 1
 			if j.a == r then
 				local op = j.op
 				if V15I.ARITH_K_TO_R[op] then
+					local bTag = V15I.prodRegSrc(pcode, prK, cur, j.b, pr.numparams, retParamIdx, capMap, jumpTgts)
 					local pk = prK and prK[j.c]
-					if pk and pk.type == "number" then
-						return op, "kn:" .. tostring(pk.value)
-					end
-					return op, nil
+					local vk = (pk and pk.type == "number") and ("kn:" .. tostring(pk.value)) or nil
+					return op, vk, bTag == "p1"
+				elseif op == OP.SUBRK or op == OP.DIVRK then
+					local cTag = V15I.prodRegSrc(pcode, prK, cur, j.c, pr.numparams, retParamIdx, capMap, jumpTgts)
+					return nil, nil, cTag == "p1"
+				elseif V15I.UNARY_OM_OP[op] then
+					local bTag = V15I.prodRegSrc(pcode, prK, cur, j.b, pr.numparams, retParamIdx, capMap, jumpTgts)
+					return nil, nil, bTag == "p1"
+				elseif V15I.BIN_OM_OP[op] then
+					local bTag = V15I.prodRegSrc(pcode, prK, cur, j.b, pr.numparams, retParamIdx, capMap, jumpTgts)
+					local cTag = V15I.prodRegSrc(pcode, prK, cur, j.c, pr.numparams, retParamIdx, capMap, jumpTgts)
+					return nil, nil, (bTag == "p1" or cTag == "p1")
 				end
-				return nil, nil
+				return nil, nil, false
 			else
 				for _, w in writesOf(j) do
-					if w == r then return nil, nil end
+					if w == r then return nil, nil, false end
 				end
 			end
 		end
 		cur -= 1
 	end
-	return nil, nil
+	return nil, nil, false
+end
+
+-- True when caller register `r` (`> dest`) right before `cur` was loaded from a literal constant
+-- (`LOADN`/`LOADK`/`LOADKX`/`LOADB`/`LOADNIL` — used for Sonnet Issue C when a `p1`-dependent
+-- computed value like `w + 0` constant-folds at O2; rejects caller locals and upvalues!).
+function V15I.callerIsLiteralConstTemp(code, qK, cur, r, dest)
+	if r <= dest then return false end
+	local p, steps = cur - 1, 0
+	while p >= 0 and steps < 8 do
+		local j = code[p]
+		if j then
+			if jumpTarget(j) ~= nil then return false end
+			steps += 1
+			if j.a == r then
+				return isLiteralConstLoadOp(j.op)
+			else
+				for _, w in writesOf(j) do
+					if w == r then return false end
+				end
+			end
+		end
+		p -= 1
+	end
+	return false
 end
 
 -- Check whether caller's value register `r` before `stPc` matches `(valOp, valK)` (accepts both `*K`
@@ -4139,6 +4378,48 @@ function V15I.callerValOpMatches(code, qK, stPc, r, dest, wantOp, wantK)
 		cur -= 1
 	end
 	return false
+end
+
+-- Lossless structural signature helpers for `buildBigWin` (module-level on `V15I` -> zero nested closures!).
+function V15I.altSig(al)
+	if not al then return "" end
+	local ks = {}
+	for k in al do ks[#ks + 1] = tostring(k) end
+	if #ks > 1 then table.sort(ks) end
+	return "{" .. table.concat(ks, ",") .. "}"
+end
+
+function V15I.omDescSig(od)
+	if not od then return "" end
+	local k = od.kind
+	if k == "val" then
+		return "v:" .. tostring(od.val) .. V15I.altSig(od.altVal)
+	elseif k == "un" then
+		local cs = od.cmp and (tostring(od.cmp.op) .. "," .. tostring(od.cmp.a) .. "," .. tostring(od.cmp.b) .. "," .. tostring(od.cmp.auxK)) or ""
+		return "u:" .. tostring(od.op) .. "/" .. tostring(od.b) .. V15I.altSig(od.altB) .. "[" .. cs .. "]"
+	elseif k == "bink" then
+		return "bk:" .. tostring(od.op) .. "/" .. tostring(od.b) .. V15I.altSig(od.altB) .. "/" .. tostring(od.k)
+	elseif k == "bin" then
+		return "bn:" .. tostring(od.op) .. "/" .. tostring(od.b) .. V15I.altSig(od.altB) .. "/" .. tostring(od.c) .. V15I.altSig(od.altC)
+	elseif k == "gtks" then
+		local bd = od.bDesc and (tostring(od.bDesc.key) .. "@" .. tostring(od.bDesc.b) .. V15I.altSig(od.bDesc.altB)) or ""
+		return "gk:" .. tostring(od.key) .. "/" .. tostring(od.b) .. V15I.altSig(od.altB) .. "[" .. bd .. "]"
+	elseif k == "gtn" then
+		return "gn:" .. tostring(od.key) .. "/" .. tostring(od.b) .. V15I.altSig(od.altB)
+	elseif k == "rk" then
+		return "rk:" .. tostring(od.op) .. "/" .. tostring(od.k) .. "/" .. tostring(od.c) .. V15I.altSig(od.altC)
+	elseif k == "cat" then
+		return "ct:" .. (od.args and table.concat(od.args, ",") or "")
+	elseif k == "tbl" then
+		return "tb:" .. tostring(od.op) .. "/" .. tostring(od.n) .. "[" .. (od.items and table.concat(od.items, ",") or "") .. "]"
+	elseif k == "cmp" then
+		return "cm:" .. tostring(od.op) .. "/" .. tostring(od.a) .. "/" .. tostring(od.b) .. "/" .. tostring(od.auxK)
+	elseif k == "logic" then
+		return "lg:" .. tostring(od.op) .. "/" .. tostring(od.lhs) .. V15I.altSig(od.altLhs) .. "/" .. tostring(od.rhs) .. V15I.altSig(od.altRhs) .. "(" .. V15I.omDescSig(od.rhsDesc) .. ")"
+	elseif k == "andor" then
+		return "ao:" .. tostring(od.cond) .. "/" .. tostring(od.tVal) .. "/" .. tostring(od.eVal)
+	end
+	return tostring(k)
 end
 
 -- Build exact ordered contiguous event-sequence descriptor `bigWin` for a promoted `33..80`-word
@@ -4302,9 +4583,9 @@ function V15I.buildBigWin(pcode, pr, retParamIdx, capMap, capConstByTag, jumpTgt
 					if type(tblS) == "string" then altTbl = capConstByTag[tblS] end
 					if type(valS) == "string" then altVal = capConstByTag[valS] end
 				end
-				local valOp, valK = nil, nil
+				local valOp, valK, valP1 = nil, nil, false
 				if valS == "*" then
-					valOp, valK = V15I.prodValOpDesc(pcode, pr.k, pc, ji.a)
+					valOp, valK, valP1 = V15I.prodValOpDesc(pcode, pr, pc, ji.a, retParamIdx, capMap, jumpTgts)
 				end
 				if (op == OP.SETTABLEKS or op == OP.SETGLOBAL) and keyV ~= nil then
 					reqKeys = reqKeys or {}
@@ -4312,7 +4593,8 @@ function V15I.buildBigWin(pcode, pr, retParamIdx, capMap, capConstByTag, jumpTgt
 				end
 				evs[#evs + 1] = {
 					kind = "st", pc = pc, op = op, key = keyV, tbl = tblS, val = valS,
-					altKey = altKey, altTbl = altTbl, altVal = altVal, valOp = valOp, valK = valK,
+					altKey = altKey, altTbl = altTbl, altVal = altVal,
+					valOp = valOp, valK = valK, valP1 = valP1 or nil,
 				}
 			elseif op == OP.SETUPVAL then
 				local tgt = (capMap and capMap[ji.b]) or "*"
@@ -4321,7 +4603,7 @@ function V15I.buildBigWin(pcode, pr, retParamIdx, capMap, capConstByTag, jumpTgt
 					-- Expand `n = if c then t else e` into exact caller-order events!
 					local j1 = pcode[ife.j1Pc]
 					local jop, aTag, bTag, auxK = V15I.prodJumpDesc(pcode, pr, ife.j1Pc, j1, retParamIdx, capMap, jumpTgts)
-					local isParam = (aTag == "p0" or aTag == "p1" or bTag == "p0" or bTag == "p1")
+					local isParam = (aTag == "p1" or bTag == "p1")
 					if isParam then hasParamBr = true end
 					local tDesc = V15I.prodSimpleOmDesc(pcode, pr, ife.j2Pc, ji.a, retParamIdx, capMap, capConstByTag, nil)
 					local eDesc = V15I.prodSimpleOmDesc(pcode, pr, pc, ji.a, retParamIdx, capMap, capConstByTag, nil)
@@ -4462,7 +4744,7 @@ function V15I.buildBigWin(pcode, pr, retParamIdx, capMap, capConstByTag, jumpTgt
 					end
 					if not skipExprBr and not (valDiamJumps and valDiamJumps[pc]) then
 						local jop, aTag, bTag, auxK = V15I.prodJumpDesc(pcode, pr, pc, ji, retParamIdx, capMap, jumpTgts)
-						local isParam = (aTag == "p0" or aTag == "p1" or bTag == "p0" or bTag == "p1")
+						local isParam = (aTag == "p1" or bTag == "p1")
 						if isParam then hasParamBr = true end
 						evs[#evs + 1] = {
 							kind = "br", pc = pc, op = jop, a = aTag, b = bTag, auxK = auxK,
@@ -4511,63 +4793,197 @@ function V15I.buildBigWin(pcode, pr, retParamIdx, capMap, capConstByTag, jumpTgt
 		end
 		if not changed then break end
 	end
-	-- Record atomic param-tested branch blocks (`if z then A [else B] end`) instead of per-event `opt`
-	-- so constant-folding of `p(note, true/false)` is strictly all-or-nothing (and if/else requires
-	-- exactly one arm; closes Opus C39 F6b!).
-	local pBlocks = nil
+	-- Record atomic param-tested branch blocks (`if <cond> then A [else B] end`, including `elseif` chains,
+	-- `if c1 and c2`, nested `if`s sharing `endIdx`, and mixed param/non-param headers such as `c or a`,
+	-- `(c or a) and b`, `(c and a) or b`, Opus C39 F6b + C40c + C40f + C40g-3!) as an outer-to-inner list
+	-- at `pBlocks[endIdx]` (ordered by ascending `brIdx`). Skip empty/no-op-only `br` (`ev.opt`, Astra A8).
+	local pBlocks, pbList, inCondHdr = nil, nil, nil
 	if hasParamBr then
 		for i = 1, nEv do
 			local ev = evs[i]
-			if ev.kind == "br" and ev.isParam and not ev.isBack then
-				local ti = ev.tgtIdx
-				local hasElse = (ti > i + 1 and ti <= nEv and evs[ti - 1].kind == "br" and evs[ti - 1].op == OP.JUMP and not evs[ti - 1].isBack)
-				local endJ = hasElse and evs[ti - 1].tgtIdx or ti
-				local endIdx = math.min(endJ - 1, nEv)
-				if endIdx >= i then
-					pBlocks = pBlocks or {}
-					pBlocks[endIdx] = {
-						brIdx = i,
-						thenLo = i + 1,
-						thenHi = hasElse and (ti - 2) or endIdx,
-						elseLo = hasElse and ti or nil,
-						elseHi = hasElse and endIdx or nil,
-						hasElse = hasElse,
-					}
+			if ev.kind == "br" and ev.op ~= OP.JUMP and not ev.isBack and not ev.opt and not (inCondHdr and inCondHdr[i]) then
+				-- Find maximal contiguous conditional forward-jump header `[i .. hdrHi]` whose jumps all
+				-- target either within `[i + 1 .. hdrHi + 1]` (internal short-circuit / `thenLo`) or the
+				-- same false-exit `ti = evs[hdrHi].tgtIdx`, containing at least one `isParam` branch.
+				local runEnd = i
+				while runEnd < nEv do
+					local ek = evs[runEnd + 1]
+					if ek.kind ~= "br" or ek.op == OP.JUMP or ek.isBack or ek.opt or (inCondHdr and inCondHdr[runEnd + 1]) then
+						break
+					end
+					runEnd += 1
+				end
+				local condHi = nil
+				for h = runEnd, i, -1 do
+					local tiH = evs[h].tgtIdx
+					if tiH > h + 1 then
+						local hasP, allOk = false, true
+						for j = i, h do
+							local ej = evs[j]
+							if ej.isParam then hasP = true end
+							if ej.tgtIdx > h + 1 and ej.tgtIdx ~= tiH then
+								allOk = false; break
+							end
+						end
+						if hasP and allOk then
+							condHi = h
+							break
+						end
+					end
+				end
+				if condHi then
+					local ti = evs[condHi].tgtIdx
+					local hasElse = (ti > condHi + 1 and ti <= nEv
+						and evs[ti - 1].kind == "br" and evs[ti - 1].op == OP.JUMP and not evs[ti - 1].isBack)
+					local endJ = hasElse and evs[ti - 1].tgtIdx or ti
+					local endIdx = math.min(endJ - 1, nEv)
+					if endIdx >= condHi then
+						if condHi > i then
+							inCondHdr = inCondHdr or {}
+							for j = i, condHi do
+								inCondHdr[j] = true
+								evs[j].condHi = condHi
+							end
+							if hasElse then
+								ev.condHead = true
+								for j = i + 1, condHi do
+									evs[j].paramThenOpt = true
+								end
+							else
+								for j = i, condHi do
+									evs[j].paramThenOpt = true
+								end
+							end
+						elseif not hasElse then
+							ev.paramThenOpt = true
+						end
+						local pb = {
+							brIdx = i, condHi = condHi, endIdx = endIdx,
+							thenLo = condHi + 1,
+							thenHi = hasElse and (ti - 2) or endIdx,
+							elseLo = hasElse and ti or nil,
+							elseHi = hasElse and endIdx or nil,
+							hasElse = hasElse,
+						}
+						pBlocks = pBlocks or {}
+						local lst = pBlocks[endIdx]
+						if not lst then lst = {}; pBlocks[endIdx] = lst end
+						lst[#lst + 1] = pb
+						pbList = pbList or {}
+						pbList[#pbList + 1] = pb
+					end
 				end
 			end
 		end
 	end
-	-- Build exact `reqKeys` over GUARANTEED (non-`opt`, non-`pBlock`) events so `addBwIx` hashes
-	-- into the rarest guaranteed token (store key, outer-local target, or arithmetic K constant)
-	-- -> strict O(1) lookup even when N distinct `bigWin` producers share every store key!
-	local inPbEv = nil
-	if pBlocks then
+	-- Compute `inPbEv`, top-level `pBlocks`, per-leaf-arm token sets `armKeySets` (so `if/else`,
+	-- `elseif`, `and`, nested `if`, and multi-`if` producers register EACH surviving arm under its
+	-- own rarest token with full lossless `bw.sig`, Opus C40c!), and `canFoldAllEmpty`.
+	local inPbEv, armKeySets = nil, nil
+	local canFoldAllEmpty = false
+	if pbList then
 		inPbEv = {}
-		for endIdx, pb in pBlocks do
-			for j = pb.brIdx, endIdx do inPbEv[j] = true end
+		for _, pb in pbList do
+			for j = pb.brIdx, pb.endIdx do inPbEv[j] = true end
+		end
+		-- Determine whether each `pb` can fold to completely empty (bottom-up: largest `brIdx` first):
+		-- either `not pb.hasElse`, OR its `then` arm or `else` arm is covered entirely by optional
+		-- events and nested `pBlocks` that can fold empty.
+		local pbCanEmpty = {}
+		for idx = #pbList, 1, -1 do
+			local pb = pbList[idx]
+			if not pb.hasElse then
+				pbCanEmpty[pb] = true
+			else
+				local emp = false
+				for armKind = 1, 2 do
+					local aLo = armKind == 1 and pb.thenLo or pb.elseLo
+					local aHi = armKind == 1 and pb.thenHi or pb.elseHi
+					if aLo and aHi then
+						local allEmp = true
+						local j = aLo
+						while j <= aHi do
+							if evs[j].opt then
+								j += 1
+							else
+								local sub = nil
+								for s = idx + 1, #pbList do
+									local cand = pbList[s]
+									if cand.brIdx == j and cand.endIdx <= aHi then sub = cand; break end
+								end
+								if sub and pbCanEmpty[sub] then
+									j = sub.endIdx + 1
+								else
+									allEmp = false; break
+								end
+							end
+						end
+						if allEmp then emp = true; break end
+					end
+				end
+				pbCanEmpty[pb] = emp
+			end
+		end
+		local topPbs = {}
+		for _, pb in pbList do
+			local nested = false
+			for _, pb2 in pbList do
+				if pb2 ~= pb and pb2.brIdx <= pb.brIdx and pb2.endIdx >= pb.endIdx then
+					nested = true; break
+				end
+			end
+			if not nested then topPbs[#topPbs + 1] = pb end
+		end
+		canFoldAllEmpty = (#topPbs > 0)
+		for i = 1, #topPbs do
+			if not pbCanEmpty[topPbs[i]] then canFoldAllEmpty = false; break end
+		end
+		-- Collect leaf-arm token sets (events inside each arm not belonging to a stricter inner `pBlock`).
+		armKeySets = {}
+		for _, pb in pbList do
+			for armKind = 1, (pb.hasElse and 2 or 1) do
+				local aLo = armKind == 1 and pb.thenLo or pb.elseLo
+				local aHi = armKind == 1 and pb.thenHi or pb.elseHi
+				if aLo and aHi and aLo <= aHi then
+					local aSet, nA = nil, 0
+					local hasDirectEv, hasInner = false, false
+					for j = aLo, aHi do
+						local ev = evs[j]
+						if not ev.opt then
+							local inInner = false
+							for _, pb2 in pbList do
+								if pb2 ~= pb and pb2.brIdx >= aLo and pb2.endIdx <= aHi and j >= pb2.brIdx and j <= pb2.endIdx then
+									inInner = true; break
+								end
+							end
+							if inInner then
+								hasInner = true
+							elseif ev.kind == "st" or ev.kind == "om" then
+								hasDirectEv = true
+								local t1, t2 = V15I.bwEventTokens(ev)
+								if t1 then
+									aSet = aSet or {}
+									if not aSet[t1] then aSet[t1] = true; nA += 1 end
+								end
+								if t2 then
+									aSet = aSet or {}
+									if not aSet[t2] then aSet[t2] = true; nA += 1 end
+								end
+							end
+						end
+					end
+					if hasDirectEv or not hasInner then
+						armKeySets[#armKeySets + 1] = aSet or {}
+					end
+				end
+			end
 		end
 	end
 	reqKeys, nKeys = nil, 0
 	for i = 1, nEv do
 		local ev = evs[i]
 		if not ev.opt and not (inPbEv and inPbEv[i]) then
-			local t1, t2 = nil, nil
-			if ev.kind == "st" then
-				if (ev.op == OP.SETTABLEKS or ev.op == OP.SETGLOBAL) and ev.key ~= nil then
-					t1 = "K:" .. tostring(ev.key)
-				end
-				if ev.valOp ~= nil and ev.valK ~= nil then
-					t2 = "C:" .. ev.valK
-				end
-			elseif ev.kind == "om" then
-				if ev.tgt ~= nil and ev.tgt ~= "*" then
-					t1 = "M:" .. ev.tgt
-				end
-				local od = ev.omDesc
-				if od and (od.kind == "bink" or od.kind == "rk") and od.k ~= nil then
-					t2 = "C:" .. od.k
-				end
-			end
+			local t1, t2 = V15I.bwEventTokens(ev)
 			if t1 then
 				reqKeys = reqKeys or {}
 				if not reqKeys[t1] then reqKeys[t1] = true; nKeys += 1 end
@@ -4578,51 +4994,195 @@ function V15I.buildBigWin(pcode, pr, retParamIdx, capMap, capConstByTag, jumpTgt
 			end
 		end
 	end
-	-- Build unique signature over `evs` so identical producers collapse to 1 `min(cpc)` witness in `bwIx`.
-	local sparts = {}
+	-- Build complete lossless structural signature over `evs` + `pBlocks` (closes Astra A2 & OC40_COLL_*
+	-- so two producers with ANY verifier-distinguished field NEVER pool into one `bwIx` cell!), plus
+	-- `outerReqEvs`/`outerSig` for O(1) outer-event rejection in `bwIx._f` without dropping any `sig` (Opus C40d).
+	local sparts, oparts, outerReqEvs = {}, nil, nil
+	if canFoldAllEmpty then oparts = {}; outerReqEvs = {} end
 	for i = 1, nEv do
 		local ev = evs[i]
+		local optTag = ev.opt and "?" or ""
+		local part
 		if ev.kind == "st" then
-			sparts[#sparts + 1] = "S" .. ev.op .. ":" .. tostring(ev.key) .. "/" .. tostring(ev.tbl) .. "/" .. tostring(ev.val) .. "/" .. tostring(ev.valK)
+			part = "S" .. optTag .. ev.op .. ":" .. tostring(ev.key) .. V15I.altSig(ev.altKey)
+				.. "/" .. tostring(ev.tbl) .. V15I.altSig(ev.altTbl)
+				.. "/" .. tostring(ev.val) .. V15I.altSig(ev.altVal)
+				.. "/" .. tostring(ev.valOp) .. ":" .. tostring(ev.valK) .. (ev.valP1 and "P" or "")
 		elseif ev.kind == "om" then
-			local od = ev.omDesc
-			local os = od and (od.kind .. ":" .. tostring(od.op) .. "/" .. tostring(od.val or od.b) .. "/" .. tostring(od.c or od.k or od.key)) or ""
-			sparts[#sparts + 1] = "M:" .. tostring(ev.tgt) .. "(" .. os .. ")"
+			part = "M" .. optTag .. ":" .. tostring(ev.tgt) .. "(" .. V15I.omDescSig(ev.omDesc) .. ")"
 		else
-			sparts[#sparts + 1] = "B" .. ev.op .. ":" .. tostring(ev.a) .. "/" .. tostring(ev.b) .. "/" .. tostring(ev.auxK) .. "->" .. tostring(ev.tgtIdx)
+			part = "B" .. optTag .. (ev.isParam and "P" or "") .. (ev.paramThenOpt and "T" or "") .. (ev.isBack and "L" or "")
+				.. ev.op .. ":" .. tostring(ev.a) .. "/" .. tostring(ev.b) .. "/" .. tostring(ev.auxK) .. "->" .. tostring(ev.tgtIdx)
+		end
+		sparts[#sparts + 1] = part
+		if oparts and not ev.opt and not (inPbEv and inPbEv[i]) and (ev.kind == "st" or ev.kind == "om") then
+			oparts[#oparts + 1] = part
+			outerReqEvs[#outerReqEvs + 1] = ev
 		end
 	end
+	if pbList then
+		for idx = 1, #pbList do
+			local pb = pbList[idx]
+			sparts[#sparts + 1] = "PB" .. pb.endIdx .. ":" .. pb.brIdx .. "," .. pb.condHi .. "," .. pb.thenLo .. "," .. pb.thenHi
+				.. "," .. tostring(pb.elseLo) .. "," .. tostring(pb.elseHi) .. "," .. tostring(pb.hasElse)
+		end
+	end
+	-- Precompute crossing forward-jump target indices `brTgts[ei]` (distinct `evs[j].tgtIdx > ei`
+	-- across `j <= ei`) for exact, zero-false-pruning DP memoization in `bwRecMatch` (Opus C40g-2).
+	local brTgts = nil
+	for ei = 1, nEv do
+		local seenT, lstT = nil, nil
+		for j = 1, ei do
+			local ej = evs[j]
+			if ej.kind == "br" and not ej.isBack and ej.tgtIdx > ei then
+				local ti = ej.tgtIdx
+				if not (seenT and seenT[ti]) then
+					seenT = seenT or {}
+					seenT[ti] = true
+					lstT = lstT or {}
+					lstT[#lstT + 1] = ti
+				end
+			end
+		end
+		if lstT then
+			if #lstT > 1 then table.sort(lstT) end
+			brTgts = brTgts or {}
+			brTgts[ei] = lstT
+		end
+	end
+	local outerSig = oparts and table.concat(oparts, ";") or nil
 	return {
 		evs = evs, reqKeys = reqKeys, nKeys = nKeys,
+		armKeySets = armKeySets, canFoldAllEmpty = canFoldAllEmpty or nil,
+		outerReqEvs = (outerReqEvs and #outerReqEvs > 0) and outerReqEvs or nil,
+		outerSig = outerSig, brTgts = brTgts,
 		pBlocks = pBlocks, lineSet = lineSet,
 		sig = table.concat(sparts, ";"),
 	}
 end
 
-function V15I.addBwIx(bwIx, pr)
-	local bw = pr.bigWin
-	local bestK, bestCnt = "*", math.huge
-	local cnts = bwIx._c
-	if not cnts then cnts = {}; bwIx._c = cnts end
-	if bw.reqKeys and (bw.nKeys or 0) > 0 then
-		for k in bw.reqKeys do
-			local c = cnts[k] or 0
-			if c < bestCnt then
-				bestCnt, bestK = c, k
-				if c == 0 then break end
+function V15I.bwEventTokens(ev)
+	local t1, t2 = nil, nil
+	if ev.kind == "st" then
+		if (ev.op == OP.SETTABLEKS or ev.op == OP.SETGLOBAL) and ev.key ~= nil then
+			t1 = "K:" .. tostring(ev.key)
+		end
+		if ev.valOp ~= nil and ev.valK ~= nil and not ev.valP1 then
+			t2 = "C:" .. ev.valK
+		elseif type(ev.val) == "string" and not ev.altVal then
+			local pfx = string.sub(ev.val, 1, 3)
+			if pfx == "kn:" or pfx == "ks:" then
+				t2 = "C:" .. ev.val
+			end
+		end
+	elseif ev.kind == "om" then
+		if ev.tgt ~= nil and ev.tgt ~= "*" then
+			t1 = "M:" .. ev.tgt
+		end
+		local od = ev.omDesc
+		if od and (od.kind == "bink" or od.kind == "rk") and od.k ~= nil
+			and od.b ~= "p1" and od.c ~= "p1" then
+			t2 = "C:" .. od.k
+		elseif od and od.kind == "val" and type(od.val) == "string" and not od.altVal then
+			local pfx = string.sub(od.val, 1, 3)
+			if pfx == "kn:" or pfx == "ks:" then
+				t2 = "C:" .. od.val
 			end
 		end
 	end
-	local row = bwIx[bestK]
-	if not row then row = {}; bwIx[bestK] = row end
-	local sig = bw.sig or ""
-	local cell = row[sig]
-	if not cell then
-		cell = { bw = bw }
-		row[sig] = cell
-		cnts[bestK] = (cnts[bestK] or 0) + 1
+	return t1, t2
+end
+
+function V15I.bwPickBestKey(cnts, setA, setB)
+	local bestK, bestCnt, bestPrio = "*", math.huge, 9
+	if setA then
+		for k in setA do
+			local c = cnts[k] or 0
+			local b1 = string.byte(k, 1)
+			local prio = (b1 == 67) and 1 or ((b1 == 77) and 2 or 3) -- "C:" > "M:" > "K:"
+			if c < bestCnt or (c == bestCnt and prio < bestPrio) then
+				bestCnt, bestK, bestPrio = c, k, prio
+				if c == 0 and prio == 1 then return bestK end
+			end
+		end
 	end
-	addWitnessMinCpc(cell, pr.po and 2 or 1, pr)
+	if setB then
+		for k in setB do
+			local c = cnts[k] or 0
+			local b1 = string.byte(k, 1)
+			local prio = (b1 == 67) and 1 or ((b1 == 77) and 2 or 3)
+			if c < bestCnt or (c == bestCnt and prio < bestPrio) then
+				bestCnt, bestK, bestPrio = c, k, prio
+				if c == 0 and prio == 1 then return bestK end
+			end
+		end
+	end
+	return bestK
+end
+
+function V15I.addBwIx(bwIx, pr)
+	local bw = pr.bigWin
+	local cnts = bwIx._c
+	if not cnts then cnts = {}; bwIx._c = cnts end
+	local sig = bw.sig or ""
+	local poKey = pr.po and 2 or 1
+	local armSets = bw.armKeySets
+	if armSets and #armSets > 0 then
+		-- Register `pr` under the rarest token of `reqKeys ∪ armSets[ai]` for EACH top-level arm
+		-- (full lossless `bw.sig` -> zero pooling across distinct `if/else`, `elseif`, or multi-`if` arms!).
+		for ai = 1, #armSets do
+			local k = V15I.bwPickBestKey(cnts, armSets[ai], bw.reqKeys)
+			local row = bwIx[k]
+			if not row then row = {}; bwIx[k] = row end
+			local cell = row[sig]
+			if not cell then
+				cell = { bw = bw }
+				row[sig] = cell
+				cnts[k] = (cnts[k] or 0) + 1
+			end
+			addWitnessMinCpc(cell, poKey, pr)
+		end
+		-- Only when EVERY top-level `pBlock` can simultaneously fold to empty, register in `bwIx._f`
+		-- under the rarest guaranteed outer token, grouped by lossless `outerSig` for O(1) outer-event
+		-- rejection while keeping EVERY distinct full `sig` uncapped (Opus C40d).
+		if bw.canFoldAllEmpty then
+			local foldIx = bwIx._f
+			if not foldIx then foldIx = { _c = {} }; bwIx._f = foldIx end
+			local fk = V15I.bwPickBestKey(foldIx._c, bw.reqKeys, nil)
+			local frow = foldIx[fk]
+			if not frow then frow = {}; foldIx[fk] = frow end
+			local osig = bw.outerSig or ""
+			local bucket = frow[osig]
+			if not bucket then
+				bucket = { outerEvs = bw.outerReqEvs, cells = {} }
+				frow[osig] = bucket
+			end
+			local fcell = bucket.cells[sig]
+			if not fcell then
+				fcell = { bw = bw }
+				bucket.cells[sig] = fcell
+				foldIx._c[fk] = (foldIx._c[fk] or 0) + 1
+			end
+			addWitnessMinCpc(fcell, poKey, pr)
+			local cpc = pr.cpc or -1
+			if poKey == 1 then
+				if bucket.minCpc1 == nil or cpc < bucket.minCpc1 then bucket.minCpc1 = cpc end
+			else
+				if bucket.minCpc2 == nil or cpc < bucket.minCpc2 then bucket.minCpc2 = cpc end
+			end
+		end
+	else
+		local bestK = V15I.bwPickBestKey(cnts, bw.reqKeys, nil)
+		local row = bwIx[bestK]
+		if not row then row = {}; bwIx[bestK] = row end
+		local cell = row[sig]
+		if not cell then
+			cell = { bw = bw }
+			row[sig] = cell
+			cnts[bestK] = (cnts[bestK] or 0) + 1
+		end
+		addWitnessMinCpc(cell, poKey, pr)
+	end
 end
 
 -- Fast O(1) token-set collector for `bwIx` prefilter (`<= 96` insns backward, ONCE per call site):
@@ -4704,11 +5264,15 @@ function V15I.bwStoreMatches(ev, j, cur, code, qK, dest, retSrc, regSingleConst)
 			return false
 		end
 	elseif ev.valOp ~= nil then
-		if not V15I.callerValOpMatches(code, qK, cur, j.a, dest, ev.valOp, ev.valK) then
+		if not V15I.callerValOpMatches(code, qK, cur, j.a, dest, ev.valOp, ev.valK)
+			and not (ev.valP1 and V15I.callerIsLiteralConstTemp(code, qK, cur, j.a, dest)) then
 			return false
 		end
 	elseif ev.val == "*" then
-		if not V15I.callerIsComputedTemp(code, qK, cur, j.a, dest) then return false end
+		if not V15I.callerIsComputedTemp(code, qK, cur, j.a, dest)
+			and not (ev.valP1 and V15I.callerIsLiteralConstTemp(code, qK, cur, j.a, dest)) then
+			return false
+		end
 	end
 	return true
 end
@@ -4771,82 +5335,169 @@ function V15I.bwEvInRange(st, ce, lo, hi)
 	return false
 end
 
--- Module-level backtracking step for `V15I.bigWinMatches` (zero nested-closure allocation!).
-function V15I.bwRecMatch(st, ei, ci, budget)
+-- Module-level memoized reverse event-sequence matcher for `V15I.bigWinMatches` (zero nested-closure
+-- allocation, polynomial `O(nEv * nC)` worst-case via incremental forward-jump validation + failed-state
+-- memo table keyed by `(ei, ci)` with highest remaining `budget`, closing Astra A8 without any guard fallback!).
+function V15I.bwJumpTgtOk(ev, mpc, st, ei, ci)
+	if ev.isBack then return true end
+	local code = st.code
+	local rawTgt = jumpTarget(code[mpc])
+	if not rawTgt then return false end
+	local fTgt = V15I.foldedJumpPc(code, rawTgt)
+	local ti, nEv, matchedPc = ev.tgtIdx, st.nEv, st.matchedPc
+	local nextPc = nil
+	for t = ti, nEv do
+		if matchedPc[t] ~= nil then nextPc = matchedPc[t]; break end
+	end
+	if nextPc == nil then
+		local lastPc = matchedPc[nEv] or st.ppc
+		return not (rawTgt <= lastPc and fTgt <= lastPc)
+	end
+	-- Since `ei` walks right-to-left, all matched events in `[ei + 1 .. ti - 1]` are already in `matchedPc`;
+	-- `mpc` itself is at `ei < ti`, so `prevPc` is `max(mpc, matchedPc[ei+1 .. ti-1])`!
+	local prevPc = mpc
+	for t = ti - 1, ei + 1, -1 do
+		if matchedPc[t] ~= nil then prevPc = matchedPc[t]; break end
+	end
+	local fNext = V15I.foldedJumpPc(code, nextPc)
+	local okRaw = (rawTgt <= nextPc or rawTgt == fNext) and rawTgt > prevPc
+	local okFold = (fTgt <= nextPc or fTgt == fNext) and fTgt > prevPc
+	return okRaw or okFold
+end
+
+function V15I.bwRecMatch(st, ei, ci, budget, pbi)
 	local evs, nEv = st.evs, st.nEv
 	local revEvs, nC = st.revEvs, st.nC
 	local matchedPc = st.matchedPc
-	local code, qK, ppc, dest, retSrc, regSingleConst = st.code, st.qK, st.ppc, st.dest, st.retSrc, st.regSingleConst
+	local code, qK, dest, retSrc, regSingleConst = st.code, st.qK, st.dest, st.retSrc, st.regSingleConst
 	if ei == 0 then
-		local lastPc = matchedPc[nEv] or ppc
-		for k = 1, nEv do
-			local ev = evs[k]
-			local mpc = matchedPc[k]
-			if ev.kind == "br" and mpc ~= nil and not ev.isBack then
-				local rawTgt = jumpTarget(code[mpc])
-				if not rawTgt then return false end
-				local fTgt = V15I.foldedJumpPc(code, rawTgt)
-				local ti = ev.tgtIdx
-				local nextPc = nil
-				for t = ti, nEv do
-					if matchedPc[t] ~= nil then nextPc = matchedPc[t]; break end
-				end
-				if nextPc == nil then
-					if rawTgt <= lastPc and fTgt <= lastPc then return false end
-				else
-					local prevPc = nil
-					for t = ti - 1, 1, -1 do
-						if matchedPc[t] ~= nil then prevPc = matchedPc[t]; break end
-					end
-					local fNext = V15I.foldedJumpPc(code, nextPc)
-					local okRaw = (rawTgt <= nextPc or rawTgt == fNext) and (prevPc == nil or rawTgt > prevPc)
-					local okFold = (fTgt <= nextPc or fTgt == fNext) and (prevPc == nil or fTgt > prevPc)
-					if not okRaw and not okFold then return false end
-				end
-			end
-		end
 		return true
 	end
-	-- Atomic param-branch jump-over rule (set when matching a constant-folded arm of `if z then A [else B] end`).
-	local pbAct = st.pbAct and st.pbAct[ei] or nil
-	if pbAct then
-		if pbAct.forbidLo and ci <= nC and V15I.bwEvInRange(st, revEvs[ci], pbAct.forbidLo, pbAct.forbidHi) then
-			return false
-		end
-		return V15I.bwRecMatch(st, pbAct.nextEi, ci, budget)
-	end
-	-- Atomic param-tested branch block ending at `ei` (Opus C39 F6b):
-	-- (1) runtime branch kept (fall through), (2) folded truthy -> ALL of then-arm only,
-	-- (3) folded falsy -> ALL of else-arm (for if/else) or NONE (for if-only), rejecting
-	--     a caller prefix immediately preceding the folded block that belongs to the skipped arm!
-	local pb = st.pBlocks and st.pBlocks[ei] or nil
-	if pb and not st.inPb[ei] and budget > 0 then
-		st.inPb[ei] = true
-		-- Mode 1: runtime branch kept (full unelided block).
-		if V15I.bwRecMatch(st, ei, ci, budget) then st.inPb[ei] = nil; return true end
-		-- Mode 2: folded truthy -> then-arm only (`[pb.thenLo .. pb.thenHi]`, skip `pb.brIdx`).
-		local savedBr = st.pbAct[pb.brIdx]
-		st.pbAct[pb.brIdx] = { nextEi = pb.brIdx - 1 }
-		local okT = (pb.thenHi >= pb.thenLo)
-			and V15I.bwRecMatch(st, pb.thenHi, ci, budget - 1)
-			or (pb.thenHi < pb.thenLo and V15I.bwRecMatch(st, pb.brIdx - 1, ci, budget - 1))
-		st.pbAct[pb.brIdx] = savedBr
-		if okT then st.inPb[ei] = nil; return true end
-		-- Mode 3: folded falsy -> else-arm only (if `hasElse`) or empty (if no `else`),
-		-- rejecting an immediately preceding caller event matching the skipped `then`-arm!
-		if pb.hasElse then
-			local jmpIdx = pb.elseLo - 1
-			local savedJ = st.pbAct[jmpIdx]
-			st.pbAct[jmpIdx] = { nextEi = pb.brIdx - 1, forbidLo = pb.thenLo, forbidHi = pb.thenHi }
-			local okE = V15I.bwRecMatch(st, pb.elseHi, ci, budget - 1)
-			st.pbAct[jmpIdx] = savedJ
-			if okE then st.inPb[ei] = nil; return true end
-		else
-			if not (ci <= nC and pb.thenHi >= pb.thenLo and V15I.bwEvInRange(st, revEvs[ci], pb.thenLo, pb.thenHi)) then
-				if V15I.bwRecMatch(st, pb.brIdx - 1, ci, budget - 1) then st.inPb[ei] = nil; return true end
+	pbi = pbi or 1
+	-- Memoize failed states across ALL `(ei, ci, pbi, hdrBit, brSummary)` when no `hasElse` `pbAct`
+	-- jump-over rule is active (`st.pbDepth == 0` -> strict polynomial on `if`, `and`-chains, nested
+	-- `if`s, and Astra A8, with exact crossing-jump boundary summary preventing false pruning, Opus C40g-2!).
+	local canMemo = (st.pbDepth == 0 and pbi < 16)
+	local mKey = nil
+	if canMemo then
+		local hdrBit = 0
+		local evi = evs[ei]
+		if evi and evi.condHi then
+			for k = ei + 1, evi.condHi do
+				if matchedPc[k] ~= nil then hdrBit = 1; break end
 			end
 		end
-		st.inPb[ei] = nil
+		local baseKey = (ei * (nC + 2) + ci) * 32 + pbi * 2 + hdrBit
+		local bt = st.hasCallerBr and st.brTgts and st.brTgts[ei] or nil
+		if bt then
+			local nBt = #bt
+			if nBt == 1 then
+				local ti = bt[1]
+				local nxt = nil
+				for t = ti, nEv do
+					if matchedPc[t] ~= nil then nxt = matchedPc[t]; break end
+				end
+				if nxt == nil then nxt = -(matchedPc[nEv] or st.ppc) end
+				local prv = 0
+				for t = ti - 1, ei + 1, -1 do
+					if matchedPc[t] ~= nil then prv = matchedPc[t]; break end
+				end
+				mKey = tostring(baseKey) .. "|" .. tostring(nxt) .. ":" .. tostring(prv)
+			else
+				local bparts = { tostring(baseKey) }
+				for bi = 1, nBt do
+					local ti = bt[bi]
+					local nxt = nil
+					for t = ti, nEv do
+						if matchedPc[t] ~= nil then nxt = matchedPc[t]; break end
+					end
+					if nxt == nil then nxt = -(matchedPc[nEv] or st.ppc) end
+					local prv = 0
+					for t = ti - 1, ei + 1, -1 do
+						if matchedPc[t] ~= nil then prv = matchedPc[t]; break end
+					end
+					bparts[bi + 1] = tostring(nxt) .. ":" .. tostring(prv)
+				end
+				mKey = table.concat(bparts, "|")
+			end
+		else
+			mKey = baseKey
+		end
+		local failB = st.fail[mKey]
+		if failB ~= nil and failB >= budget then
+			return false
+		end
+	end
+	-- Atomic param-branch jump-over rule (set when matching a constant-folded arm of `if z then A else B end`).
+	if pbi == 1 then
+		local pbAct = st.pbAct and st.pbAct[ei] or nil
+		if pbAct then
+			if pbAct.forbidLo and ci <= nC and V15I.bwEvInRange(st, revEvs[ci], pbAct.forbidLo, pbAct.forbidHi) then
+				return false
+			end
+			return V15I.bwRecMatch(st, pbAct.nextEi, ci, budget, 1)
+		end
+	end
+	-- Atomic param-tested branch block list ending at `ei` (ordered outer-to-inner by ascending `brIdx`,
+	-- Opus C39 F6b + C40c: handles `if`, `if/else`, `elseif` chains, `if c1 and c2`, and nested `if`s!):
+	-- - For `not pb.hasElse`: unify Mode 1 (kept) & Mode 2 (folded truthy) by entering the body once
+	--   (`evs[pb.brIdx].paramThenOpt` decides match vs skip when `ei` reaches `pb.brIdx`, keeping
+	--   `st.pbDepth == 0` so `(ei, ci, pbi)` memoizes cleanly in polynomial time!), plus Mode 3 (fold empty).
+	-- - For `pb.hasElse`: Mode 1 (kept, only when caller still has an `OP.JUMP` at `<= st.lastJmpCi`),
+	--   Mode 2 (folded truthy -> then-arm only), Mode 3 (folded falsy -> else-arm only).
+	local pbLst = st.pBlocks and st.pBlocks[ei] or nil
+	local pb = pbLst and pbLst[pbi] or nil
+	if pb and budget > 0 then
+		if not pb.hasElse then
+			-- Modes 1 & 2 unified: match `[pb.thenLo .. ei]`; `evs[pb.brIdx]` matches or skips via `paramThenOpt`.
+			if V15I.bwRecMatch(st, ei, ci, budget, pbi + 1) then return true end
+			-- Mode 3: folded falsy to empty (rejecting an immediately preceding caller event matching `then`-arm!).
+			if not (ci <= nC and pb.thenHi >= pb.thenLo and V15I.bwEvInRange(st, revEvs[ci], pb.thenLo, pb.thenHi)) then
+				if V15I.bwRecMatch(st, pb.brIdx - 1, ci, budget - 1, 1) then return true end
+			end
+			if canMemo then st.fail[mKey] = budget end
+			return false
+		end
+		-- `pb.hasElse == true`:
+		-- Mode 1: runtime branch kept (requires an unmatched `OP.JUMP` in `revEvs[ci .. nC]`, or an
+		-- optional `OP.JUMP` over an all-no-op `else` arm that Luau O2 eliminates when inlining, Opus C40e!).
+		if ci <= st.lastJmpCi or evs[pb.elseLo - 1].opt then
+			if V15I.bwRecMatch(st, ei, ci, budget, pbi + 1) then return true end
+		end
+		local prevAct = st.pbAct[pb.brIdx - 1]
+		local outNextEi = prevAct and prevAct.nextEi or (pb.brIdx - 1)
+		local outForbLo = prevAct and prevAct.forbidLo or nil
+		local outForbHi = prevAct and prevAct.forbidHi or nil
+		-- Mode 2: folded truthy -> then-arm only (`[pb.thenLo .. pb.thenHi]`, skip entire condition header `[pb.brIdx .. pb.condHi]`).
+		local savedBr = st.pbAct[pb.condHi]
+		st.pbAct[pb.condHi] = { nextEi = outNextEi, forbidLo = outForbLo, forbidHi = outForbHi }
+		st.pbDepth += 1
+		local okT
+		if pb.thenHi >= pb.thenLo then
+			okT = V15I.bwRecMatch(st, pb.thenHi, ci, budget - 1, 1)
+		else
+			if not (outForbLo and ci <= nC and V15I.bwEvInRange(st, revEvs[ci], outForbLo, outForbHi)) then
+				okT = V15I.bwRecMatch(st, outNextEi, ci, budget - 1, 1)
+			end
+		end
+		st.pbDepth -= 1
+		st.pbAct[pb.condHi] = savedBr
+		if okT then return true end
+		-- Mode 3: folded falsy -> else-arm only, rejecting any caller prefix matching skipped `then`-arm(s)!
+		local jmpIdx = pb.elseLo - 1
+		local savedJ = st.pbAct[jmpIdx]
+		st.pbAct[jmpIdx] = {
+			nextEi = outNextEi,
+			forbidLo = outForbLo or pb.thenLo,
+			forbidHi = pb.thenHi,
+		}
+		st.pbDepth += 1
+		local nextPbi = (pb.elseHi == ei) and (pbi + 1) or 1
+		local okE = V15I.bwRecMatch(st, pb.elseHi, ci, budget - 1, nextPbi)
+		st.pbDepth -= 1
+		st.pbAct[jmpIdx] = savedJ
+		if okE then return true end
+		if canMemo then st.fail[mKey] = budget end
 		return false
 	end
 	local ev = evs[ei]
@@ -4855,28 +5506,37 @@ function V15I.bwRecMatch(st, ei, ci, budget)
 		if ev.kind == "st" and ce.kind == "st" then
 			if V15I.bwStoreMatches(ev, ce.ins, ce.pc, code, qK, dest, retSrc, regSingleConst) then
 				matchedPc[ei] = ce.pc
-				if V15I.bwRecMatch(st, ei - 1, ci + 1, budget) then return true end
+				if V15I.bwRecMatch(st, ei - 1, ci + 1, budget, 1) then return true end
 				matchedPc[ei] = nil
 			end
 		elseif ev.kind == "om" and ce.kind == "om" then
 			if (ev.tgt == "*" or ev.tgt == ce.tgt)
 				and V15I.bwOmMatches(ev.omDesc, ce.ins, ce.pc, code, qK, dest, retSrc, regSingleConst) then
 				matchedPc[ei] = ce.pc
-				if V15I.bwRecMatch(st, ei - 1, ci + 1, budget) then return true end
+				if V15I.bwRecMatch(st, ei - 1, ci + 1, budget, 1) then return true end
 				matchedPc[ei] = nil
 			end
 		elseif ev.kind == "br" and ce.kind == "br" then
-			if V15I.callerJumpMatches(ev.op, ev.a, ev.b, ev.auxK, ce.ins, ce.pc, code, qK, dest, retSrc, regSingleConst) then
+			local brOk = V15I.callerJumpMatches(ev.op, ev.a, ev.b, ev.auxK, ce.ins, ce.pc, code, qK, dest, retSrc, regSingleConst)
+				or (ev.isParam and ce.ins.op == OP.JUMP and ev.op ~= OP.JUMP and not ev.isBack)
+			if brOk and V15I.bwJumpTgtOk(ev, ce.pc, st, ei, ci) then
 				matchedPc[ei] = ce.pc
-				if V15I.bwRecMatch(st, ei - 1, ci + 1, budget) then return true end
+				if V15I.bwRecMatch(st, ei - 1, ci + 1, budget, 1) then return true end
 				matchedPc[ei] = nil
 			end
 		end
 	end
-	if ev.opt and budget > 0 then
-		matchedPc[ei] = nil
-		if V15I.bwRecMatch(st, ei - 1, ci, budget - 1) then return true end
+	local canSkip = ev.opt or ev.paramThenOpt
+	if not canSkip and ev.condHead then
+		for k = ei + 1, ev.condHi do
+			if matchedPc[k] ~= nil then canSkip = true; break end
+		end
 	end
+	if canSkip and budget > 0 then
+		matchedPc[ei] = nil
+		if V15I.bwRecMatch(st, ei - 1, ci, budget - 1, 1) then return true end
+	end
+	if canMemo then st.fail[mKey] = budget end
 	return false
 end
 
@@ -4931,14 +5591,109 @@ function V15I.bigWinMatches(bw, code, qK, ppc, dest, retSrc, qLines, regSingleCo
 	end
 	local nC = #revEvs
 	if nC == 0 then return false end
+	local lastJmpCi, hasCallerBr = 0, false
+	for i = nC, 1, -1 do
+		local ce = revEvs[i]
+		if ce.kind == "br" then
+			hasCallerBr = true
+			if lastJmpCi == 0 and ce.ins.op == OP.JUMP then
+				lastJmpCi = i
+			end
+		end
+	end
 	return V15I.bwRecMatch({
-		evs = evs, nEv = nEv, revEvs = revEvs, nC = nC, matchedPc = {},
-		pBlocks = bw.pBlocks, inPb = {}, pbAct = {},
+		evs = evs, nEv = nEv, revEvs = revEvs, nC = nC, lastJmpCi = lastJmpCi, hasCallerBr = hasCallerBr,
+		matchedPc = {}, pBlocks = bw.pBlocks, brTgts = bw.brTgts, pbAct = {}, pbDepth = 0, fail = {},
 		code = code, qK = qK, ppc = ppc, dest = dest, retSrc = retSrc, regSingleConst = regSingleConst,
-	}, nEv, 1, 16)
+	}, nEv, 1, 16, 1)
 end
 
-function V15I.matchBwIx(bwIx, code, qK, ppc, dest, retSrc, qLines, regSingleConst, allowPo, bwState)
+function V15I.matchBwCell(cell, code, qK, ppc, dest, retSrc, qLines, regSingleConst, allowPo, omPop, omPrev)
+	local c1 = cell[1]
+	if c1 and ppc > (c1.cpc or -1)
+		and V15I.bigWinMatches(cell.bw, code, qK, ppc, dest, retSrc, qLines, regSingleConst)
+		and (omPop == nil or V15I.outerMutMatches(c1, omPop, omPrev, code, qK, ppc, dest, retSrc, regSingleConst)) then
+		return c1
+	end
+	if allowPo then
+		local c2 = cell[2]
+		if c2 and ppc > (c2.cpc or -1)
+			and V15I.bigWinMatches(cell.bw, code, qK, ppc, dest, retSrc, qLines, regSingleConst)
+			and (omPop == nil or V15I.outerMutMatches(c2, omPop, omPrev, code, qK, ppc, dest, retSrc, regSingleConst)) then
+			return c2
+		end
+	end
+	return nil
+end
+
+function V15I.matchBwRow(row, code, qK, ppc, dest, retSrc, qLines, regSingleConst, allowPo, omPop, omPrev)
+	if not row then return nil end
+	for _, cell in row do
+		local hit = V15I.matchBwCell(cell, code, qK, ppc, dest, retSrc, qLines, regSingleConst, allowPo, omPop, omPrev)
+		if hit then return hit end
+	end
+	return nil
+end
+
+-- Sound greedy reverse-subsequence precheck for `outerEvs` (required non-`pBlock` `"st"`/`"om"` events):
+-- uses strictly a subset of `bigWinMatches`'s stop conditions so it never false-negatives while rejecting
+-- mismatched outer windows in O(1) across an entire `outerSig` bucket in `bwIx._f` (Opus C40d).
+function V15I.outerEvsMatch(outerEvs, code, qK, ppc, dest, retSrc, regSingleConst)
+	if not outerEvs then return true end
+	local ei = #outerEvs
+	if ei == 0 then return true end
+	local cur, steps = ppc, 0
+	while cur >= 0 and steps < 96 and ei > 0 do
+		local j = code[cur]
+		if j then
+			local op = j.op
+			if op == OP.RETURN or op == OP.NEWCLOSURE or op == OP.DUPCLOSURE then break end
+			if op == OP.CALL and j.a <= dest then break end
+			steps += 1
+			local ev = outerEvs[ei]
+			if op == OP.SETTABLEKS or op == OP.SETGLOBAL or op == OP.SETTABLEN or op == OP.SETTABLE then
+				if ev.kind == "st" and V15I.bwStoreMatches(ev, j, cur, code, qK, dest, retSrc, regSingleConst) then
+					ei -= 1
+				end
+			elseif op == OP.SETUPVAL then
+				if ev.kind == "om" and (ev.tgt == "*" or ev.tgt == ("u:" .. j.b))
+					and V15I.bwOmMatches(ev.omDesc, j, cur, code, qK, dest, retSrc, regSingleConst) then
+					ei -= 1
+				end
+			elseif op == OP.LOADB and (j.c or 0) == 1 then
+			elseif jumpTarget(j) ~= nil then
+			else
+				local wOut = nil
+				for _, w in writesOf(j) do
+					if w == dest then wOut = -1; break end
+					if w < dest then wOut = w; break end
+				end
+				if wOut == -1 then break end
+				if wOut ~= nil and ev.kind == "om" and (ev.tgt == "*" or ev.tgt == ("r:" .. wOut))
+					and V15I.bwOmMatches(ev.omDesc, j, cur, code, qK, dest, retSrc, regSingleConst) then
+					ei -= 1
+				end
+			end
+		end
+		cur -= 1
+	end
+	return ei == 0
+end
+
+function V15I.matchFoldRow(frow, code, qK, ppc, dest, retSrc, qLines, regSingleConst, allowPo, omPop, omPrev)
+	if not frow then return nil end
+	for _, bucket in frow do
+		if ((bucket.minCpc1 ~= nil and ppc > bucket.minCpc1)
+			or (allowPo and bucket.minCpc2 ~= nil and ppc > bucket.minCpc2))
+			and V15I.outerEvsMatch(bucket.outerEvs, code, qK, ppc, dest, retSrc, regSingleConst) then
+			local hit = V15I.matchBwRow(bucket.cells, code, qK, ppc, dest, retSrc, qLines, regSingleConst, allowPo, omPop, omPrev)
+			if hit then return hit end
+		end
+	end
+	return nil
+end
+
+function V15I.matchBwIx(bwIx, code, qK, ppc, dest, retSrc, qLines, regSingleConst, allowPo, bwState, omPop, omPrev)
 	if not bwIx then return nil end
 	if not bwState.done then
 		bwState.done = true
@@ -4947,41 +5702,22 @@ function V15I.matchBwIx(bwIx, code, qK, ppc, dest, retSrc, qLines, regSingleCons
 	local seenK = bwState.k
 	if seenK then
 		for k in seenK do
-			local row = bwIx[k]
-			if row then
-				for _, cell in row do
-					local c1 = cell[1]
-					if c1 and ppc > (c1.cpc or -1)
-						and V15I.bigWinMatches(cell.bw, code, qK, ppc, dest, retSrc, qLines, regSingleConst) then
-						return c1
-					end
-					if allowPo then
-						local c2 = cell[2]
-						if c2 and ppc > (c2.cpc or -1)
-							and V15I.bigWinMatches(cell.bw, code, qK, ppc, dest, retSrc, qLines, regSingleConst) then
-							return c2
-						end
-					end
-				end
-			end
+			local hit = V15I.matchBwRow(bwIx[k], code, qK, ppc, dest, retSrc, qLines, regSingleConst, allowPo, omPop, omPrev)
+			if hit then return hit end
 		end
 	end
-	local starRow = bwIx["*"]
-	if starRow then
-		for _, cell in starRow do
-			local c1 = cell[1]
-			if c1 and ppc > (c1.cpc or -1)
-				and V15I.bigWinMatches(cell.bw, code, qK, ppc, dest, retSrc, qLines, regSingleConst) then
-				return c1
-			end
-			if allowPo then
-				local c2 = cell[2]
-				if c2 and ppc > (c2.cpc or -1)
-					and V15I.bigWinMatches(cell.bw, code, qK, ppc, dest, retSrc, qLines, regSingleConst) then
-					return c2
-				end
+	local hitStar = V15I.matchBwRow(bwIx["*"], code, qK, ppc, dest, retSrc, qLines, regSingleConst, allowPo, omPop, omPrev)
+	if hitStar then return hitStar end
+	local foldIx = bwIx._f
+	if foldIx then
+		if seenK then
+			for k in seenK do
+				local hit = V15I.matchFoldRow(foldIx[k], code, qK, ppc, dest, retSrc, qLines, regSingleConst, allowPo, omPop, omPrev)
+				if hit then return hit end
 			end
 		end
+		local hitFStar = V15I.matchFoldRow(foldIx["*"], code, qK, ppc, dest, retSrc, qLines, regSingleConst, allowPo, omPop, omPrev)
+		if hitFStar then return hitFStar end
 	end
 	return nil
 end
@@ -5072,9 +5808,10 @@ function V15I.callMutMatches(pr, code, qK, ppc, prev, dest, retSrc, regSingleCon
 end
 
 -- Find an unconditional preceding store (`SETTABLEKS`/`SETGLOBAL`/`SETTABLEN`/`SETTABLE`) before
+-- Find the immediately preceding store instruction (`SETTABLEKS`/`SETGLOBAL`/`SETTABLEN`/`SETTABLE`) before
 -- `stopPc` in producer `pr` (stops on any branch/jump-target so branched stores aren't falsely required;
--- closes Opus C39b `OC39b_B5_orr_1l_exactNP_x20` where `t.b=k` precedes `n = q or r`!).
-function V15I.prodPrevStoreBefore(pcode, pr, stopPc, jumpTgts)
+-- records full `(op, key, tbl, val, alt*)` operands to close Astra A6 & `OC40_TW_ps_*`!).
+function V15I.prodPrevStoreBefore(pcode, pr, stopPc, retParamIdx, capMap, capConstByTag, jumpTgts)
 	local cur = stopPc - 1
 	while cur >= 0 do
 		if jumpTgts and jumpTgts[cur] then return nil end
@@ -5082,13 +5819,36 @@ function V15I.prodPrevStoreBefore(pcode, pr, stopPc, jumpTgts)
 		if j then
 			local jop = j.op
 			if jumpTarget(j) ~= nil then return nil end
-			if jop == OP.SETTABLEKS or jop == OP.SETGLOBAL then
-				local pk = pr.k and pr.k[j.aux]
-				return { op = jop, key = pk and pk.value or nil }
-			elseif jop == OP.SETTABLEN then
-				return { op = jop, key = j.c }
-			elseif jop == OP.SETTABLE then
-				return { op = jop, key = nil }
+			if jop == OP.SETTABLEKS or jop == OP.SETGLOBAL or jop == OP.SETTABLEN or jop == OP.SETTABLE then
+				local keyV, tblS, valS = nil, nil, nil
+				local altKey, altTbl, altVal = nil, nil, nil
+				if jop == OP.SETTABLEKS then
+					local pk = pr.k and pr.k[j.aux]
+					keyV = pk and pk.value or nil
+					tblS = V15I.prodRegSrc(pcode, pr.k, cur, j.b, pr.numparams, retParamIdx, capMap, jumpTgts)
+					valS = V15I.prodRegSrc(pcode, pr.k, cur, j.a, pr.numparams, retParamIdx, capMap, jumpTgts)
+				elseif jop == OP.SETGLOBAL then
+					local pk = pr.k and pr.k[j.aux]
+					keyV = pk and pk.value or nil
+					valS = V15I.prodRegSrc(pcode, pr.k, cur, j.a, pr.numparams, retParamIdx, capMap, jumpTgts)
+				elseif jop == OP.SETTABLEN then
+					keyV = j.c
+					tblS = V15I.prodRegSrc(pcode, pr.k, cur, j.b, pr.numparams, retParamIdx, capMap, jumpTgts)
+					valS = V15I.prodRegSrc(pcode, pr.k, cur, j.a, pr.numparams, retParamIdx, capMap, jumpTgts)
+				elseif jop == OP.SETTABLE then
+					keyV = V15I.prodRegSrc(pcode, pr.k, cur, j.c, pr.numparams, retParamIdx, capMap, jumpTgts)
+					tblS = V15I.prodRegSrc(pcode, pr.k, cur, j.b, pr.numparams, retParamIdx, capMap, jumpTgts)
+					valS = V15I.prodRegSrc(pcode, pr.k, cur, j.a, pr.numparams, retParamIdx, capMap, jumpTgts)
+				end
+				if capConstByTag then
+					if type(keyV) == "string" then altKey = capConstByTag[keyV] end
+					if type(tblS) == "string" then altTbl = capConstByTag[tblS] end
+					if type(valS) == "string" then altVal = capConstByTag[valS] end
+				end
+				return {
+					op = jop, key = keyV, tbl = tblS, val = valS,
+					altKey = altKey, altTbl = altTbl, altVal = altVal,
+				}
 			end
 		end
 		cur -= 1
@@ -5096,29 +5856,78 @@ function V15I.prodPrevStoreBefore(pcode, pr, stopPc, jumpTgts)
 	return nil
 end
 
-function V15I.callerHasPrevStore(prevSt, code, qK, startPc, dest)
-	if not prevSt then return true end
+-- Locate the immediately preceding store before `startPc` in caller `code` (stops on any intervening
+-- store, outer-local write `< dest`, non-short-circuit jump, CALL `<= dest`, or closure/RETURN).
+function V15I.callerPrevStore(code, qK, startPc, dest)
 	local cur, steps = startPc - 1, 0
 	while cur >= 0 and steps < 14 do
 		local j = code[cur]
 		if j then
 			local jop = j.op
-			if jop == OP.RETURN or jop == OP.NEWCLOSURE or jop == OP.DUPCLOSURE then return false end
-			if jop == OP.CALL and j.a <= dest then return false end
-			if jop == prevSt.op then
-				if prevSt.key == nil then return true end
+			if jop == OP.RETURN or jop == OP.NEWCLOSURE or jop == OP.DUPCLOSURE then return nil, nil, "" end
+			if jop == OP.CALL and j.a <= dest then return nil, nil, "" end
+			if isStoreBodyOp(jop) then
+				local pk = ""
 				if jop == OP.SETTABLEKS or jop == OP.SETGLOBAL then
 					local ck = qK and qK[j.aux]
-					if ck and ck.value == prevSt.key then return true end
+					pk = tostring(jop) .. ":" .. tostring(ck and ck.value)
 				elseif jop == OP.SETTABLEN then
-					if j.c == prevSt.key then return true end
+					pk = tostring(jop) .. ":" .. tostring(j.c)
+				else
+					pk = tostring(jop) .. ":*"
+				end
+				return j, cur, pk
+			end
+			local jt = jumpTarget(j)
+			if jt ~= nil then
+				if not ((jop == OP.JUMPIF or jop == OP.JUMPIFNOT) and jt == startPc) then
+					return nil, nil, ""
+				end
+			else
+				for _, w in writesOf(j) do
+					if w < dest then return nil, nil, "" end
 				end
 			end
 			steps += 1
 		end
 		cur -= 1
 	end
-	return false
+	return nil, nil, ""
+end
+
+function V15I.callerPrevStoreMatches(prevSt, cj, cpc, code, qK, dest, retSrc, regSingleConst)
+	if not prevSt then return true end
+	if not cj or cj.op ~= prevSt.op then return false end
+	local jop = cj.op
+	if prevSt.key ~= nil and prevSt.key ~= "*" then
+		if jop == OP.SETTABLEKS or jop == OP.SETGLOBAL then
+			local ck = qK and qK[cj.aux]
+			if not (ck and ck.value == prevSt.key) then return false end
+		elseif jop == OP.SETTABLEN then
+			if cj.c ~= prevSt.key then return false end
+		elseif jop == OP.SETTABLE then
+			if not V15I.storeOperandMatches(prevSt.key, prevSt.altKey, cj.c, retSrc, dest, code, qK, cpc, regSingleConst) then
+				return false
+			end
+		end
+	end
+	if prevSt.tbl ~= nil and prevSt.tbl ~= "*" then
+		if not V15I.storeOperandMatches(prevSt.tbl, prevSt.altTbl, cj.b, retSrc, dest, code, qK, cpc, regSingleConst) then
+			return false
+		end
+	end
+	if prevSt.val ~= nil and prevSt.val ~= "*" then
+		if not V15I.storeOperandMatches(prevSt.val, prevSt.altVal, cj.a, retSrc, dest, code, qK, cpc, regSingleConst) then
+			return false
+		end
+	end
+	return true
+end
+
+function V15I.callerHasPrevStore(prevSt, code, qK, startPc, dest, retSrc, regSingleConst)
+	if not prevSt then return true end
+	local cj, cpc = V15I.callerPrevStore(code, qK, startPc, dest)
+	return V15I.callerPrevStoreMatches(prevSt, cj, cpc, code, qK, dest, retSrc, regSingleConst)
 end
 
 -- Check whether caller has a guarding jump matching `gBr` immediately before an `outerLogicMuts` /
@@ -5163,7 +5972,7 @@ function V15I.outerMutMatches(pr, pop, prev, code, qK, ppc, dest, retSrc, regSin
 			local srcOk = (ms.src == "*" or V15I.storeOperandMatches(ms.src, nil, prev.b, retSrc, dest, code, qK, ppc, regSingleConst))
 			if srcOk
 				and V15I.callerHasGuardBr(ms.gBr, code, qK, ppc, dest, retSrc, regSingleConst)
-				and V15I.callerHasPrevStore(ms.prevSt, code, qK, ppc, dest) then
+				and V15I.callerHasPrevStore(ms.prevSt, code, qK, ppc, dest, retSrc, regSingleConst) then
 				return true
 			end
 		end
@@ -5183,7 +5992,7 @@ function V15I.outerMutMatches(pr, pop, prev, code, qK, ppc, dest, retSrc, regSin
 							or V15I.storeOperandMatches(lm.c, nil, prev.c, retSrc, dest, code, qK, ppc, regSingleConst)
 						if cOk
 							and V15I.callerHasGuardBr(lm.gBr, code, qK, ppc, dest, retSrc, regSingleConst)
-							and V15I.callerHasPrevStore(lm.prevSt, code, qK, ppc, dest) then
+							and V15I.callerHasPrevStore(lm.prevSt, code, qK, ppc, dest, retSrc, regSingleConst) then
 							return true
 						end
 					end
@@ -5239,7 +6048,7 @@ end
 
 local function storeDescMatches(sd, pop, prev, code, sizecode, pc, insSize, ppc, qK, dest, retSrc, iln, qLines, forDirectCall, regSingleConst, sx)
 	if not forDirectCall then
-		return V15I.extraOpsMatch(sd.extra, code, sizecode, qK, pc, insSize, dest, retSrc, iln, qLines, false, sx)
+		return V15I.extraOpsMatch(sd.extra, code, sizecode, qK, pc, insSize, dest, retSrc, iln, qLines, false, sx, regSingleConst)
 	end
 	if sd.key ~= nil and sd.key ~= "*" then
 		if pop == OP.SETTABLEKS or pop == OP.SETGLOBAL then
@@ -5266,7 +6075,7 @@ local function storeDescMatches(sd, pop, prev, code, sizecode, pc, insSize, ppc,
 			return false
 		end
 	end
-	if not V15I.extraOpsMatch(sd.extra, code, sizecode, qK, pc, insSize, dest, retSrc, iln, qLines, true, sx) then
+	if not V15I.extraOpsMatch(sd.extra, code, sizecode, qK, pc, insSize, dest, retSrc, iln, qLines, true, sx, regSingleConst) then
 		return false
 	end
 	return true
@@ -5300,7 +6109,7 @@ end
 -- clobbering `dest = 14` in `OC38_VW3_*_wcall_x20`!).
 local function destLifetimeClean(code, ppc, dest, retSrc, qLines, pln, iln)
 	local cur, steps = ppc, 0
-	while cur >= 0 and steps < 8 do
+	while cur >= 0 and steps < 6 do
 		local j = code[cur]
 		if j then
 			if cur < ppc and qLines then
@@ -5456,18 +6265,23 @@ function V15I.matchCellRow(row, allowPo, ppc, pop, prev, code, sizecode, pc, ins
 	for _, cell in row do
 		local cand = cell[1]
 		if cand and ppc > (cand.cpc or -1)
-			and (not cand.bigWin or V15I.bigWinMatches(cand.bigWin, code, qK, ppc, dest, retSrc, qLines, regSingleConst))
 			and (forDirectCall and storeDescMatches(cell.sd, pop, prev, code, sizecode, pc, insSize, ppc, qK, dest, retSrc, iln, qLines, true, regSingleConst, sx)
-				or (not forDirectCall and V15I.extraOpsMatch(cell.sd.extra, code, sizecode, qK, pc, insSize, dest, retSrc, iln, qLines, false, sx))) then
+				or (not forDirectCall and V15I.extraOpsMatch(cell.sd.extra, code, sizecode, qK, pc, insSize, dest, retSrc, iln, qLines, false, sx, regSingleConst))) then
 			return cand
 		end
 		if allowPo then
 			local cand2 = cell[2]
 			if cand2 and ppc > (cand2.cpc or -1)
-				and (not cand2.bigWin or V15I.bigWinMatches(cand2.bigWin, code, qK, ppc, dest, retSrc, qLines, regSingleConst))
 				and (forDirectCall and storeDescMatches(cell.sd, pop, prev, code, sizecode, pc, insSize, ppc, qK, dest, retSrc, iln, qLines, true, regSingleConst, sx)
-					or (not forDirectCall and V15I.extraOpsMatch(cell.sd.extra, code, sizecode, qK, pc, insSize, dest, retSrc, iln, qLines, false, sx))) then
+					or (not forDirectCall and V15I.extraOpsMatch(cell.sd.extra, code, sizecode, qK, pc, insSize, dest, retSrc, iln, qLines, false, sx, regSingleConst))) then
 				return cand2
+			end
+		end
+		if cell.bwIx then
+			if forDirectCall and storeDescMatches(cell.sd, pop, prev, code, sizecode, pc, insSize, ppc, qK, dest, retSrc, iln, qLines, true, regSingleConst, sx)
+				or (not forDirectCall and V15I.extraOpsMatch(cell.sd.extra, code, sizecode, qK, pc, insSize, dest, retSrc, iln, qLines, false, sx, regSingleConst)) then
+				local hit = V15I.matchBwIx(cell.bwIx, code, qK, ppc, dest, retSrc, qLines, regSingleConst, allowPo, {})
+				if hit then return hit end
 			end
 		end
 	end
@@ -5485,7 +6299,7 @@ function V15I.matchStoreSlot(vslot, allowPo, ppc, pop, prev, code, sizecode, pc,
 		local hit = V15I.matchBwIx(vslot.bwIx, code, qK, ppc, dest, retSrc, qLines, regSingleConst, allowPo, bwState)
 		if hit then return hit end
 	end
-	if vslot.byEx and cExOps then
+	if vslot.byEx then
 		local hit = V15I.matchExtraIx(vslot.byEx, cExOps, allowPo, ppc, pop, prev, code, sizecode, pc, insSize, qK, dest, retSrc, iln, qLines, regSingleConst, true, sx)
 		if hit then return hit end
 	end
@@ -5634,8 +6448,21 @@ local function addSmallOpWitness(b, pr, isStore, isRead)
 	end
 end
 
--- O(1) keyed outer-mutation index per `(rtag)` inside `smallLineIx` (prevents O(N^2) on `adv_callMut`
--- and `vdm_qd` when N distinct same-line producers mutate the same outer local `n`!).
+-- O(1) keyed outer-mutation index per `(rtag)` inside `smallLineIx` (prevents O(N^2) on `adv_callMut`,
+-- `vdm_qd`, and Astra `A9 om` when N distinct same-line producers mutate the same outer local `n`!).
+function V15I.prevStIxKey(ps)
+	if not ps then return "" end
+	if ps.op == OP.SETTABLEKS or ps.op == OP.SETGLOBAL or ps.op == OP.SETTABLEN then
+		return tostring(ps.op) .. ":" .. tostring(ps.key)
+	end
+	return tostring(ps.op) .. ":*"
+end
+
+function V15I.prevStSig(ps)
+	if not ps then return "" end
+	return tostring(ps.op) .. ":" .. tostring(ps.key) .. "/" .. tostring(ps.tbl) .. "/" .. tostring(ps.val)
+end
+
 function V15I.addOuterMutIx(omByReg, pr)
 	local poKey = pr.po and 2 or 1
 	for rtag in pr.outerMuts do
@@ -5652,10 +6479,13 @@ function V15I.addOuterMutIx(omByReg, pr)
 				for i = 1, #msrcs do
 					local ms = msrcs[i]
 					local sk = ms.src or "*"
-					local row = ent.moveByS[sk]
-					if not row then row = {}; ent.moveByS[sk] = row end
+					local byP = ent.moveByS[sk]
+					if not byP then byP = {}; ent.moveByS[sk] = byP end
+					local pk = V15I.prevStIxKey(ms.prevSt)
+					local row = byP[pk]
+					if not row then row = {}; byP[pk] = row end
 					local gsig = (ms.gBr and (tostring(ms.gBr.op) .. ":" .. tostring(ms.gBr.a) .. "/" .. tostring(ms.gBr.b) .. "/" .. tostring(ms.gBr.auxK)) or "")
-						.. "|" .. (ms.prevSt and (tostring(ms.prevSt.op) .. ":" .. tostring(ms.prevSt.key)) or "")
+						.. "|" .. V15I.prevStSig(ms.prevSt)
 					local cell = row[gsig]
 					if not cell then cell = { ms = ms }; row[gsig] = cell end
 					addWitnessMinCpc(cell, poKey, pr)
@@ -5680,10 +6510,13 @@ function V15I.addOuterMutIx(omByReg, pr)
 					local byB = byOp[bk]
 					if not byB then byB = {}; byOp[bk] = byB end
 					local ck = lm.c or "*"
-					local row = byB[ck]
-					if not row then row = {}; byB[ck] = row end
+					local byC = byB[ck]
+					if not byC then byC = {}; byB[ck] = byC end
+					local pk = V15I.prevStIxKey(lm.prevSt)
+					local row = byC[pk]
+					if not row then row = {}; byC[pk] = row end
 					local gsig = (lm.gBr and (tostring(lm.gBr.op) .. ":" .. tostring(lm.gBr.a) .. "/" .. tostring(lm.gBr.b) .. "/" .. tostring(lm.gBr.auxK)) or "")
-						.. "|" .. (lm.prevSt and (tostring(lm.prevSt.op) .. ":" .. tostring(lm.prevSt.key)) or "")
+						.. "|" .. V15I.prevStSig(lm.prevSt)
 					local slot = row[gsig]
 					if not slot then slot = { lm = lm }; row[gsig] = slot end
 					addWitnessMinCpc(slot, poKey, pr)
@@ -5804,18 +6637,25 @@ function V15I.matchOuterMutIx(ent, pop, prev, code, qK, ppc, dest, retSrc, qLine
 			local m1, m2, mGt = V15I.callerRegSrc(code, qK, ppc, prev.b, dest)
 			local mP0 = retSrc ~= nil and prev.b == retSrc
 			local mP1 = (prev.b > dest and mGt) or (prev.b < dest and (not regSingleConst or regSingleConst[prev.b] == nil))
+			local psJ, psPc, psKey = V15I.callerPrevStore(code, qK, ppc, dest)
 			for mi = 1, 5 do
 				local sk = mi == 1 and m1 or (mi == 2 and m2 or (mi == 3 and (mP0 and "p0" or nil) or (mi == 4 and (mP1 and "p1" or nil) or "*")))
-				local row = sk and ent.moveByS[sk] or nil
-				if row then
-					for _, cell in row do
-						if V15I.callerHasGuardBr(cell.ms.gBr, code, qK, ppc, dest, retSrc, regSingleConst)
-							and V15I.callerHasPrevStore(cell.ms.prevSt, code, qK, ppc, dest) then
-							local c1 = cell[1]
-							if c1 and ppc > (c1.cpc or -1) then return c1 end
-							if allowPo then
-								local c2 = cell[2]
-								if c2 and ppc > (c2.cpc or -1) then return c2 end
+				local byP = sk and ent.moveByS[sk] or nil
+				if byP then
+					for pi = 1, (psKey ~= "" and 2 or 1) do
+						local pk = pi == 1 and "" or psKey
+						local row = byP[pk]
+						if row then
+							for _, cell in row do
+								if V15I.callerHasGuardBr(cell.ms.gBr, code, qK, ppc, dest, retSrc, regSingleConst)
+									and V15I.callerPrevStoreMatches(cell.ms.prevSt, psJ, psPc, code, qK, dest, retSrc, regSingleConst) then
+									local c1 = cell[1]
+									if c1 and ppc > (c1.cpc or -1) then return c1 end
+									if allowPo then
+										local c2 = cell[2]
+										if c2 and ppc > (c2.cpc or -1) then return c2 end
+									end
+								end
 							end
 						end
 					end
@@ -5840,22 +6680,29 @@ function V15I.matchOuterMutIx(ent, pop, prev, code, qK, ppc, dest, retSrc, qLine
 			local c1v, c2v, cGt = V15I.callerRegSrc(code, qK, ppc, prev.c, dest)
 			local cP0 = retSrc ~= nil and prev.c == retSrc
 			local cP1 = (prev.c > dest and cGt) or (prev.c < dest and (not regSingleConst or regSingleConst[prev.c] == nil))
+			local psJ, psPc, psKey = V15I.callerPrevStore(code, qK, ppc, dest)
 			for bi = 1, 5 do
 				local bk = bi == 1 and b1 or (bi == 2 and b2 or (bi == 3 and (bP0 and "p0" or nil) or (bi == 4 and (bP1 and "p1" or nil) or "*")))
 				local byB = bk and byOp[bk] or nil
 				if byB then
 					for ci = 1, 5 do
 						local ck = ci == 1 and c1v or (ci == 2 and c2v or (ci == 3 and (cP0 and "p0" or nil) or (ci == 4 and (cP1 and "p1" or nil) or "*")))
-						local slotRow = ck and byB[ck] or nil
-						if slotRow then
-							for _, slot in slotRow do
-								if V15I.callerHasGuardBr(slot.lm.gBr, code, qK, ppc, dest, retSrc, regSingleConst)
-									and V15I.callerHasPrevStore(slot.lm.prevSt, code, qK, ppc, dest) then
-									local w1 = slot[1]
-									if w1 and ppc > (w1.cpc or -1) then return w1 end
-									if allowPo then
-										local w2 = slot[2]
-										if w2 and ppc > (w2.cpc or -1) then return w2 end
+						local byC = ck and byB[ck] or nil
+						if byC then
+							for pi = 1, (psKey ~= "" and 2 or 1) do
+								local pk = pi == 1 and "" or psKey
+								local slotRow = byC[pk]
+								if slotRow then
+									for _, slot in slotRow do
+										if V15I.callerHasGuardBr(slot.lm.gBr, code, qK, ppc, dest, retSrc, regSingleConst)
+											and V15I.callerPrevStoreMatches(slot.lm.prevSt, psJ, psPc, code, qK, dest, retSrc, regSingleConst) then
+											local w1 = slot[1]
+											if w1 and ppc > (w1.cpc or -1) then return w1 end
+											if allowPo then
+												local w2 = slot[2]
+												if w2 and ppc > (w2.cpc or -1) then return w2 end
+											end
+										end
 									end
 								end
 							end
@@ -5866,16 +6713,167 @@ function V15I.matchOuterMutIx(ent, pop, prev, code, qK, ppc, dest, retSrc, qLine
 		end
 	end
 	if ent.bwIx then
-		local hit = V15I.matchBwIx(ent.bwIx, code, qK, ppc, dest, retSrc, qLines, regSingleConst, allowPo, {})
-		if hit and V15I.outerMutMatches(hit, pop, prev, code, qK, ppc, dest, retSrc, regSingleConst) then
+		local hit = V15I.matchBwIx(ent.bwIx, code, qK, ppc, dest, retSrc, qLines, regSingleConst, allowPo, {}, pop, prev)
+		if hit then
 			return hit
 		end
 	end
 	return nil
 end
 
--- Lazily build O(1) opcode-keyed witness index for a `smallByLine[pln]` list with `#list > 4`
--- (closes `mlp_quad`, `extra_qd2`, `adv_bigWin`, `adv_callMut`, and `vdm_qd` in strict O(1)!).
+-- Extract O(1) lookup key for a caller jump instruction in `msByOp` (Sonnet D2/E2: prevents O(N^2)
+-- on N distinct `k(r == <i>)` or `if z == <i> then k(r == v) end` producers on one line!).
+function V15I.callerJumpAuxKey(cj, qK)
+	if not cj then return nil end
+	local cop = cj.op
+	if cop == OP.JUMPXEQKN or cop == OP.JUMPXEQKS then
+		local idxK = bit32.band(cj.aux or 0, 0xFFFFFF)
+		local ck = qK and qK[idxK]
+		local neg = bit32.band(cj.aux or 0, 0x80000000) ~= 0
+		return (neg and "!" or "") .. tostring(ck and ck.value)
+	elseif cop == OP.JUMPXEQKB then
+		local bv = bit32.band(cj.aux or 0, 1)
+		local neg = bit32.band(cj.aux or 0, 0x80000000) ~= 0
+		return (neg and "!" or "") .. tostring(bv)
+	elseif cop == OP.JUMPXEQKNIL then
+		local neg = bit32.band(cj.aux or 0, 0x80000000) ~= 0
+		return neg and "!nil" or "nil"
+	end
+	return nil
+end
+
+function V15I.callerGuardKey(code, qK, startPc)
+	local cur, steps = startPc - 1, 0
+	while cur >= 0 and steps < 5 do
+		local j = code[cur]
+		if j then
+			local jop = j.op
+			if jumpTarget(j) ~= nil then
+				local ak = V15I.callerJumpAuxKey(j, qK)
+				return ak ~= nil and (tostring(jop) .. ":" .. ak) or tostring(jop)
+			end
+			if jop ~= OP.MOVE and jop ~= OP.GETUPVAL and jop ~= OP.LOADN and jop ~= OP.LOADK and jop ~= OP.LOADB and jop ~= OP.LOADNIL then
+				return ""
+			end
+			steps += 1
+		end
+		cur -= 1
+	end
+	return ""
+end
+
+function V15I.addMsEndIx(msByOp, m, poKey, pr)
+	local byC = msByOp[m.op]
+	if not byC then byC = {}; msByOp[m.op] = byC end
+	local ck = "*"
+	if m.isCmpJump then
+		if m.auxK ~= nil then ck = tostring(m.op) .. ":" .. m.auxK end
+	elseif m.cmpOp ~= nil then
+		if m.cmpAuxK ~= nil then
+			ck = tostring(m.cmpOp) .. ":" .. m.cmpAuxK
+		elseif not ((m.cmpOp == OP.JUMPIFEQ or m.cmpOp == OP.JUMPIFNOTEQ)
+			and (m.cmpA == "p0" or m.cmpA == "p1" or m.cmpB == "p0" or m.cmpB == "p1")) then
+			ck = tostring(m.cmpOp)
+		end
+	else
+		ck = ""
+	end
+	local byG = byC[ck]
+	if not byG then byG = {}; byC[ck] = byG end
+	local gk = ""
+	if m.gBr then
+		local gop = m.gBr.op
+		if m.gBr.auxK ~= nil then
+			gk = tostring(gop) .. ":" .. m.gBr.auxK
+		elseif (gop == OP.JUMPIFEQ or gop == OP.JUMPIFNOTEQ)
+			and (m.gBr.a == "p0" or m.gBr.a == "p1" or m.gBr.b == "p0" or m.gBr.b == "p1") then
+			gk = "*"
+		else
+			gk = tostring(gop)
+		end
+	end
+	local row = byG[gk]
+	if not row then row = {}; byG[gk] = row end
+	local sig = (m.isCmpJump and (tostring(m.a) .. "/" .. tostring(m.b) .. "/" .. tostring(m.auxK))
+		or (tostring(m.b) .. "/" .. tostring(m.c) .. "|" .. tostring(m.cmpOp) .. ":" .. tostring(m.cmpA) .. "/" .. tostring(m.cmpB) .. "/" .. tostring(m.cmpAuxK)))
+		.. (m.gBr and ("@" .. tostring(m.gBr.op) .. ":" .. tostring(m.gBr.a) .. "/" .. tostring(m.gBr.b) .. "/" .. tostring(m.gBr.auxK)) or "")
+	local cell = row[sig]
+	if not cell then cell = { m = m }; row[sig] = cell end
+	addWitnessMinCpc(cell, poKey, pr)
+end
+
+function V15I.matchMsEndIx(msByOp, pop, prev, code, qK, pc, ppc, dest, retSrc, regSingleConst, allowPo)
+	local byC = msByOp and msByOp[pop]
+	if not byC then return nil end
+	local cks, nCk = {}, 0
+	local gks, nGk = {}, 0
+	if pop == OP.LOADB then
+		local p2 = ppc - 1
+		while p2 >= 0 and not code[p2] do p2 -= 1 end
+		if not (p2 >= 0 and code[p2].op == OP.LOADB and code[p2].a == prev.a and (code[p2].c or 0) == 1) then
+			return nil
+		end
+		local p3 = p2 - 1
+		while p3 >= 0 and not code[p3] do p3 -= 1 end
+		local cj = p3 >= 0 and code[p3] or nil
+		if cj and jumpTarget(cj) ~= nil then
+			local ak = V15I.callerJumpAuxKey(cj, qK)
+			if ak ~= nil then nCk += 1; cks[nCk] = tostring(cj.op) .. ":" .. ak end
+			nCk += 1; cks[nCk] = tostring(cj.op)
+			local gk = V15I.callerGuardKey(code, qK, p3)
+			if gk ~= "" then nGk += 1; gks[nGk] = gk end
+			nGk += 1; gks[nGk] = "*"
+			nGk += 1; gks[nGk] = ""
+		else
+			nGk += 1; gks[nGk] = ""
+		end
+		nCk += 1; cks[nCk] = "*"
+		nCk += 1; cks[nCk] = ""
+	elseif pop == OP.LOADNIL then
+		local p2 = ppc - 1
+		while p2 >= 0 and not code[p2] do p2 -= 1 end
+		local cj = p2 >= 0 and code[p2] or nil
+		if cj and jumpTarget(cj) ~= nil then
+			local ak = V15I.callerJumpAuxKey(cj, qK)
+			if ak ~= nil then nCk += 1; cks[nCk] = tostring(cj.op) .. ":" .. ak end
+			nCk += 1; cks[nCk] = tostring(cj.op)
+		end
+		nCk += 1; cks[nCk] = "*"
+		nCk += 1; cks[nCk] = ""
+		nGk = 1; gks[1] = ""
+	else
+		local ak = V15I.callerJumpAuxKey(prev, qK)
+		if ak ~= nil then nCk += 1; cks[nCk] = tostring(pop) .. ":" .. ak end
+		nCk += 1; cks[nCk] = "*"
+		nGk = 1; gks[1] = ""
+	end
+	for ci = 1, nCk do
+		local byG = byC[cks[ci]]
+		if byG then
+			for gi = 1, nGk do
+				local row = byG[gks[gi]]
+				if row then
+					for _, cell in row do
+						local c1 = cell[1]
+						if c1 and ppc > (c1.cpc or -1) and V15I.msEndMatches(c1, pop, prev, code, qK, pc, ppc, dest, retSrc, regSingleConst) then
+							return c1
+						end
+						if allowPo then
+							local c2 = cell[2]
+							if c2 and ppc > (c2.cpc or -1) and V15I.msEndMatches(c2, pop, prev, code, qK, pc, ppc, dest, retSrc, regSingleConst) then
+								return c2
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+-- Lazily build keyed witness index for a `smallByLine[pln]` list with `#list > 4`
+-- (buckets `mlp_quad`, `extra_qd2`, `adv_bigWin`, `adv_callMut`, `vdm_qd`, and Sonnet D1/D2 by discriminating tokens).
 local function getSmallLineIdx(lprod, pln, list)
 	local cache = lprod.smallLineIx
 	if not cache then cache = {}; lprod.smallLineIx = cache end
@@ -5891,15 +6889,7 @@ local function getSmallLineIdx(lprod, pln, list)
 			msByOp = msByOp or {}
 			local poKey = pr.po and 2 or 1
 			for i = 1, #pr.msEnds do
-				local m = pr.msEnds[i]
-				local row = msByOp[m.op]
-				if not row then row = {}; msByOp[m.op] = row end
-				local sig = (m.isCmpJump and (tostring(m.a) .. "/" .. tostring(m.b) .. "/" .. tostring(m.auxK))
-					or (tostring(m.b) .. "/" .. tostring(m.c) .. "|" .. tostring(m.cmpOp) .. ":" .. tostring(m.cmpA) .. "/" .. tostring(m.cmpB) .. "/" .. tostring(m.cmpAuxK)))
-					.. (m.gBr and ("@" .. tostring(m.gBr.op) .. ":" .. tostring(m.gBr.a) .. "/" .. tostring(m.gBr.b)) or "")
-				local cell = row[sig]
-				if not cell then cell = { m = m }; row[sig] = cell end
-				addWitnessMinCpc(cell, poKey, pr)
+				V15I.addMsEndIx(msByOp, pr.msEnds[i], poKey, pr)
 			end
 		end
 		local bo = pr.bodyOps
@@ -5933,14 +6923,15 @@ local function sortBigByNeedCpc(a, b)
 	return (a.cpc or -1) < (b.cpc or -1)
 end
 
--- Lazily build opcode-keyed buckets for a `bigByLine[pln]` list with `#list > 4` (for store ops,
--- bucket ONLY producers where `op` is in `pr.lastOps`; sort each bucket by ascending `(nbody//2, cpc)`).
+-- Lazily build opcode-keyed (and store-key-keyed, Astra A9 `big`) buckets for a `bigByLine[pln]`
+-- list with `#list > 4` (for store ops, bucket ONLY producers where `op` is in `pr.lastOps`; sort
+-- each bucket by ascending `(nbody//2, cpc)`).
 local function getBigLineIdx(lprod, pln, list)
 	local cache = lprod.bigLineIx
 	if not cache then cache = {}; lprod.bigLineIx = cache end
 	local ix = cache[pln]
 	if ix then return ix end
-	local byOp, wild = {}, nil
+	local byOp, byStKey, wild = {}, nil, nil
 	for _, pr in list do
 		local bo = pr.bodyOps
 		if not bo then
@@ -5948,8 +6939,32 @@ local function getBigLineIdx(lprod, pln, list)
 			wild[#wild + 1] = pr
 		else
 			for op in bo do
-				if isStoreBodyOp(op) and pr.lastOps and not pr.lastOps[op] then
+				local isSt = isStoreBodyOp(op)
+				if isSt and pr.lastOps and not pr.lastOps[op] then
 					continue
+				end
+				if isSt and (op == OP.SETTABLEKS or op == OP.SETGLOBAL or op == OP.SETTABLEN) then
+					byStKey = byStKey or {}
+					local km = byStKey[op]
+					if not km then km = {}; byStKey[op] = km end
+					local sds = pr.lastStores and pr.lastStores[op]
+					if sds then
+						local seenK = nil
+						for i = 1, #sds do
+							local sk = sds[i].key ~= nil and sds[i].key or "*"
+							if not (seenK and seenK[sk]) then
+								seenK = seenK or {}
+								seenK[sk] = true
+								local kl = km[sk]
+								if not kl then kl = {}; km[sk] = kl end
+								kl[#kl + 1] = pr
+							end
+						end
+					else
+						local kl = km["*"]
+						if not kl then kl = {}; km["*"] = kl end
+						kl[#kl + 1] = pr
+					end
 				end
 				local lst = byOp[op]
 				if not lst then lst = {}; byOp[op] = lst end
@@ -5960,12 +6975,19 @@ local function getBigLineIdx(lprod, pln, list)
 	for _, lst in byOp do
 		if #lst > 1 then table.sort(lst, sortBigByNeedCpc) end
 	end
-	ix = { byOp = byOp, wild = wild }
+	if byStKey then
+		for _, km in byStKey do
+			for _, kl in km do
+				if #kl > 1 then table.sort(kl, sortBigByNeedCpc) end
+			end
+		end
+	end
+	ix = { byOp = byOp, byStKey = byStKey, wild = wild }
 	cache[pln] = ix
 	return ix
 end
 
--- O(1) exact witness lookup on `smallLineIdx` for `(pop, ins, prev, ppc, forDirectCall)`.
+-- Keyed witness lookup on `smallLineIdx` for `(pop, ins, prev, ppc, forDirectCall)`.
 local function matchSmallLineIdx(ix, code, qK, sizecode, pc, ppc, ins, prev, pop, isReadOp, isStoreOp, pln, iln, qLines, dest, retSrc, srcKind, forDirectCall, regSingleConst, sx)
 	local b = ix.byOp[pop]
 	local allowPo = (ins.op ~= OP.GETUPVAL)
@@ -5985,10 +7007,8 @@ local function matchSmallLineIdx(ix, code, qK, sizecode, pc, ppc, ins, prev, pop
 				end
 				if b.wEx then
 					local cExOps = V15I.callerExtraOps(code, sizecode, qK, pc, ins.size, dest, retSrc)
-					if cExOps then
-						local hit = V15I.matchExtraIx(b.wEx, cExOps, allowPo, ppc, pop, prev, code, sizecode, pc, ins.size, qK, dest, retSrc, iln, qLines, regSingleConst, false, sx)
-						if hit then return hit end
-					end
+					local hit = V15I.matchExtraIx(b.wEx, cExOps, allowPo, ppc, pop, prev, code, sizecode, pc, ins.size, qK, dest, retSrc, iln, qLines, regSingleConst, false, sx)
+					if hit then return hit end
 				end
 			else
 				local hit = matchStoreWitness(b.st, pop, prev, code, sizecode, pc, ins.size, ppc, qK, dest, retSrc, iln, qLines, regSingleConst, allowPo, sx)
@@ -6068,16 +7088,41 @@ local function matchLocalProdAt(lprod, list, isBig, code, qK, sizecode, pc, ppc,
 			return matchSmallLineIdx(ix, code, qK, sizecode, pc, ppc, ins, prev, pop, isReadOp, isStoreOp, pln, iln, qLines, dest, retSrc, srcKind, forDirectCall, regSingleConst, sx)
 		else
 			local ix = getBigLineIdx(lprod, pln, list)
-			local bl = ix.byOp[pop]
-			if bl then
-				for _, pr in bl do
-					if ppc > (pr.cpc or -1)
-						and not (pr.po and ins.op == OP.GETUPVAL)
-						and (not isStoreOp or prodAllowsStore(pr, pop, prev, code, sizecode, pc, ins.size, ppc, qK, dest, retSrc, iln, qLines, forDirectCall, regSingleConst, sx))
-						and (not isReadOp or isCorroboratedBodyRead(code, pc, ppc, ins, pln, iln, pr, qLines, dest, srcKind))
-						and (not (pr.bodyOps and pr.nbody)
-							or bigBodyRunLen(code, ppc, pr, bigRunMemo, sizecode) >= (pr.nbody // 2)) then
-						return pr
+			local km = forDirectCall and isStoreOp and ix.byStKey and ix.byStKey[pop] or nil
+			if km then
+				local ck = nil
+				if pop == OP.SETTABLEKS or pop == OP.SETGLOBAL then
+					local kv = qK and qK[prev.aux]
+					ck = kv and kv.value
+				elseif pop == OP.SETTABLEN then
+					ck = prev.c
+				end
+				for ki = 1, 2 do
+					local bl = ki == 1 and (ck ~= nil and km[ck] or nil) or km["*"]
+					if bl then
+						for _, pr in bl do
+							if ppc > (pr.cpc or -1)
+								and not (pr.po and ins.op == OP.GETUPVAL)
+								and prodAllowsStore(pr, pop, prev, code, sizecode, pc, ins.size, ppc, qK, dest, retSrc, iln, qLines, true, regSingleConst, sx)
+								and (not (pr.bodyOps and pr.nbody)
+									or bigBodyRunLen(code, ppc, pr, bigRunMemo, sizecode) >= (pr.nbody // 2)) then
+								return pr
+							end
+						end
+					end
+				end
+			else
+				local bl = ix.byOp[pop]
+				if bl then
+					for _, pr in bl do
+						if ppc > (pr.cpc or -1)
+							and not (pr.po and ins.op == OP.GETUPVAL)
+							and (not isStoreOp or prodAllowsStore(pr, pop, prev, code, sizecode, pc, ins.size, ppc, qK, dest, retSrc, iln, qLines, forDirectCall, regSingleConst, sx))
+							and (not isReadOp or isCorroboratedBodyRead(code, pc, ppc, ins, pln, iln, pr, qLines, dest, srcKind))
+							and (not (pr.bodyOps and pr.nbody)
+								or bigBodyRunLen(code, ppc, pr, bigRunMemo, sizecode) >= (pr.nbody // 2)) then
+							return pr
+						end
 					end
 				end
 			end
@@ -6122,21 +7167,7 @@ function V15I.matchSpecialAt(lprod, list, pln, code, qK, pc, ppc, ins, prev, pop
 			if not ent then return nil end
 			return V15I.matchOuterMutIx(ent, pop, prev, code, qK, ppc, dest, retSrc, qLines, regSingleConst, allowPo)
 		else
-			local row = ix.msByOp and ix.msByOp[pop]
-			if not row then return nil end
-			for _, cell in row do
-				local c1 = cell[1]
-				if c1 and ppc > (c1.cpc or -1) and V15I.msEndMatches(c1, pop, prev, code, qK, pc, ppc, dest, retSrc, regSingleConst) then
-					return c1
-				end
-				if allowPo then
-					local c2 = cell[2]
-					if c2 and ppc > (c2.cpc or -1) and V15I.msEndMatches(c2, pop, prev, code, qK, pc, ppc, dest, retSrc, regSingleConst) then
-						return c2
-					end
-				end
-			end
-			return nil
+			return V15I.matchMsEndIx(ix.msByOp, pop, prev, code, qK, pc, ppc, dest, retSrc, regSingleConst, allowPo)
 		end
 	end
 	for i = 1, #list do
@@ -6296,14 +7327,14 @@ local function isElevatedRetWrite(code, qK, sizecode, pc, qLines, lprod, bigRunM
 	if writesArg1 then
 		local nln = qLines and qLines[pc + ins.size] or nil
 		local b32Ok = false
-		if hitSp and (ins.op == OP.MOVE or ins.op == OP.GETUPVAL) then
+		if (hitSp or sibOk) and (ins.op == OP.MOVE or ins.op == OP.GETUPVAL) then
 			if nln ~= nil and iln ~= nil and nln ~= iln then
 				b32Ok = true
 			elseif pop ~= OP.CALL then
 				if sx == nil then sx = getScanIdx(code, sizecode) end
 				local e = firstGe(sx.rw[dest], pc + ins.size)
 				local b = firstGe(sx.bar, pc + ins.size)
-				local isOuterMutPrev = (prev.a < dest and hitSp.outerMuts ~= nil and hitSp.outerMuts["r:" .. prev.a] == true)
+				local isOuterMutPrev = (hitSp ~= nil and prev.a < dest and hitSp.outerMuts ~= nil and hitSp.outerMuts["r:" .. prev.a] == true)
 				if e ~= nil and (b == nil or e < b) then
 					local sj = code[e]
 					if sj.op == OP.CALL and sj.a == dest then
@@ -6336,7 +7367,16 @@ local function isElevatedRetWrite(code, qK, sizecode, pc, qLines, lprod, bigRunM
 	if not destLifetimeClean(code, ppc, dest, retSrc, qLines, pln, iln) then
 		return false, nil, false, nil, false
 	end
-	return pop, hitSp, sibOk, pln, sibIsGu
+	local sibKey = nil
+	if sibIsGu and isStoreOp then
+		if pop == OP.SETTABLEKS or pop == OP.SETGLOBAL then
+			local ck = qK and qK[prev.aux]
+			sibKey = ck and ck.value or nil
+		elseif pop == OP.SETTABLEN then
+			sibKey = prev.c
+		end
+	end
+	return pop, hitSp, sibOk, pln, sibIsGu, sibKey
 end
 
 -- Find an enclosing conditional guard jump (`if cond then <stmt> end`) jumping past `endPc`
@@ -6479,7 +7519,7 @@ function V15I.recordProdStore(pcode, pr, stInsn, retParamIdx, capMap, capConstBy
 						local pPrev = jbrPc - 1
 						while pPrev >= 0 and not pcode[pPrev] do pPrev -= 1 end
 						local fromCall = (pPrev >= 0 and pcode[pPrev].op == OP.CALL and pcode[pPrev].a == jbr.a)
-						local prevSt = V15I.prodPrevStoreBefore(pcode, pr, jbrPc, jumpTgts)
+						local prevSt = V15I.prodPrevStoreBefore(pcode, pr, jbrPc, retParamIdx, capMap, capConstByTag, jumpTgts)
 						if not fromCall then
 							local lop = (jbr.op == OP.JUMPIF) and OP.OR or OP.AND
 							local lb = V15I.prodRegSrc(pcode, pr.k, jbrPc, jbr.a, pr.numparams, retParamIdx, capMap, jumpTgts)
@@ -6497,7 +7537,7 @@ function V15I.recordProdStore(pcode, pr, stInsn, retParamIdx, capMap, capConstBy
 						msL[#msL + 1] = { src = lc2, gBr = nil, prevSt = prevSt }
 					else
 						local lc = V15I.prodRegSrc(pcode, pr.k, stInsn.pc, stInsn.a, pr.numparams, retParamIdx, capMap, nil)
-						local prevSt = V15I.prodPrevStoreBefore(pcode, pr, stInsn.pc, jumpTgts)
+						local prevSt = V15I.prodPrevStoreBefore(pcode, pr, stInsn.pc, retParamIdx, capMap, capConstByTag, jumpTgts)
 						state.outerMoveMuts = state.outerMoveMuts or {}
 						local msL = state.outerMoveMuts[keyV]
 						if not msL then msL = {}; state.outerMoveMuts[keyV] = msL end
@@ -6514,19 +7554,49 @@ function V15I.recordProdStore(pcode, pr, stInsn, retParamIdx, capMap, capConstBy
 		state.lastStores = state.lastStores or {}
 		local lst = state.lastStores[bop]
 		if not lst then lst = {}; state.lastStores[bop] = lst end
-		local dup = false
-		for j = 1, #lst do
-			local e = lst[j]
-			if e.key == keyV and e.tbl == tblS and e.val == valS and e.sig == sig then
-				dup = true; break
-			end
-		end
-		if not dup then
+		state.lastStoreSeen = state.lastStoreSeen or {}
+		local seenOp = state.lastStoreSeen[bop]
+		if not seenOp then seenOp = {}; state.lastStoreSeen[bop] = seenOp end
+		local dk = type(keyV) .. ":" .. tostring(keyV) .. "\0" .. type(tblS) .. ":" .. tostring(tblS)
+			.. "\0" .. type(valS) .. ":" .. tostring(valS) .. "\0" .. tostring(sig)
+		if not seenOp[dk] then
+			seenOp[dk] = true
 			lst[#lst + 1] = {
 				key = keyV, tbl = tblS, val = valS,
 				altKey = altKey, altTbl = altTbl, altVal = altVal,
 				extra = extra, sig = sig,
 			}
+		end
+		-- Sonnet Issue A: when `SETTABLE` indexes by a non-returned param (`keyV == "p1"`) OR an unrolled
+		-- `FORNLOOP` index (`keyV == "*"` when the producer has a non-returned param), O2 lowers `x[i] = v`
+		-- to `SETTABLEN` (or `SETTABLEKS` for `"p1"` string keys) -> record lowered store descriptors
+		-- preserving exact `tbl`/`val` constraints (wildcarding only the lowered constant key!).
+		local hasNonRetP = (pr.numparams > 1) or (pr.numparams >= 1 and retParamIdx == nil)
+		if bop == OP.SETTABLE and (keyV == "p1" or (keyV == "*" and hasNonRetP)) then
+			local lops = keyV == "p1" and { OP.SETTABLEN, OP.SETTABLEKS } or { OP.SETTABLEN }
+			for _, lop in lops do
+				state.lastOps[lop] = true
+				if retParamIdx ~= nil and stInsn.a == retParamIdx then
+					state.lastStoreParam = state.lastStoreParam or {}
+					state.lastStoreParam[lop] = true
+				else
+					state.lastStoreNonParam = state.lastStoreNonParam or {}
+					state.lastStoreNonParam[lop] = true
+				end
+				local llst = state.lastStores[lop]
+				if not llst then llst = {}; state.lastStores[lop] = llst end
+				local lseen = state.lastStoreSeen[lop]
+				if not lseen then lseen = {}; state.lastStoreSeen[lop] = lseen end
+				local ldk = "*\0" .. type(tblS) .. ":" .. tostring(tblS) .. "\0" .. type(valS) .. ":" .. tostring(valS) .. "\0" .. tostring(sig)
+				if not lseen[ldk] then
+					lseen[ldk] = true
+					llst[#llst + 1] = {
+						key = "*", tbl = tblS, val = valS,
+						altKey = nil, altTbl = altTbl, altVal = altVal,
+						extra = extra, sig = sig,
+					}
+				end
+			end
 		end
 	end
 end
@@ -6705,10 +7775,46 @@ local function getLocalInlinedProducers(idx, p)
 		local bigWin = nil
 		local isBig = pr.sizecode > 32
 		if wantBigWin and hasBranch and not hasCall then
-			bigWin = V15I.buildBigWin(pcode, pr, nil, capMap, capConstByTag, jumpTgts, lineSet)
+			-- Resolve `bwRetParamIdx` BEFORE `buildBigWin` (closes Astra A5: returned param `y` -> `"p0"`,
+			-- never `"p1"`, so `if y` is not foldable to false and `t.a = y` / `if y` require exact `retSrc`!).
+			local bwRetParamIdx = nil
+			for pEnd = pr.sizecode - 1, 0, -1 do
+				local ji = pcode[pEnd]
+				if ji and ji.op == OP.RETURN and ji.b ~= 1 then
+					local retLo = ji.a
+					local retHi = ji.b == 0 and 255 or (ji.a + ji.b - 2)
+					bwRetParamIdx = retLo < pr.numparams and retLo or nil
+					local q = pEnd - 1
+					while q >= 0 and not pcode[q] do q -= 1 end
+					local prev = q >= 0 and pcode[q] or nil
+					while prev and isPureRetLoadOp(prev.op) do
+						local bwr = writesOf(prev)
+						local allRet, hitsLo = #bwr > 0, false
+						for _, w in bwr do
+							if w < retLo or w > retHi then allRet = false; break end
+							if w == retLo then hitsLo = true end
+						end
+						if not allRet then break end
+						if hitsLo then
+							if prev.op == OP.MOVE and prev.b < pr.numparams then
+								bwRetParamIdx = prev.b
+							elseif prev.op == OP.GETUPVAL then
+								bwRetParamIdx = nil
+							end
+						end
+						local q2 = prev.pc - 1
+						while q2 >= 0 and not pcode[q2] do q2 -= 1 end
+						if q2 < 0 or jumpTarget(pcode[q2]) ~= nil then break end
+						prev = pcode[q2]
+					end
+					break
+				end
+			end
+			bigWin = V15I.buildBigWin(pcode, pr, bwRetParamIdx, capMap, capConstByTag, jumpTgts, lineSet)
 			if bigWin then isBig = false end
 		end
 		local stState = {}
+		local hasNonRetParam = (pr.numparams > 1) or (pr.numparams == 1 and not retParam)
 		local pc2, nbody, prevInsn = 0, 0, nil
 		while pc2 < pr.sizecode do
 			local i2 = pcode[pc2]
@@ -6716,6 +7822,15 @@ local function getLocalInlinedProducers(idx, p)
 				local op2 = i2.op
 				bodyOps = bodyOps or {}
 				bodyOps[op2] = true
+				if hasNonRetParam then
+					local lops = V15I.LOWER_OPS[op2]
+					if lops then
+						for li = 1, #lops do bodyOps[lops[li]] = true end
+					elseif op2 == OP.SETTABLE then
+						bodyOps[OP.SETTABLEN] = true
+						bodyOps[OP.SETTABLEKS] = true
+					end
+				end
 				if op2 == OP.RETURN then
 					if i2.b ~= 1 and prevInsn then
 						local retLo = i2.a
@@ -6782,17 +7897,40 @@ local function getLocalInlinedProducers(idx, p)
 							end
 						end
 						if bodyEnd then
-							-- Collect non-trivial extra-return core ops in `(retLoPc, pc2)` (G2 + LB_MLT per-op line).
+							-- Collect non-trivial extra-return core ops in `(retLoPc, pc2)` (G2 + LB_MLT per-op line + C40 A1):
+							-- track non-returned parameter (`p1`) dependency via `p1Regs` so O2-specialized/eliminated
+							-- extra returns (`not z`, `z+1`, `z==m`, `m+z`, `z and 1`, ...) match without weakening
+							-- non-`p1` extra-return controls (`OC32_RW_MX*` stay 0!).
 							local extra, sig = nil, nil
 							if (i2.b >= 3 or i2.b == 0) and retLoPc ~= nil then
+								local p1Regs = nil
+								if pr.numparams > 1 or (pr.numparams == 1 and retParamIdx == nil) then
+									p1Regs = {}
+									for r = 0, pr.numparams - 1 do
+										if r ~= retParamIdx then p1Regs[r] = true end
+									end
+								end
 								local epc = retLoPc + pcode[retLoPc].size
 								while epc < pc2 do
 									local ei = pcode[epc]
 									if ei then
+										local rds, wrs = readsWrites(ei)
+										local usesP1 = false
+										if p1Regs then
+											for _, rr in rds do
+												if p1Regs[rr] then usesP1 = true; break end
+											end
+										end
 										if isExtraCoreOp(ei) then
 											local eop = ei.op
 											local ekey, esrc, isCmp = nil, nil, nil
-											if eop == OP.GETTABLEKS or eop == OP.GETGLOBAL then
+											local cmpA, cmpB, cmpAuxK = nil, nil, nil
+											if eop == OP.LOADB and (ei.c or 0) == 1 and extra then
+												local prevE = extra[#extra]
+												if prevE and prevE.isCmp and prevE.isP1 then
+													usesP1 = true
+												end
+											elseif eop == OP.GETTABLEKS or eop == OP.GETGLOBAL then
 												local pk = pr.k and pr.k[ei.aux]
 												ekey = pk and pk.value or nil
 											elseif eop == OP.NOT or eop == OP.MINUS or eop == OP.LENGTH
@@ -6801,10 +7939,22 @@ local function getLocalInlinedProducers(idx, p)
 												if rs == "p0" or string.sub(rs, 1, 2) == "r:" then esrc = rs end
 											elseif jumpTarget(ei) ~= nil then
 												isCmp = true
+												if usesP1 then
+													local _, ca, cb, cak = V15I.prodJumpDesc(pcode, pr, epc, ei, retParamIdx, capMap, jumpTgts)
+													cmpA, cmpB, cmpAuxK = ca, cb, cak
+												end
 											end
 											local eln = pr.lines and pr.lines[epc] or nil
 											extra = extra or {}
-											extra[#extra + 1] = { op = eop, key = ekey, src = esrc, isCmp = isCmp, ln = eln }
+											extra[#extra + 1] = {
+												op = eop, key = ekey, src = esrc, isCmp = isCmp, ln = eln,
+												isP1 = usesP1 or nil, cmpA = cmpA, cmpB = cmpB, cmpAuxK = cmpAuxK,
+											}
+										end
+										if p1Regs then
+											for _, ww in wrs do
+												p1Regs[ww] = usesP1 or nil
+											end
 										end
 										epc += ei.size
 									else
@@ -6814,7 +7964,11 @@ local function getLocalInlinedProducers(idx, p)
 								if extra then
 									local parts = { "E:" }
 									for j = 1, #extra do
-										parts[#parts + 1] = tostring(extra[j].op) .. "=" .. tostring(extra[j].key) .. "/" .. tostring(extra[j].src) .. "@" .. tostring(extra[j].ln) .. ","
+										local exj = extra[j]
+										parts[#parts + 1] = tostring(exj.op) .. (exj.isP1 and "?" or "")
+											.. "=" .. tostring(exj.key) .. "/" .. tostring(exj.src)
+											.. "/" .. tostring(exj.cmpA) .. "/" .. tostring(exj.cmpB) .. "/" .. tostring(exj.cmpAuxK)
+											.. "@" .. tostring(exj.ln) .. ","
 									end
 									sig = table.concat(parts)
 								end
@@ -6862,22 +8016,27 @@ local function getLocalInlinedProducers(idx, p)
 								end
 							end
 							V15I.recordProdStore(pcode, pr, bodyEnd, retParamIdx, capMap, capConstByTag, jumpTgts, extra, sig, stState)
-							-- Bucket 2b (`GX249_0053`/`0103`): ONLY when `pr.numparams > 1` (a non-returned
-							-- param `a` can be constant-folded by O2, eliminating dead `k(a + 1)` or
-							-- `if a == nil then r += m2 end`), also record the prior store(s)!
-							-- Never fire on `numparams == 1` (`k(k())`, `k(m + 1)` — closes Opus C39 F3!).
+							-- Bucket 2b (`GX249_0053`/`0103` + Sonnet Issue B): when the producer has a
+							-- non-returned param (`z`, i.e. `pr.numparams > 1` or `retParamIdx == nil and pr.numparams >= 1`),
+							-- constant-folding `z` can eliminate a trailing dead op (`k(a + 1)`) or fold away
+							-- the branch holding the last store (`if on then state.mode="on" else state.mode="off" end return handler`,
+							-- `state.ready=true; if verbose then state.log={} end return handler`), so record prior stores too!
+							-- Never fire when the ONLY param is the returned param (`numparams == 1 and retParamIdx ~= nil`, Opus C39 F3!).
+							local joinPc = retLoPc or pc2
+							local hasJoin = (jumpTgts ~= nil and jumpTgts[joinPc] == true)
+							local hasP1 = (pr.numparams > 1) or (pr.numparams >= 1 and retParamIdx == nil)
 							local needPrevStore = false
-							if pr.numparams > 1 then
+							if hasP1 then
 								if not isStoreBodyOp(bop) and bop ~= OP.CALL and bodyEnd.a >= pr.numparams
 									and (retLoPc == nil or bodyEnd.a ~= retLo) then
 									needPrevStore = true
-								elseif jumpTgts and jumpTgts[pc2] and hasBranch then
+								elseif hasJoin and hasBranch then
 									needPrevStore = true
 								end
 							end
 							if needPrevStore then
 								local p3 = bodyEnd.pc - 1
-								local seenTgt = (jumpTgts ~= nil and jumpTgts[pc2] == true)
+								local seenTgt = hasJoin
 								while p3 >= 0 do
 									local j3 = pcode[p3]
 									if j3 then
@@ -7626,12 +8785,12 @@ local function stepCallTarget(idx, q, code, multiWrite, cur, srcKind, liveRef, p
 	end
 	local memo = idx.ptUnionMemo
 	local addMemo = idx.ptAddMemo
-	local elevOp, elevSp, sibElev, elevLn, sibIsGu = false, nil, false, nil, false
+	local elevOp, elevSp, sibElev, elevLn, sibIsGu, sibKey = false, nil, false, nil, false, nil
 	if (op == OP.MOVE or op == OP.GETUPVAL) and elev ~= nil then
-		elevOp, elevSp, sibElev, elevLn, sibIsGu = isElevatedRetWrite(code, q.k, q.sizecode, ins.pc, qLines, lprod, bigRunMemo, srcKind)
+		elevOp, elevSp, sibElev, elevLn, sibIsGu, sibKey = isElevatedRetWrite(code, q.k, q.sizecode, ins.pc, qLines, lprod, bigRunMemo, srcKind)
 	end
 	local isLocalElev = elevSp ~= nil
-	local recElev = (isLocalElev or sibElev) and { op = elevOp, ln = elevLn, gu = sibIsGu, loc = isLocalElev } or nil
+	local recElev = (isLocalElev or sibElev) and { op = elevOp, ln = elevLn, gu = sibIsGu, loc = isLocalElev, sk = sibKey } or nil
 	if elev then
 		if op == OP.MOVE then
 			elev[ins.a] = elev[ins.b] or recElev
@@ -8120,10 +9279,62 @@ local function hasEnclosingParamProducerAtLine(idx, q, calleeId, ln, elevOp)
 	return false
 end
 
--- Targeted O(1) sibling closure-producer check for `GETUPVAL` returns (Astra B40 + `OC30_B40CTL_* = 0`):
--- lazily builds a per-`(calleeId, line)` 3-pid `(any, wildOp, byOp)` summary table over `cloEntries`
--- (`exactByLine[ln]` + `noSpanNode`, using `addHeEntryToNode`/`heNodeMatches`) so checking whether an
--- enclosing parent has a `singleBy[calleeId]` producer covering `ln` with `elevOp` is strictly O(1)!
+-- Targeted O(1) sibling closure-producer check for `GETUPVAL` returns (Astra B40 + A7 + `OC30_B40CTL_* = 0`):
+-- lazily builds a per-`(calleeId, line)` 3-pid summary over `cloEntries` using FINAL-effect evidence
+-- (`sp.lastOps` instead of arbitrary `sp.bodyOps`, plus `sp.lastStores` keys for store ops so
+-- `p() t.x=1 print(1) return note` only matches `CALL`, and `p() t.x=1 return note` only matches
+-- `SETTABLEKS "x"`, closing Astra A7 & `OC40_TW_sib_*` while keeping B40 and `OC40_ID_sib_*`!).
+function V15I.addCloEntryToNode(node, e)
+	local pid = e.pid
+	local any = node.any
+	if not any then any = {}; node.any = any end
+	addPid3(any, pid)
+	local sp = e.span
+	local ops = sp and (sp.lastOps or sp.bodyOps) or nil
+	if not ops then
+		local wo = node.wildOp
+		if not wo then wo = {}; node.wildOp = wo end
+		addPid3(wo, pid)
+	else
+		local byOp = node.byOp
+		if not byOp then byOp = {}; node.byOp = byOp end
+		for op in ops do
+			if isStoreBodyOp(op) and sp and sp.lastStores and sp.lastStores[op] then
+				local bySt = node.bySt
+				if not bySt then bySt = {}; node.bySt = bySt end
+				local km = bySt[op]
+				if not km then km = {}; bySt[op] = km end
+				for _, sd in sp.lastStores[op] do
+					local sk = (sd.key ~= nil and (op == OP.SETTABLEKS or op == OP.SETGLOBAL or op == OP.SETTABLEN))
+						and sd.key or "*"
+					local kl = km[sk]
+					if not kl then kl = {}; km[sk] = kl end
+					addPid3(kl, pid)
+				end
+			else
+				local ol = byOp[op]
+				if not ol then ol = {}; byOp[op] = ol end
+				addPid3(ol, pid)
+			end
+		end
+	end
+end
+
+function V15I.cloNodeMatches(nd, calleeId, qId, elevOp, sibKey)
+	if not nd then return false end
+	if not elevOp then
+		return hasPidOtherThan2(nd.any, calleeId, qId)
+	end
+	if hasPidOtherThan2(nd.wildOp, calleeId, qId) then return true end
+	if nd.byOp and hasPidOtherThan2(nd.byOp[elevOp], calleeId, qId) then return true end
+	local km = nd.bySt and nd.bySt[elevOp]
+	if km then
+		if sibKey ~= nil and hasPidOtherThan2(km[sibKey], calleeId, qId) then return true end
+		if hasPidOtherThan2(km["*"], calleeId, qId) then return true end
+	end
+	return false
+end
+
 local function getCloCalleeIndex(lprod, calleeId)
 	local cache = lprod.cloByCalleeIx
 	if not cache then cache = {}; lprod.cloByCalleeIx = cache end
@@ -8153,12 +9364,12 @@ local function getCloCalleeIndex(lprod, calleeId)
 		local sp = e.span
 		if not sp then
 			if not noSpanNode then noSpanNode = {} end
-			addHeEntryToNode(noSpanNode, e)
+			V15I.addCloEntryToNode(noSpanNode, e)
 		elseif sp.lineSet then
 			for l in sp.lineSet do
 				local nd = exactByLine[l]
 				if not nd then nd = {}; exactByLine[l] = nd end
-				addHeEntryToNode(nd, e)
+				V15I.addCloEntryToNode(nd, e)
 			end
 		end
 	end
@@ -8167,14 +9378,14 @@ local function getCloCalleeIndex(lprod, calleeId)
 	return hit
 end
 
-local function hasEnclosingClosureProducerAtLine(idx, q, calleeId, ln, elevOp)
+local function hasEnclosingClosureProducerAtLine(idx, q, calleeId, ln, elevOp, sibKey)
 	local qId = q.id
 	for _, par in idx.parents[qId] or EMPTY_LIST do
 		local lprod = getLocalInlinedProducers(idx, par)
 		if lprod and lprod.cloEntries then
 			local cix = getCloCalleeIndex(lprod, calleeId)
-			if cix and (heNodeMatches(cix.noSpanNode, calleeId, qId, elevOp)
-				or heNodeMatches(cix.exactByLine[ln], calleeId, qId, elevOp)) then
+			if cix and (V15I.cloNodeMatches(cix.noSpanNode, calleeId, qId, elevOp, sibKey)
+				or V15I.cloNodeMatches(cix.exactByLine[ln], calleeId, qId, elevOp, sibKey)) then
 				return true
 			end
 		end
@@ -9618,7 +10829,8 @@ function Printer:inlinedCallAtLine(p, callPc, line, args, callee, callB)
 			local eln = (type(el) == "table" and el.ln) or line
 			local isGu = type(el) == "table" and el.gu or false
 			if isGu then
-				if epv == callee.id and hasEnclosingClosureProducerAtLine(idx, p, callee.id, eln, eop) then
+				local sibKey = type(el) == "table" and el.sk or nil
+				if epv == callee.id and hasEnclosingClosureProducerAtLine(idx, p, callee.id, eln, eop, sibKey) then
 					return true
 				end
 			else
@@ -16099,7 +17311,27 @@ function Printer:declareClosure(s, fctx, out, r, v, splitRef)
 			local head = self:namedDef(p, name) and ("function " .. name) or (name .. " = function")
 			self:line(out, fctx, self:closure(v, fctx, head))
 		elseif self:namedDef(p, name) then
-			self:line(out, fctx, self:closure(v, fctx, "local function " .. name))
+			-- Astra A4 (B39 unshadowed & g0): at O1/O2, if a top-level `NEWCLOSURE` (`not v.dup`) has
+			-- `selfValRef` + only `VAL` captures (no `REF` captures, `fctx.p == self.chunk.main`), emit
+			-- `local <name>; function <name>(...)` so recompilation preserves BOTH fresh allocation
+			-- (`rawequal == false`) AND `debug.info("n") == name` (without affecting `DUPCLOSURE` or O0!).
+			local preserveFreshSelfVal = false
+			if selfValRef and not v.dup and fctx.p == self.chunk.main and optimizedInput(self.chunk) then
+				local hasRefCap, otherVal = false, false
+				for _, c in v.caps do
+					if c.ref then hasRefCap = true; break end
+					if not (c.kind == "reg" and c.r == r) then otherVal = true end
+				end
+				if not hasRefCap and otherVal then
+					preserveFreshSelfVal = true
+				end
+			end
+			if preserveFreshSelfVal then
+				self:line(out, fctx, "local " .. name)
+				self:line(out, fctx, self:closure(v, fctx, "function " .. name))
+			else
+				self:line(out, fctx, self:closure(v, fctx, "local function " .. name))
+			end
 		elseif selfValRef and p.debugname ~= nil then
 			local origName = p.debugname
 			local canScopeOrig = isIdent(origName) and origName ~= "_" and not AVOID[origName]

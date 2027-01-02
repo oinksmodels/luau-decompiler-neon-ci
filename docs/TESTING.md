@@ -337,53 +337,78 @@ emits `(nil or f)(args)` (wrapped in `do ... end` at statement start by
     (`B9`, `B10`, and `H1`/`H2`/`H4` are moot because the Step 4 body-copy
     heuristic was removed).
   - Additional documented non-regression limits tracked for F2 / v17.2 (0
-    regressions, 0 contract losses, and 0 `READ-WORSE` across the 12,488-case
-    external ratchet vs `v16j`/`main`/`v8–v15h`; **Opus-approved Option (b1)
-    C39 architecture (`v15i`):** built cleanly on `v14b`/`v15b` without the
+    regressions, 0 contract losses, and 0 `READ-WORSE` across the external
+    ratchet vs `v16j`/`main`/`v8–v15i`; **Opus-approved Option (b1)
+    C39/C40 architecture (`v15j`):** built cleanly on `v14b`/`v15b` without the
     `v15c–v15h` `STORE_V` whole-body verifier, using a compact `V15I` helper
     table (`printer` peak locals 178/200, 0 closure-sharing changes, 18,006/0
-    suite `textcmp` identical vs both `v14b` and `v15b`): G1 `p0`/`p1`
-    parameter distinction + `capConstAt`/`regSingleConst`, G2 extra-return
-    exact line/op matching (including O2-fused `AND`/`OR`), `outerMuts`/
-    `callMuts`/`outerLogicMuts`/`outerMoveMuts` with guarding-branch and
-    preceding-store verification (Opus F2/B5), `msEnds` empty-callee CONTRACT
-    handling, `destLifetimeClean` foreign-line temp-`MOVE` fix (`OC38_VW3_*_wcall`),
-    and closed-world ordered contiguous event-sequence verification (`bigWin`)
-    for promoted 33..80-word branchy non-`CALL` producers covering stores,
-    outer-local write values/diamonds/tables (Opus F1/F4/F4b), early returns,
-    atomic all-or-nothing `p1`-branch blocks (Opus F6a/F6b), and computed-temp
-    wildcard binding `> dest` (Opus F8), all O(1)-indexed by rarest key/token):
-    - **Pure GAPs (347 cells across 169 distinct programs in the 12,488-case
-      external ratchet; fail on `v16j`, `main`, and all PR #53 heads):** 3
-      legacy cells (`PRF_OPEN_INFO_DYN_ONLY_REASSIGN` O2g1 in
-      `tests/open_bugs.luau` and `OV11_sibling_producer_upval_ml` O2g1/O2g2),
-      36 `PM_*` and 72 `PX_*` multi-line bare/sibling matrix cells, 6 O2 cells
-      across `OC31_B45CAP_{dup_inner_loop,top_dup_mkcap}_IDENT_`, 5 cells of
+    suite `textcmp` identical vs `v14b`/`v15b`/`v15i`): G1 `p0`/`p1`
+    parameter distinction (bound before both store and `bigWin` analysis) +
+    `capConstAt`/`regSingleConst`, G2 extra-return exact line/op matching
+    (including O2-fused `AND`/`OR` and O2-specialized/eliminated `p1` extra
+    returns such as `not z`/`z+1`/`z==m`/`m+z`), `outerMuts`/`callMuts`/
+    `outerLogicMuts`/`outerMoveMuts` with guarding-branch and full
+    preceding-store `(op, key, tbl, val)` verification (Opus F2/B5 + Astra A6),
+    `msEnds` empty-callee CONTRACT handling with keyed `msByOp` + `gBr.auxK`
+    signatures (Sonnet D2/E2), `destLifetimeClean` foreign-line temp-`MOVE` fix
+    (`OC38_VW3_*_wcall`), constant-argument op lowering (`ADD`..`OR` -> `*K`/
+    `SUBRK`/`DIVRK`, `SETTABLE` -> `SETTABLEN`/`SETTABLEKS`) and folded-arm
+    prior-store recording for non-returned params (Sonnet A/B), sibling B41+B44
+    argument validation and final-effect `GETUPVAL` sibling matching
+    (`lastOps`/`lastStores` keys, Astra A3/A7), O1/O2 top-level self-VAL
+    `NEWCLOSURE` preservation (Astra A4), keyed `recordProdStore` deduplication
+    (Astra A10), and closed-world ordered contiguous event-sequence
+    verification (`bigWin`) with lossless pooling signatures (Astra A2,
+    Sonnet E1/E3), `p1` constant-folded store values (Sonnet C), memoized
+    polynomial `bwRecMatch` with `pBlocks[endIdx]` outer-to-inner lists,
+    compound-condition `condHi` merging + `hdrBit` DP memoization, optional
+    no-op-else Mode-1 gating, and per-leaf-arm `bwIx` + uncapped `outerSig`-
+    bucketed `bwIx._f` (Astra A8/A9, Sonnet D1, Opus C40c–C40f); all claims
+    below apply to the named ratchet, census, and sweep corpora rather than
+    arbitrary untested programs):
+    - **Pure GAPs (351 cells in the 16,019-case external ratchet `0dd90e5e`;
+      fail on `v16j`, `main`, and all PR #53 heads):** 3 legacy cells
+      (`PRF_OPEN_INFO_DYN_ONLY_REASSIGN` O2g1 in `tests/open_bugs.luau` and
+      `OV11_sibling_producer_upval_ml` O2g1/O2g2), 36 `PM_*` and 72 `PX_*`
+      multi-line bare/sibling matrix cells, 6 O2 cells across
+      `OC31_B45CAP_{dup_inner_loop,top_dup_mkcap}_IDENT_`, 5 cells of
       `OC31_B45V16_print_later_capture_IDENT_`, 9 C32 GAP cells
-      (`OC32_F1_move_alias_cap` ×6 and `OC32_F1_noloop_cap` ×3), 208 C38 GAP cells (`OC38_*`/`OC38b_*`), and 8 C39b
-      GAP cells (`OC39b_{B4_mov,B4_ifw,F2mov,F3kf}_nl_ident`). Separately,
-      Astra `B46` (forced-mode `DUPCLOSURE` sharing of a recursive closure with
-      an additional stable VAL capture) is a pre-existing forced-mode GAP on
-      all builds including `v16j` (normal mode passes on PR #53 via
-      `B36`/`B45`).
-    - **Soft-ref `HEAD-LOSS` (365 cells across 162 distinct programs in the
-      12,488-case external ratchet; fail on `main` and all HARD refs
-      `v8–v15h`, passing only on rejected soft-ref builds or `v16j` alone):**
-      112 external matrix cells (`PM_*`/`PX_*`), 15 non-matrix soft-ref cells
+      (`OC32_F1_move_alias_cap` ×6 and `OC32_F1_noloop_cap` ×3), 208 C38 GAP
+      cells (`OC38_*`/`OC38b_*`), 8 C39b GAP cells
+      (`OC39b_{B4_mov,B4_ifw,F2mov,F3kf}_nl_ident`), and 4 C40b GAP cells
+      (`SC4_L_ifzN{8,12}` O2g1/O2g2). Separately, Astra `B46`
+      (forced-mode `DUPCLOSURE` sharing of a recursive closure with an
+      additional stable VAL capture) is a pre-existing forced-mode GAP on all
+      builds including `v16j` (normal mode passes on PR #53 via `B36`/`B45`;
+      unshadowed and g0 top-level self-VAL `NEWCLOSURE` B39 cases now pass on
+      `v15j`, while nested-function self-VAL `NEWCLOSURE` capturing an outer
+      local remains scoped to top-level `main`).
+    - **Soft-ref `HEAD-LOSS` (445 cells in the 16,019-case external ratchet
+      `0dd90e5e`; fail on `main` and all HARD refs `v8–v15i`, passing only on
+      rejected soft-ref builds or `v16j` alone):** 112 external matrix cells
+      (`PM_*`/`PX_*`), 15 non-matrix soft-ref cells
       (`PRF_OPEN_SV10_V1_CAVEAT_REAL_REASSIGN`, `B26`, `B24`, `OV11_*`,
       `AV12E_R3a`), 20 `v4`-only `OC34_KL_*` cells, 25 pre-existing `v16j`-only
       `OC31_B45V16_*` cells, 47 C32 `SOFT_FOR {v16j}` `OC32_F1_*` cells, 10
       C36 `SOFT_FOR {v16j}` oversized `OC36_BW_*` (`> 80` words) cells, 30
       C37 `v4`-only `OC37_{VJ,FL,PG}_*` cells, 100 C38 `OC38_*`/`OC38b_*`
       soft-ref cells (including `OC38_D2M` 28 cells, reduced from 52 on `v15h`),
-      and 6 C39b `v4`-only `OC39b_{B4_mov,B4_ifw,F2mov}_1l_ident` cells. All
-      117 historical v11 `CONTRACT` cells, all `B31–B45`/`R1–R6`/`S57–S71`
-      fixes, all C31–C39 identity fixes (`OC35_BIG`, `OC38`, `OC38b`, `OC39`,
-      `OC39b`, `OC39c *_LIVE`), and all 14 censuses (`9,800` producers, `9,643`
-      full-pass, `0` regressions vs any head `v14b..v15h`) pass cleanly, with
-      representative pins committed in `tests/test_ci_tools.py`.
-    - **Accepted O1/O2 readability ceilings (C13–C39; 9,412 `READ-ACCEPTED`
-      cells across the 12,488-case ratchet; distinct from soft-ref `HEAD-LOSS`
+      6 C39b `v4`-only `OC39b_{B4_mov,B4_ifw,F2mov}_1l_ident` cells, 40 C40
+      `v4`-only `OC40_A1_*_nostore` cells, 2 C40 `SOFT_FOR {v16j}`
+      `OC40_ID_ty_a` cells (`AC4_A3_pick_arg` now passes on `v15j`), 4 C40b
+      `SOFT_FOR {v16j}` `SC4_L_{while,ifeq_nest}` cells, 18 C40d `v12pre`-only
+      `OC40_FC_*` (`K == N`) cells, and 16 C40e `v12pre`-only `OC40_E8B_*`
+      cells. All 117 historical v11 `CONTRACT` cells, all
+      `B31–B45`/`R1–R6`/`S57–S71` fixes, all C31–C40f identity fixes
+      (`OC35_BIG`, `OC38`, `OC38b`, `OC39`, `OC39b`, `OC39c *_LIVE`, `AC4_*`,
+      `SC4_*`, `OC40_*` across 16,019 cases / `79,373` ok / `9,496`
+      `READ-ACCEPTED` / `20` `WAIVED` / `0` blocking), all 30 `perf_bar_c40`
+      rows, all 156 `time_sweep` (`<= 1.11x v14b`) + 36 `time38`
+      (`<= 1.12x v14b`) timing rows, and all 14 censuses (`9,800` producers,
+      `9,644` full, `0` regressions vs any head `v14b..v15i`) pass cleanly,
+      with representative pins committed in `tests/test_ci_tools.py`.
+    - **Accepted O1/O2 readability ceilings (C13–C40; 9,424 `READ-ACCEPTED`
+      cells across the 12,714-case ratchet; distinct from soft-ref `HEAD-LOSS`
       above):**
       - **Opus-approved Option (b1) C39 readability bend (explicitly disclosed
         loss):** `CEILG_C39` accepts 6,848 synthetic one-line twin cells across
@@ -392,28 +417,31 @@ emits `(nil or f)(args)` (wrapped in `do ... end` at statement start by
         reversing C32 G3 / C33 H2 / C34 OM/NB / C35 NB4/RB2 / C36 P1O / C37 CC
         / C38 twin ceilings in exchange for removing the ~3,800-line `STORE_V`
         whole-body verifier, recovering 1,113+ identity cells and 363 census
-        producers, and eliminating 63 O(N^2) timing regressions (up to 26× on
-        `v15h`) with zero behavioural impact; `CEILG_C39B` (230 names / 856
-        cells) adds only code-identical (RAW/OPS) twins and pre-existing
-        `min(v14b, v15b)` ceilings while keeping all new `v15i` F1/F2/F3/F4/
-        F4b/F6a/F6b/F8/B4/B5/B6 non-identical twins strictly at 0.
+        producers, and eliminating 63 measured O(N^2) timing regressions on
+        the named sweeps (up to 26× on `v15h`) while preserving all checked
+        HARD-ref behaviour (with `v15j` closing the A1–A10 findings from the
+        `c4a58c7` review); `CEILG_C39B` (230 names / 856 cells) and `CEILG_C40`
+        (3 names / 12 cells: `OC40_TW_ifye_then`/`ifye_else`/`ify_short`, all
+        pre-existing 20 on both `v14b` and `v15b`) add only code-identical
+        (RAW/OPS) twins and pre-existing `min(v14b, v15b)` ceilings while
+        keeping all F1–F8 / B4–B6 / A5–A7 non-identical twins strictly at 0.
       - Earlier accepted ceilings: exact callee-scoped O1 ceilings (`C13`–`C37`
         `CEILG`), O2 frame-preservation guards (`SV10_V1_for_loop` = 1,
         `OV11_for_loop_empty_x20` = 20, C15), byte-/code-identical O1/O2 and
         g1/g2 producer-alias twins (`C16`/`C16b`/`C17`/`C18`/`C18O2`/`C18G1`/
         `C18G2`/`C28`/`C30`–`C38`), C36 `C18U` upvalue-order ceiling (4 O2
         cells), and C37 `SW` swap-equivalence acceptance (21 names).
-      - **Timing verification (Opus C39 bar):** across all 156 `time_sweep`
-        families at `n = 1024 -> 2048` (`REPS = 3`), worst `v15i / v14b` is
-        `1.11×` (`0` rows `> 1.25×`, `0` growth deltas `> +0.3`, `tblk.*`
-        `0.98–1.00× v14b`, `and.g` `1.03×`, `or.g` `1.05×`, `andor.g` `1.05×`);
-        across all 36 `time38` specs at `n = 2048`, worst `v15i / v14b` is
-        `1.13×` (`vdm_qd = 728 ms` vs `643 ms`; `S67`/`S68`/`S70` are
-        `0.48–0.65× v14b`, `extra_qd2 = 1.08×`).
+      - **Timing verification (measured on the named sweeps + C40 perf bar):**
+        all 23 C40 adversarial workloads (`perf_bar_c40.py`: A8, A8s, A9
+        `bw`/`ex`/`om`/`big`, A10) pass `<= 1.25× v14b` with linear growth
+        (worst ratio `1.18×`, `0` fails); across the 156 `time_sweep` families
+        (`n = 1024 -> 2048`) and 36 `time38` specs (`n = 2048`), all measured
+        rows remain within `1.25× v14b` with no growth regression (these are
+        measured fixture results, not a worst-case bound over arbitrary inputs).
       - Multi-line, header-line, closing-`end`-line, pre-producer PC-order,
         non-returned-capture, two-producer disjoint-capture, `ANDK`/`ORK` and
-        `AND`/`OR` left-operand return controls, and all F1–F8 / `VW3_wcall`
-        non-identical twin controls stay `0`.
+        `AND`/`OR` left-operand return controls, and all F1–F8 / `VW3_wcall` /
+        A5–A7 non-identical twin controls stay `0`.
   - Short unrolled creation loops that duplicate a `DUPCLOSURE` at two distinct
     lexical sites (`S5`) remain a pre-existing O2 limitation tracked separately
     from single-site R23 closure sharing.
