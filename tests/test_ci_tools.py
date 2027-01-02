@@ -2158,6 +2158,133 @@ print(pcall(use, setmetatable({}, mt)))
             ("OC28_PRE_BIG_decl_ml", 'local function note() return debug.info(1,"f") end\nlocal t={} local function k() end\nlocal function q() ' + " ".join(f"t.f{i}={i}" for i in range(14)) + ' t.v = k return note end\nlocal h=q()\nprint(h()==note)\n'),
             ("OC28_PRE_BIG_none_1l", 'local function note() return debug.info(1,"f") end\nlocal t={} local function q() ' + " ".join(f"t.f{i}={i}" for i in range(14)) + ' return note end local h=q() print(h()==note)\n'),
             ("OC28_PRE_BIG_q_blk", 'local function note() return debug.info(1,"f") end\nlocal t={} local function q() ' + " ".join(f"t.f{i}={i}" for i in range(14)) + ' return note end do local a=0 end local h=q() print(h()==note)\n'),
+            # Astra v14b (B39-B45), Sonnet v14b (1/2/3), and Opus C30 (ARGTW, E2STW, R6TW) O2 pins:
+            ("AV14B_B39_newclo_selfval", 'local function tick() end\nlocal t={}\nfor i=1,tonumber("2") do\n    local y=t\n    local function tick(j)\n        if j>0 then return tick(j-1) end\n        return y\n    end\n    t[i]=tick\nend\nreturn rawequal(t[1],t[2])\n'),
+            ("AV14B_B40_getupval_sib", 'local function note() return debug.info(1,"f") end\nlocal function q(y) print(1) return y end local function p() print(1) return note end local function g() return p()()==note end return pcall(g)\n'),
+            ("AV14B_B41_b32_arg", 'local function note(x) return debug.info(1,"f") end local x={} local function p(y) x.a=y return y end return p(note)(1)==note\n'),
+            ("AV14B_B41_b32_read", 'local function note(x) return debug.info(1,"f") end local x={} local function p(y) local v=x.a return y end return p(note)(1)==note\n'),
+            ("AV14B_B41_b32_read_print", 'local function note(x) return debug.info(1,"f") end local x={} local function p(y) local v=x.a print(1) return y end return p(note)(1)==note\n'),
+            ("AV14B_B41_b38_branch_arg", 'local function note(x) return debug.info(1,"f") end local x={} local function p(y) print(1) return y end return p(note)(1, if x.a then 1 else 3)==note\n'),
+            ("AV14B_B42_dlc_direct", 'local function note() return debug.info(1,"f") end\nlocal x={}\nlocal function p(y) x.a=y return y end\nx.b=tonumber("4")\nreturn p(note)()==note\n'),
+            ("AV14B_B42_dlc_direct_blk", 'local function note() return debug.info(1,"f") end\nlocal x={}\nlocal function p(y) x.a=y return y end\ndo local a={} local b={} end\nreturn p(note)()==note\n'),
+            ("AV14B_B43_overlap_q", 'local function note() return debug.info(1,"f") end\nlocal x={}\nlocal function pre() x.a=1 end\nlocal function p(y) local f=x.a return y end local h=p(note) print(h()==note)\nlocal function q(y) pre() return y end\n'),
+            ("AV14B_B44_sib_line", 'local function note() return debug.info(1,"f") end\nlocal function pick(y) print(1) return y end\nlocal function g() return pick(note)()==note end\nreturn pcall(g)\n'),
+            ("SV14B_1a_getupval_arg", 'local function onClick(x) return debug.info(1,"f") end\nlocal function main()\n\tlocal state = {count = 0}\n\tlocal function getHandler() state.count = 1 return onClick end\n\tprint(getHandler()(1) == onClick)\nend\nreturn main()\n'),
+            ("SV14B_1b_getupval_read", 'local function onClick(x) return debug.info(1,"f") end\nlocal function main()\n\tlocal x = {a = 1}\n\tlocal function pick() local v=x.a return onClick end\n\tprint(pick()()==onClick)\nend\nreturn main()\n'),
+            ("SV14B_2a_up_arg", 'local function note(x) return debug.info(1,"f") end\nlocal x={a=1} local function pick() x.a=1 return note end print(pick()(1)==note)\n'),
+            ("SV14B_2i_local_g2", 'local function note(x) return debug.info(1,"f") end\nlocal function pick() local v=1 print(v) return note end print(pick()(1)==note)\n'),
+            ("SV14B_3a_blk", 'local function note() return debug.info(1,"f") end\nlocal x={} local function p(y) local f=x.a return y end do local a={} end local h=p(note) print(h()==note)\n'),
+            ("SV14B_3_re_print", 'local function note() return debug.info(1,"f") end\nlocal x={} local function p(y) local f=x.a return y end local h=print h=p(note) print(h()==note)\n'),
+            ("OC30_ARGTW_big_q_dc_ident", 'local function note(x) return debug.info(1,"f") end\nlocal t={} local function q() ' + " ".join(f"t.f{i}={i}" for i in range(14)) + ' return note end do local a=0 end print(q()(1)==note)\n'),
+            ("OC30_R6TW_selfstore_direct_ident", 'local function note() return debug.info(1,"f") end\nlocal t={}\nlocal function p(y) t.p = p return y end print(p(note)()==note) print(p(note)()==note) print(p(note)()==note)\n'),
+            ("OC30_E2STW_selfstore_arg_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={}\nlocal function k() end\nlocal function p(y) t.p = p return y end print(p(note)(1)==note) print(p(note)(1)==note) print(p(note)(1)==note)\n'),
+            ("OC30_E2STW_kstore_arg_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={}\nlocal function k() end\nlocal function p(y) t.v = k return y end print(p(note)(1)==note) print(p(note)(1)==note) print(p(note)(1)==note)\n'),
+            ("OC30_E2STW_parstore_arg_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={}\nlocal function k() end\nlocal function p(y) t.v = y return y end print(p(note)(1)==note) print(p(note)(1)==note) print(p(note)(1)==note)\n'),
+            ("OC31_MRET_tvk_n1_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1}\nlocal c=0\nlocal function k() end\nlocal function p(y) t.v=k return y, 1 end print(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("OC31_MRET_tvy_yy_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1}\nlocal c=0\nlocal function k() end\nlocal function p(y) t.v=y return y, y end print(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("OC31_MRET_gy_three_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1}\nlocal c=0\nlocal function k() end\nlocal function p(y) G=y return y, 1, 2 end print(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("OC31_MRET_tvk_concat_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1}\nlocal s=tostring(1)\nlocal function k() end\nlocal function p(y) t.v=k return y, s.."a" end print(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("OC31_MRET_tvk_eq_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1}\nlocal function k() end\nlocal function p(y) t.v=k return y, y==note end print(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("OC32_F3N_par2_k_dir_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local c=0 local s="key" local b=true local f=1.5 local z=nil local m=0 m=m+1\nlocal function k() end\nG2={}\nlocal function p(y, w) t.v=w return y end print(p(note, k)()==note) print(p(note, k)()==note)\nreturn 1\n'),
+            ("OC32_F3N_parup_n_dir_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local c=0 local s="key" local b=true local f=1.5 local z=nil local m=0 m=m+1\nlocal function k() end\nG2={}\nlocal function p(w) t.v=w return note end print(p(5)()==note) print(p(5)()==note)\nreturn 1\n'),
+            ("OC32_F3N_val_c_dir_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local c=0 local s="key" local b=true local f=1.5 local z=nil local m=0 m=m+1\nlocal function k() end\nG2={}\nlocal function p(y) t.v=c return y end print(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("OC32_MX4G_neg_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local s=tostring(1) local m=0 m=m+1\nlocal function k() end\nlocal function p(y) t.v=k return y, -m end print(p(note)(-m)==note) print(p(note)(-m)==note)\nreturn 1\n'),
+            ("OC32_GEN_two_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local tt={t} local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) t.a=1 t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("G1_reused_reg_after_call_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1}\nlocal function p(y, w) t.v = w return y end\ndo local a = tonumber("2") print(p(note, a)()==note) print(p(note, a)()==note) end\ndo local tmp = 0 print(tmp) end\nreturn 1\n'),
+            ("G2_mx4g_1_neg_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local m=0 m=m+1 local function k() end\nlocal function p(y) t.v=k return y, 1, -m end print(p(note)(1)==note) print(p(note)(1)==note)\nreturn 1\n'),
+            # Opus C33 H1 (multi-line producers) + H2 genuine pins (must pass with 2 guards at O2g1/O2g2):
+            ("OC33_H1_ML_ml_two_1l_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y)\n t.a=1\n t.b=k\n return y\nend\nprint(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("OC33_H1_ML_ml_call_1l_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y)\n print(1)\n t.b=k\n return y\nend\nprint(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("OC33_H1_ML_ml_glb_1l_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y)\n G=k\n t.b=k\n return y\nend\nprint(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("OC33_H1_ML2_ex_nl_neg_1l_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y)\n t.v=k\n return y,\n -m\nend\nprint(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("OC33_H1_MLT_half_endl_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) t.a=1\n t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("OC33_H1_XLG_mx_alias_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y)\n t.v=k\n return y,\n -m\nend\nlocal h=p(note)\nprint(h()==note)\nlocal h2=p(note) print(h2()==note)\nreturn 1\n'),
+            ("OC33_H1_BK_pr_1l_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y)\n t.a=1\n t.b=k return y end local function q1(y) u.a=1 return y end local function q2(y) u.b=1 return y end local function q3(y) u.c=1 return y end local function q4(y) u.d=1 return y end \nprint(q1(1), q2(2), q3(3), q4(4))\nprint(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("OC33_H2_BR_br_if_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) if m>0 then t.a=1 end t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("OC33_H2_BR_br_andor_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) local x = m>0 and 1 or 2 t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("OC33_H2_BR_rd_idx_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) local x=t.a t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("OC33_H2_BR_rd_glb_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) local x=G t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("OC33_H2_ALX_rd_g_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) local x=t.a t.b=k return y end local h=p(note) print(h()==note) local h2=p(note) print(h2()==note)\nreturn 1\n'),
+            ("OC33_H2_ALX_mx_g_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) t.b=k return y, -m end local h=p(note) print(h()==note) local h2=p(note) print(h2()==note)\nreturn 1\n'),
+            ("OC33_H2_NSF_mx_neg_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) t.b=k return y, -m end print(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("OC33_H2_NSF_comp_add_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) t.b=m+1 return y end print(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("OC33_H2_NSF_upd_neg_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) m=-m return y end print(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("C34_prior_mut_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) m=-m t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("C34_mut_with_extra_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) m=-m return y, -m end print(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            # Opus C34 genuine pins (K1 >= 3, R2 >= 2, KL_call >= 1, R1 >= 2; all pass with 2 guards at O2g1/O2g2):
+            ("OC34_K1_k1_mid_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local b=false b=not b local z=nil z=1\nlocal function k() end local function f(x) return x end\nlocal function p(y) t.a=1 n=1 t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn n, s, z, b\n'),
+            ("OC34_K1_mov_last2_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local b=false b=not b local z=nil z=1\nlocal function k() end local function f(x) return x end\nlocal function p(y) t.a=1 t.c=2 n=m t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn n, s, z, b\n'),
+            ("OC34_K1_gcall_only_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local b=false b=not b local z=nil z=1\nlocal function k() end local function f(x) return x end\nlocal function p(y) n=tostring(1) t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn n, s, z, b\n'),
+            ("OC34_R2_a_set1_b_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) t.a=1 n=1 t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn n, m, s\n'),
+            ("OC34_R2_loc_then_set_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) local x=t.x n=x t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn n, m, s\n'),
+            ("OC34_KL_call_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={x=2} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) n=f(1) return y end print(p(note)()==note) print(p(note)()==note)\nreturn n, m, s\n'),
+            ("OC34_R1_mut_in_if_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) if m>0 then n=n+1 end t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("OC34_R1_mut_after_if_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) if m>0 then t.a=1 end n=n+1 t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            # Pre-C35 adversarial pins (R1 mutMove in/after if, K1 intervening tmpmov, byBr sig 2muts):
+            ("OC34_ADV_R1_gcall_in_if", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1\nlocal function k() end\nlocal function p(y) if m>0 then n=tostring(1) end t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn n\n'),
+            ("OC34_ADV_R1_tmpmov_in_if", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1\nlocal function k() end\nlocal function p(y) if m>0 then local x=t.x n=x end t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn n\n'),
+            ("OC34_ADV_R1_gcall_after_if", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1\nlocal function k() end\nlocal function p(y) if m>0 then t.a=1 end n=tostring(1) t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn n\n'),
+            ("OC34_ADV_K1_intervening_tmpmov", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1\nlocal function k() end\nlocal function p(y) local x=t.x t.a=1 n=x t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn n\n'),
+            ("OC34_ADV_K1_arith_intervening", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1\nlocal function k() end\nlocal function p(y) local x=m+1 t.a=1 n=x t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn n\n'),
+            ("OC34_ADV_K1_call_intervening", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1\nlocal function k() end\nlocal function p(y) local x=tostring(1) t.a=1 n=x t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn n\n'),
+            ("OC34_ADV_SIG_while_2muts", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local q=G0\nlocal function k() end\nlocal function q1(y) u.a=1 return y end local function q2(y) u.b=1 return y end local function q3(y) u.c=1 return y end local function p1(y) while q do n=n+1 q=nil end n=n+1 t.b=k return y end local function p2(y) while q do m=m+1 q=nil end m=m+1 t.b=k return y end print(q1(1),q2(2),q3(3)) print(p1(note)()==note) print(p2(note)()==note)\nreturn n, m\n'),
+            ("OC34_ADV_SIG_ifelse_2muts", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local q=G0\nlocal function k() end\nlocal function q1(y) u.a=1 return y end local function q2(y) u.b=1 return y end local function q3(y) u.c=1 return y end local function p1(y) if q then n=n+1 else t.a=1 end n=n+1 t.b=k return y end local function p2(y) if q then m=m+1 else t.a=1 end m=m+1 t.b=k return y end print(q1(1),q2(2),q3(3)) print(p1(note)()==note) print(p2(note)()==note)\nreturn n, m\n'),
+            # Opus C35 genuine pins (R3, R3b, ST3, CCM, BIG; all pass with 2 guards at O2g1/O2g2):
+            ("OC35_R3_fm_only_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local q=G0 local w=G1\nlocal function k() end local function f(x) return x end local function g(x, z) return x end local function h(x) return x+1 end\nlocal function p(y) n=f(m) t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m\n'),
+            ("OC35_R3_fm_in_if_else_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local q=G0 local w=G1\nlocal function k() end local function f(x) return x end local function g(x, z) return x end local function h(x) return x+1 end\nlocal function p(y) if q then n=f(m) else t.c=k end t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m\n'),
+            ("OC35_R3_hm_mid_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local q=G0 local w=G1\nlocal function k() end local function f(x) return x end local function g(x, z) return x end local function h(x) return x+1 end\nlocal function p(y) t.a=1 n=h(m) t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m\n'),
+            ("OC35_R3_ftx_pre_if_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local q=G0 local w=G1\nlocal function k() end local function f(x) return x end local function g(x, z) return x end local function h(x) return x+1 end\nlocal function p(y) n=f(t.x) if q then t.a=k end t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m\n'),
+            ("OC35_R3_gfm_in_for_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local q=G0 local w=G1\nlocal function k() end local function f(x) return x end local function g(x, z) return x end local function h(x) return x+1 end\nlocal function p(y) for i=1,2 do n=g(f(m), 2) end t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m\n'),
+            ("OC35_R3b_gcs_only_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local q=G0 local w=G1\nlocal function k() end local function f2(x) t.z=x return x end local function g2(a,b) return a+b end local function gu() return m end local function gc(x) return x..\'a\' end local function gn(x) return -x end local function gl(x) return #x end local function gi(x) return x.x end local function gk() return 7 end local function gnot(x) return not x end local function f(x) return x end\nlocal function p(y) n=gc(s) t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m\n'),
+            ("OC35_R3b_git_lead_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local q=G0 local w=G1\nlocal function k() end local function f2(x) t.z=x return x end local function g2(a,b) return a+b end local function gu() return m end local function gc(x) return x..\'a\' end local function gn(x) return -x end local function gl(x) return #x end local function gi(x) return x.x end local function gk() return 7 end local function gnot(x) return not x end local function f(x) return x end\nlocal function p(y) n=gi(t) t.a=1 t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m\n'),
+            ("OC35_ST3_setn_m_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local q=G0 local w=G1\nlocal function k() end local function f(x) return x end local function h(x) return x+1 end local function inc() n=n+1 end local function setn(v) n=v end local function sta() t.a=k end local function stv(v) t.a=v end\nlocal function p(y) setn(m) t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m\n'),
+            ("OC35_ST3_ta_hm_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local q=G0 local w=G1\nlocal function k() end local function f(x) return x end local function h(x) return x+1 end local function inc() n=n+1 end local function setn(v) n=v end local function sta() t.a=k end local function stv(v) t.a=v end\nlocal function p(y) t.a=h(m) t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m\n'),
+            ("OC35_ST3_if_setn_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local q=G0 local w=G1\nlocal function k() end local function f(x) return x end local function h(x) return x+1 end local function inc() n=n+1 end local function setn(v) n=v end local function sta() t.a=k end local function stv(v) t.a=v end\nlocal function p(y) if q then setn(m) end t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m\n'),
+            ("OC35_CCM_fq_nfm_else", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local q=G0 local w=G1\nlocal function k() end local function f(x) return x end local function g(x) return x end\nlocal function p(y) if f(q) then n=f(m) else t.c=k end t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m\n'),
+            ("OC35_CCM_pre_nfm", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local q=G0 local w=G1\nlocal function k() end local function f(x) return x end local function g(x) return x end\nlocal function p(y) n=f(m) if f(q) then t.a=k end t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m\n'),
+            ("OC35_BIG_br4_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local q=G0 local w=G1 local v=G2 local z=G3\nlocal function k() end local function f(x) return x end\nlocal function p(y) if m>0 then t.a0=k end if m>1 then t.a1=k end if m>2 then t.a2=k end if m>3 then t.a3=k end t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m\n'),
+            ("OC35_C36_gu_ml_gen", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local m=0 m=m+1 local n=0 n=n+1\nlocal function k() end local function gu() return m end\nlocal function p(y)\n n=gu()\n t.b=k\n return y\nend\nprint(p(note)()==note) print(p(note)()==note)\nreturn n, t.b\n'),
+            ("OC35_C36_p1_second_true_gen", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local q=G0\nlocal function k() end\nlocal function p(y, z) if q then t.a=k end if z then t.c=k end t.b=k return y end print(p(note, true)()==note) print(p(note, true)()==note)\nreturn t.b\n'),
+            # Opus C36 §5 genuine pins (AS, MWN, MW, MW2, MW3, T36; all pass with 2 guards at O2g1/O2g2):
+            ("OC36_AS_ta2_loc_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local m=0 m=m+1 local n=0 n=n+1 local q=G0\nlocal function k() end\nlocal function p(y) t.a=k t.a=k t.b=k return y end t.a=k local r=p(note)()==note print(r) t.a=k local r=p(note)()==note print(r)\nreturn t.b, n, m\n'),
+            ("OC36_AS_inc2_asg_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local m=0 m=m+1 local n=0 n=n+1 local q=G0\nlocal function k() end\nlocal function p(y) n=n+1 n=n+1 t.b=k return y end local r n=n+1 r=p(note)()==note print(r) local r n=n+1 r=p(note)()==note print(r)\nreturn t.b, n, m\n'),
+            ("OC36_MW2_set2a_only_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0 local w=G1\nlocal function k() end local function f(x) return x end\nlocal function set2(v) n=v r=v end local function setst(v) n=v t.c=v end local function stset(v) t.c=v n=v end\nlocal function p(y) set2(m+1) t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m, r\n'),
+            ("OC36_MW2_set2c_mid_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0 local w=G1\nlocal function k() end local function f(x) return x end\nlocal function set2(v) n=v r=v end local function setst(v) n=v t.c=v end local function stset(v) t.c=v n=v end\nlocal function p(y) t.a=1 set2(s..\'a\') t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m, r\n'),
+            ("OC36_MW_set2m_in_if_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0 local w=G1\nlocal function k() end local function f(x) return x end\nlocal function set2(v) n=v r=v end local function set3(v) n=v r=v m=v end local function inc2() n=n+1 r=r+1 end local function setst(v) n=v t.c=v end local function sw() n, r = r, n end local function set2k() n=1 r=2 end\nlocal function p(y) if q then set2(m) end t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m, r\n'),
+            ("OC36_MW_setst_only_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0 local w=G1\nlocal function k() end local function f(x) return x end\nlocal function set2(v) n=v r=v end local function set3(v) n=v r=v m=v end local function inc2() n=n+1 r=r+1 end local function setst(v) n=v t.c=v end local function sw() n, r = r, n end local function set2k() n=1 r=2 end\nlocal function p(y) setst(s) t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m, r\n'),
+            ("OC36_MW_sw_only_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0 local w=G1\nlocal function k() end local function f(x) return x end\nlocal function set2(v) n=v r=v end local function set3(v) n=v r=v m=v end local function inc2() n=n+1 r=r+1 end local function setst(v) n=v t.c=v end local function sw() n, r = r, n end local function set2k() n=1 r=2 end\nlocal function p(y) sw() t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m, r\n'),
+            ("OC36_MW2_stsets_in_if_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0 local w=G1\nlocal function k() end local function f(x) return x end\nlocal function set2(v) n=v r=v end local function setst(v) n=v t.c=v end local function stset(v) t.c=v n=v end\nlocal function p(y) if q then stset(s) end t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m, r\n'),
+            ("OC36_MW3_sw3_only_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0 local w=G1\nlocal function k() end local function f(x) return x end\nlocal function sw2() local a, b = r, n n = a r = b end local function sw3() r, n = n, r end local function sw4() local a = r r = n n = a end\nlocal function p(y) sw3() t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m, r\n'),
+            ("OC36_T36_g_br_set2_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1,y=2} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0 local w=G1\nlocal function k() end local function f(x) return x end local function h(x) return x+1 end local function f2(x, y) return x end\nlocal function setn(v) n=v end local function set2(v) n=v r=v end local function hk(x) return 1+x end local function cc(x) return \'a\'..x end\nlocal function p(y) if q then set2(m) end t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m, r\n'),
+            # Pre-C37 audit pins (final-statement if, foreign-callee last writes/swaps; all fail on v15f):
+            ("OC36_C37_last_if_store", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local q=G0\nlocal function k() end\nlocal function p(y) if q then t.a=k end return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.a\n'),
+            ("OC36_C37_last_if_add", 'local function note(a) return debug.info(1,"f") end\nlocal n=0 n=n+1 local q=G0\nlocal function p(y) if q then n=n+1 end return y end print(p(note)()==note) print(p(note)()==note)\nreturn n\n'),
+            ("OC36_C37_last_fm", 'local function note(a) return debug.info(1,"f") end\nlocal m=0 m=m+1 local n=0 n=n+1\nlocal function f(x) return x end\nlocal function p(y) n=f(m) return y end print(p(note)()==note) print(p(note)()==note)\nreturn n\n'),
+            ("OC36_C37_last_sw", 'local function note(a) return debug.info(1,"f") end\nlocal n=0 n=n+1 local r=0 r=r+1\nlocal function sw() n, r = r, n end\nlocal function p(y) sw() return y end print(p(note)()==note) print(p(note)()==note)\nreturn n, r\n'),
+            # Opus C37 §5 B2 genuine pins (value diamonds + self-assignments; all pass with 2 guards, fail on v15g):
+            ("OC37_VJ_and_pre_1l_ident", 'local function note(a) return debug.info(1,"f") end  local t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0 local w=G1 local function k() end local function f(x) return x end local m2=0 m2=m2+1 local function ba(x) return x and r end local function bx(x) return x or r end local function be(x) return x == r end local function bl(x) return x < r end local function bi(x) return if x then r else m end  local function p(y) n=q and r t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, t.a, t.c, n, m, r\n'),
+            ("OC37_VJ_eq_pre_1l_ident", 'local function note(a) return debug.info(1,"f") end  local t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0 local w=G1 local function k() end local function f(x) return x end local m2=0 m2=m2+1 local function ba(x) return x and r end local function bx(x) return x or r end local function be(x) return x == r end local function bl(x) return x < r end local function bi(x) return if x then r else m end  local function p(y) n=m == r t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, t.a, t.c, n, m, r\n'),
+            ("OC37_VJ2_eqk_pre_1l_ident", 'local function note(a) return debug.info(1,"f") end  local t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0 local w=G1 local function k() end local function f(x) return x end local m2=0 m2=m2+1 local s3=tostring(3)  local function p(y) n=m == 1 t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, t.a, t.c, n, m, r\n'),
+            ("OC37_VJ3_xret_and_1l_ident", 'local function note(a) return debug.info(1,"f") end  local t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0 local w=G1 local function k() end local function f(x) return x end local m2=0 m2=m2+1  local function p(y) t.b=k return y, q and r end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, t.a, t.c, n, m, r\n'),
+            ("OC37_GC37_0051_1l_ident", 'local function note(a) return debug.info(1,"f") end  local t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0 local w=G1 local function k() end local function f(x) return x end local m2=0 m2=m2+1 local s3=tostring(3)  local function p(y) if not q then n += 1 else t.a = \'a\' end if m > 0 then t.c = nil else r = r end t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, t.a, t.c, n, m, r\n'),
+            ("OC37_GC37_0314_ml_ident", 'local function note(a) return debug.info(1,"f") end \nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0 local w=G1 local function k() end local function f(x) return x end local m2=0 m2=m2+1 local s3=tostring(3) \nlocal function p(y) r = q or 2 while m == nil do r = r end n = true t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, t.a, t.c, n, m, r\n'),
+            ("OC37_SA_if_ident", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0\nlocal function k() end\nlocal function p(y) if q then r = r end t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, n, m, r\n'),
+            # Pre-C38 audit genuine pins (enclosing if/else bounds, scN, >4 same-line unfused sc, vd+sa, core/elif/not/ifxk diamonds):
+            ("OC37_C38_p1x_in_else", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local q=G0 local w=G1\nlocal function k() end\nlocal function p(y, z) if z then t.c=k else t.d=k end t.a=k t.b=k return y end\nif w then t.x=1 else print(p(note, true)()==note) print(p(note, true)()==note) end\nreturn t.a, t.b, t.c, t.d\n'),
+            ("OC37_C38_ie2z_in_if", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local w=G1\nlocal function k() end\nlocal function p(y, z) if z then t.c=k else t.d=k end return y end\nif not w then print(p(note, true)()==note) print(p(note, true)()==note) end\nreturn t.c, t.d\n'),
+            ("OC37_C38_and4", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0 local w=G1\nlocal function k() end\nlocal function p(y) n = q and r and m and w t.b=k return y end\nprint(p(note)()==note) print(p(note)()==note)\nreturn t.b, n\n'),
+            ("OC37_C38_many_andcall", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local r=0 r=r+1 local q=G0\nlocal function k() end local function f(x) return x end local function k0(x) end\nlocal function p1(y) k0(q and f(r)) t.b=k return y end; local function p2(y) k0(q and f(r)) t.b=k return y end; local function p3(y) k0(q and f(r)) t.b=k return y end; local function p4(y) k0(q and f(r)) t.b=k return y end; local function p5(y) k0(q and f(r)) t.b=k return y end\nprint(p5(note)()==note) print(p5(note)()==note)\nreturn t.b\n'),
+            ("OC37_C38_vd_then_sa", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local r=0 r=r+1 local q=G0\nlocal function p(y) local lv = q and r r = r t.a=lv return y end\nprint(p(note)()==note) print(p(note)()==note)\nreturn t.a, r\n'),
+            ("OC37_C38_ifx_add", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0\nlocal function k() end\nlocal function p(y) n = if q then m + 1 else r t.b=k return y end\nprint(p(note)()==note) print(p(note)()==note)\nreturn t.b, n\n'),
+            ("OC37_C38_ifx_elif", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0 local w=G1\nlocal function k() end\nlocal function p(y) n = if q then r elseif w then m else 1 t.b=k return y end\nprint(p(note)()==note) print(p(note)()==note)\nreturn t.b, n\n'),
+            ("OC37_C38_not_and", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local n=0 n=n+1 local r=0 r=r+1 local q=G0\nlocal function k() end\nlocal function p(y) n = not (q and r) t.b=k return y end\nprint(p(note)()==note) print(p(note)()==note)\nreturn t.b, n\n'),
+            # Opus C38/C39 genuine identity pins (Option b1 v15i: bigWin D2/D3, MS, KOV, P2, CF, D6, KG5, GX249, KGC46, F8b):
+            ("OC38_D2_gc0359_1l", 'local function note(a) return debug.info(1,"f") end  local t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0 local w=G1 local function k() end local function f(x) return x end local m2=0 m2=m2+1 local s3=tostring(3)  local function p(y) if f(q) then r = if q then r else m else r += m2 end t.a = s .. \'a\' if m2 < r then k(#s) else u[1] = m + r end t.b=k return y end print(p(note)()==note) print(p(note)()==note)\nreturn t.b, t.a, t.c, n, m, r\n'),
+            ("OC38b_MS_cmp_if_1l", 'local function note(a) return debug.info(1,"f") end\nlocal m=0 m=m+1 local r=0 r=r+1 local q=G0 local function k(x) end\nlocal function p(y) if q then k(m == r) end return y end\nprint(p(note)()==note) print(p(note)()==note)\nreturn m, r\n'),
+            ("OC38b_MS_nil_1l", 'local function note(a) return debug.info(1,"f") end\nlocal function k(x) end\nlocal function p(y) k(k()) return y end\nprint(p(note)()==note) print(p(note)()==note)\nreturn 1\n'),
+            ("OC38b_D6_kov_k299", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local m=0 m=m+1 local function k() end\nlocal PAD={' + ",".join(f'"k{i}"' for i in range(300)) + '}\nlocal function p(y) if m > 0 then t.a = m + 1 t.c = m + 2 t.d = m + 3 t.e = m + 4 t.f = m + 5 t.g = m + 6 t.h = m + 7 t.i = m + 8 t.j = m + 9 end t.b=k return y end\nprint(p(note)()==note) print(p(note)()==note)\nreturn t.b, PAD[1]\n'),
+            ("OC39_GX249_0053_needPrevStore", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local function k(x) end\nlocal function p(a, y) t.b=k k(a+1) return y end\nprint(p(1, note)()==note) print(p(2, note)()==note)\nreturn t.b\n'),
+            ("OC39b_F8b_oadd_else_1l", 'local function note(a) return debug.info(1,"f") end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 local q=G0 local w=G1 local function k() end local function f(x) return x end local m2=0 m2=m2+1 local s3=tostring(3)\nlocal function p(y) if q then t.zz = m else n = t.x + m t.a = m t.c = r t.d = s t.e = m2 t.f = s3 t.g = w t.h = q t.i = f t.j = u end t.b=k return y end\nprint(p(note)()==note) print(p(note)()==note)\nreturn t.b, t.a, t.c, n, m, r\n'),
             ("SV11_depth_limit_flag", 'local function note() return debug.info(1,"f") end local function other() return 0 end local function pick() return note end local function X(cond) if cond then print("c") end local t = note local y = t local function o(c) local function n1() local function n2() local function n3() local function n4() local function n5() local function n6() local function n7() local function n8() print(y) end n8() end n7() end n6() end n5() end n4() end n3() end n2() end local z = c and y or other z() return n1 end return o end local function g() local h = pick() return h() == note end local a, b = pcall(g) return b, X\n'),
             ("Sonnet_v7_S2_1", s7_s2_1),
             ("Sonnet_v7_N1_vararg_b2", s7_n1_vararg_b2),
@@ -2168,8 +2295,10 @@ print(pcall(use, setmetatable({}, mt)))
             for g in (1, 2):
                 with self.subTest(case=label, mode="normal", config=f"O2g{g}"):
                     bc = H.compile_src(src, 2, g)
-                    status, detail, _ = H.check(dec_plain, src, 2, g, bc=bc)
+                    status, detail, out = H.check(dec_plain, src, 2, g, bc=bc)
                     self.assertEqual(status, "pass", detail)
+                    if label.startswith(("OC33_H1_", "OC34_", "OC35_", "OC36_", "OC37_", "OC38", "OC39")):
+                        self.assertEqual((out or "").count("(nil or "), 2, f"{label} O2g{g} expected 2 guards")
                 with self.subTest(case=label, mode="roblox", config=f"O2g{g}"):
                     bc = H.compile_src(src, 2, g)
                     status, detail, _ = H.check(
@@ -2365,20 +2494,35 @@ print(big(2))
             "local function p(y) print(y) return y end print(p) local h=if true then note else print\n"
             + "h()\n" * 20
         )
-        # Astra v13 B36 (renamed self-recursive local function DUPCLOSURE sharing, normal + forced) +
-        # R5 (exact per-line min cpc, 0 guards at O2) + Opus C28 exact == 20 guards on byte-identical
-        # R4 / R2S / store_t_p_2 shapes (their O2 identity twins require those guards).
-        for b36_lbl, b36_src in (
-            ("AV13_B36_rec_rename", 'local function tick() end\nlocal t={}\nfor i=1,tonumber("2") do\n    local function tick(j)\n        if j>0 then return tick(j-1) end\n        return j\n    end\n    t[i]=tick\nend\nreturn rawequal(t[1],t[2])\n'),
-            ("AV13_B36_print", 'print(1)\nlocal t={}\nfor i=1,tonumber("2") do\n    local function print(j)\n        if j>0 then return print(j-1) end\n        return j\n    end\n    t[i]=print\nend\nreturn rawequal(t[1],t[2])\n'),
+        # Astra v13 B36 + v14b B39/B45 (DUPCLOSURE vs NEWCLOSURE sharing + debug.info("n") preservation,
+        # normal + forced across O0/O1/O2 g1/g2) + R5/R6/R6ARG + Opus C28/C30 ceilings.
+        for b36_lbl, b36_src, opts in (
+            ("AV13_B36_rec_rename", 'local function tick() end\nlocal t={}\nfor i=1,tonumber("2") do\n    local function tick(j)\n        if j>0 then return tick(j-1) end\n        return j\n    end\n    t[i]=tick\nend\nreturn rawequal(t[1],t[2])\n', (1, 2)),
+            ("AV13_B36_print", 'print(1)\nlocal t={}\nfor i=1,tonumber("2") do\n    local function print(j)\n        if j>0 then return print(j-1) end\n        return j\n    end\n    t[i]=print\nend\nreturn rawequal(t[1],t[2])\n', (1, 2)),
+            ("AV14B_B45_name", 'local function tick() end\nlocal t={}\nfor i=1,tonumber("2") do\n    local function tick(j)\n        if j>0 then return tick(j-1) end\n        return j\n    end\n    t[i]=tick\nend\nreturn rawequal(t[1],t[2]), debug.info(t[1],"n")\n', (0, 1, 2)),
+            ("AV14B_B45_name_digit", 'local function tick() end\nlocal t={}\nfor i=1,tonumber("2") do\n    local function tick(j)\n        if j>0 then return tick(j-1) end\n        return j\n    end\n    t[i]=tick\nend\nreturn string.find(debug.info(t[1],"n"),"%d")~=nil\n', (0, 1, 2)),
+            ("AV14B_B45_print_name", 'print(1)\nlocal t={}\nfor i=1,tonumber("2") do\n    local function print(j)\n        if j>0 then return print(j-1) end\n        return j\n    end\n    t[i]=print\nend\nreturn rawequal(t[1],t[2]), debug.info(t[1],"n")\n', (0, 1, 2)),
+            ("OC31_B45NAME_outer_live", 'local function tick() return "outer" end\nlocal t={}\nfor i=1,tonumber("2") do\n    local function tick(j)\n        if j>0 then return tick(j-1) end\n        return j\n    end\n    t[i]=tick\nend\nreturn rawequal(t[1],t[2]), debug.info(t[1],"n"), tick()\n', (0, 1, 2)),
         ):
-            for opt in (1, 2):
+            for opt in opts:
                 for g in (1, 2):
                     for mode, dec_m in (("normal", dec_plain), ("forced", dec_forced)):
                         with self.subTest(case=b36_lbl, mode=mode, config=f"O{opt}g{g}"):
                             bc = H.compile_src(b36_src, opt, g)
                             status, detail, _ = H.check(dec_m, b36_src, opt, g, bc=bc)
                             self.assertEqual(status, "pass", f"{b36_lbl} {mode} O{opt}g{g}: {detail}")
+        # Opus C31 F1: later closure capturing a shadowed recursive local function must preserve
+        # CAPTURE VAL / DUPCLOSURE closure identity (no reassigned scoped alias).
+        for b45cap_lbl, b45cap_src in (
+            ("OC31_B45CAP_only_u", 'local function tick() end\nlocal u={}\nfor i=1,tonumber("2") do\n    local function tick(j)\n        if j>0 then return tick(j-1) end\n        return j\n    end\n    u[i]=function() return tick end\nend\nreturn rawequal(u[1],u[2])\n'),
+            ("OC31_B45CAP_chain", 'local function tick() end\nlocal u={}\nfor i=1,tonumber("2") do\n    local function tick(j)\n        if j>0 then return tick(j-1) end\n        return j\n    end\n    local function a() return tick end\n    local function b() return a end\n    u[i]=b\nend\nreturn rawequal(u[1],u[2]), rawequal(u[1](),u[2]())\n'),
+        ):
+            for opt in (0, 1, 2):
+                for g in (1, 2):
+                    with self.subTest(case=b45cap_lbl, mode="normal", config=f"O{opt}g{g}"):
+                        bc = H.compile_src(b45cap_src, opt, g)
+                        status, detail, _ = H.check(dec_plain, b45cap_src, opt, g, bc=bc)
+                        self.assertEqual(status, "pass", f"{b45cap_lbl} normal O{opt}g{g}: {detail}")
         av13_r_pre = "local function note() for i=1,100 do end end\nlocal x={}\n"
         av13_r4_b33 = av13_r_pre + "local function p(y) local f=x.a return y end do local a={} local v=x.a end local h=if true then note else print\n" + "h()\n" * 20
         av13_r4_print = av13_r_pre + "local function p(y) local f=print return y end do local a={} local v=print end local h=if true then note else print\n" + "h()\n" * 20
@@ -2388,6 +2532,81 @@ print(big(2))
         r5_cross_p_s = av13_r_pre + "local function pre() x.a=1 end\nlocal function pa(y) print(y) return y end\nlocal h=if true then note else print\nlocal function pb() pre() return note end\n" + "h()\n" * 20
         sv13_store_t_p = "local function note() for i=1,100 do end end\nlocal t={}\nlocal function p(y) t.v = y return y end t.p = p local h=if true then note else print\n" + "h()\n" * 20
         sv13_store_t_p_2 = "local function note() for i=1,100 do end end\nlocal t, k = {}, 1\nlocal function p(y) t.v = k return y end t.p = p local h=if true then note else print\n" + "h()\n" * 20
+        av14b_r6a = "local function note() for i=1,100 do end end\nlocal t={}\nlocal function p(y) t.v=1 print(y) return y end " + "t.p=p note() " * 20 + "\nreturn t.v, t.p==p\n"
+        av14b_r6b = "local t={}\nlocal function pre() t.z=1 end\nlocal function g()\nlocal function h() for i=1,100 do end end\nlocal u={}\n" + "u.a=h h()\n" * 20 + "end\nlocal function q(y) pre() return y end\nreturn pcall(g)\n"
+        oc30_r6_tpk = "local function note() for i=1,100 do end end\nlocal t={}\nlocal function k() end\nlocal function p(y) t.v=1 print(y) return y end " + "t.p=k note() " * 20 + "\nreturn t.v\n"
+        oc30_r6_tpv = "local function note() for i=1,100 do end end\nlocal t={}\nlocal v={}\nlocal function p(y) t.v=1 print(y) return y end " + "t.p=v note() " * 20 + "\nreturn t.v\n"
+        oc30_r6_tvv = "local function note() for i=1,100 do end end\nlocal t={}\nlocal v={}\nlocal function p(y) t.v=1 print(y) return y end " + "t.v=v note() " * 20 + "\nreturn t.v\n"
+        oc30_r6arg_tpp = "local function note(a) for i=1,100 do end end\nlocal t={}\nlocal function k() end\nlocal v={}\nlocal function p(y) t.v=1 print(y) return y end " + "t.p=p note(1) " * 20 + "\nreturn t.v\n"
+        oc31_pre = "local function note(a) for i=1,100 do end end\nlocal t={x=1}\nlocal u={}\nlocal c=0\nlocal function k() end\nlocal v={}\n"
+        oc31_mret_c18 = oc31_pre + "local function p(y) t.v=k return y, 1 end " + "t.v=k note() " * 20 + "\nreturn t.v, t.p==p, G\n"
+        oc31_mret_neg = oc31_pre + "local function p(y) t.v=1 print(y) return y, 1 end " + "t.v=k note() " * 20 + "\nreturn t.v, t.p==p\n"
+        oc31_r6key_key = oc31_pre + "local function p(y) t.v=k return y end " + "t.p=k note() " * 20 + "\nreturn t.v, t.p, u.v, G, H\n"
+        oc31_r6key_tbl = oc31_pre + "local function p(y) t.v=k return y end " + "u.v=k note() " * 20 + "\nreturn t.v, t.p, u.v, G, H\n"
+        oc31_r6key_val = oc31_pre + "local function p(y) t.v=k return y end " + "t.v=v note() " * 20 + "\nreturn t.v, t.p, u.v, G, H\n"
+        oc31_r6key_glb = oc31_pre + "local function p(y) G=y return y end " + "H=note note() " * 20 + "\nreturn t.v, t.p, u.v, G, H\n"
+        oc31_r6key_par = oc31_pre + "local function p(y) t.v=y return y end " + "t.v=k note() " * 20 + "\nreturn t.v, t.p, u.v, G, H\n"
+        oc31_r6key_idx = oc31_pre + "local function p(y) t[1]=k return y end " + "t[2]=k note() " * 20 + "\nreturn t.v, t.p, u.v, G, H\n"
+        oc31_r6key_mret = oc31_pre + "local function p(y) t.v=k return y, 1 end " + "t.p=k note() " * 20 + "\nreturn t.v, t.p, u.v, G, H\n"
+        oc31_r6key_const = oc31_pre + "local function p(y) t.v=1 return y end " + "t.v=k note() " * 20 + "\nreturn t.v\n"
+        oc31_mret_neg_concat = oc31_pre + 'local s=tostring(1)\nlocal function p(y) t.v=1 print(y) return y, s.."a" end ' + "t.v=k note() " * 20 + "\nreturn t.v\n"
+        oc31_r6key_val_G_k = oc31_pre + "local function p(y) t.v=G return y end " + "t.v=k note() " * 20 + "\nreturn t.v\n"
+        oc31_r6key_val_msin_k = oc31_pre + "local function p(y) t.v=math.sin return y end " + "t.v=k note() " * 20 + "\nreturn t.v\n"
+        oc32_ctl_tmp_ma = 'local function note(a) for i=1,100 do end end\nlocal t={x=1} local u={} local tt={t} local c=0 local m=0 m=m+1\nlocal function k() end\nlocal function p(y, w) u.v=w return y end ' + 't.v, u.v = 5, 6 note() ' * 20 + '\nreturn t.v\n'
+        oc32_rw_cf2_cd = 'local function note(a) for i=1,100 do end end\nlocal t={x=1} local c=0 local d=0 local e=1 local s="key"\nlocal function k() end\nlocal function p(y) t.v=c return y end ' + 't.v=d note() ' * 20 + '\nreturn t.v\n'
+        oc32_rw_cf2_par2_c = 'local function note(a) for i=1,100 do end end\nlocal t={x=1} local c=0 local d=0 local e=1 local s="key"\nlocal function k() end\nlocal function p(y, w) t.v=w return y end ' + 't.v=c note() ' * 20 + '\nreturn t.v\n'
+        oc32_rw_mx2_concat = 'local function note(a) for i=1,100 do end end\nlocal t={x=1} local u={} local tt={t} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) t.v=k return y, s.."a" end ' + 't.v=k note() ' * 20 + '\nreturn t.v\n'
+        oc32_rw_fp_mret_idx = 'local function note(a) for i=1,100 do end end\nlocal t={x=1} local u={} local tt={t} local c=0 local n=2 local s="key" local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) t.v=k return y, t.x end ' + 't.v=k note() ' * 20 + '\nreturn t.v\n'
+        oc32_rw_mx3g_neg = 'local function note(a) for i=1,100 do end end\nlocal t={x=1} local u={} local tt={t} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y) t.v=k return y, -m end ' + 't.v=k note(1) ' * 20 + '\nreturn t.v\n'
+        oc32_rw_mx4t_neg = 'local function note(a) for i=1,100 do end end\nlocal t={x=1} local s=tostring(1) local m=0 m=m+1\nlocal function k() end\nlocal function p(y) t.v=k return y, -m end ' + 't.v=k note(-m) ' * 20 + '\nreturn t.v\n'
+        g2_mx4t_nested_arg = 'local function note(a) for i=1,100 do end end\nlocal t={x=1} local m=0 m=m+1 local function k() end local function f(x) return x + 1 end\nlocal function p(y) t.v=k return y, -m end ' + 't.v=k note(f(-m)) ' * 20 + '\nreturn t.v\n'
+        oc33_hdr = 'local function note(a) for i=1,100 do end end\nlocal t={x=1} local u={} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\n'
+        oc33_lb_xlt_ml_prev = oc33_hdr + 'local function p(y)\n t.a=1\n t.b=k\n return y\nend\n' + 't.a=1\nt.b=k note()\n' * 20 + 'return t.b, t.v\n'
+        oc33_lb_xlt_mx_argnext = oc33_hdr + 'local function p(y)\n t.v=k\n return y,\n -m\nend\n' + 't.v=k note(\n-m)\n' * 20 + 'return t.b, t.v\n'
+        oc33_lb_xl2_glb_prev = oc33_hdr + 'local function p(y)\n G=k\n t.b=k\n return y\nend\n' + 'G=k\nt.b=k note()\n' * 20 + 'return t.b\n'
+        oc33_lb_xl2_set2_same_ml = oc33_hdr + 'local function p(y)\n t.a=k\n t.b=k\n return y\nend\n' + 't.a=k t.b=k note()\n' * 20 + 'return t.b\n'
+        # Opus C38/C39 Option (b1) must-be-0 twin pins (VW3_wcall, F1, F2, F3, F4, F4b, F6a, F6b, F8, B4_orf, B5_orr):
+        oc39_hdr = (
+            'local function note(a) for i=1,100 do end end\n'
+            'local t={x=1} local u={} local s=tostring(1) local m=0 m=m+1 local n=0 n=n+1 local r=0 r=r+1 '
+            'local q=G0 local w=G1 local function k() end local function f(x) return x end '
+            'local m2=0 m2=m2+1 local s3=tostring(3) local tt={x={}}\n'
+        )
+        oc39_st10 = 't.a=m t.c=r t.d=s t.e=m2 t.f=s3 t.g=w t.h=q t.i=f t.j=u'
+        oc38_vw3_wcall = oc39_hdr + 'local function p(y)\n n = q and t.x\n t.b = k\n return y\nend\n' + 'n = q and t.x t.b = k note() ' * 20 + '\nreturn t.b, n\n'
+        oc39_f1_otbl = oc39_hdr + f'local function p(y) if q then {oc39_st10} end t.b=k return y end ' + f'if q then u.a=m t.c=r t.d=s t.e=m2 t.f=s3 t.g=w t.h=q t.i=f t.j=u end t.b=k note() ' * 20 + '\nreturn t.b\n'
+        oc39_f1_reord = oc39_hdr + f'local function p(y) if q then {oc39_st10} end t.b=k return y end ' + f'if q then t.c=r t.a=m t.d=s t.e=m2 t.f=s3 t.g=w t.h=q t.i=f t.j=u end t.b=k note() ' * 20 + '\nreturn t.b\n'
+        oc39_f1_wh_exact = oc39_hdr + f'local function p(y) while q do {oc39_st10} end t.b=k return y end ' + f'while q do {oc39_st10} end t.b=k note() ' * 20 + '\nreturn t.b\n'
+        oc39_f2_or_flat = oc39_hdr + 'local function p(y) if m == r then n = q or r end return y end ' + 'n = q or r note() ' * 20 + '\nreturn n\n'
+        oc39_f2_or_wrongbr = oc39_hdr + 'local function p(y) if m == r then n = q or r end return y end ' + 'if m ~= r then n = q or r end note() ' * 20 + '\nreturn n\n'
+        oc39_b5_orr_np = oc39_hdr + 'local function p(y) t.b=k n = q or r return y end ' + 'n = q or r note() ' * 20 + '\nreturn t.b, n\n'
+        oc39_b4_orf_o1 = oc39_hdr + 'local function p(y) n = f(m) or r return y end ' + 'n = m or r note() ' * 20 + '\nreturn n\n'
+        oc39_f3_kk = oc39_hdr + 'local function p(y) t.b=k k(k()) return y end ' + 't.b=k note() ' * 20 + '\nreturn t.b\n'
+        oc39_f3_add = oc39_hdr + 'local function p(y) t.b=k k(m+1) return y end ' + 't.b=k note() ' * 20 + '\nreturn t.b\n'
+        oc39_f4_k2 = oc39_hdr + 'local function p(y) if q then t.a=m t.c=r t.d=s t.e=m2 t.f=s3 n=m+1 t.g=w t.h=q t.i=f t.j=u end t.b=k return y end ' + 'if q then t.a=m t.c=r t.d=s t.e=m2 t.f=s3 n=m+2 t.g=w t.h=q t.i=f t.j=u end t.b=k note() ' * 20 + '\nreturn t.b, n\n'
+        oc39_f4_src = oc39_hdr + 'local function p(y) if q then t.a=m t.c=r t.d=s t.e=m2 t.f=s3 n=m+1 t.g=w t.h=q t.i=f t.j=u end t.b=k return y end ' + 'if q then t.a=m t.c=r t.d=s t.e=m2 t.f=s3 n=r+1 t.g=w t.h=q t.i=f t.j=u end t.b=k note() ' * 20 + '\nreturn t.b, n\n'
+        oc39_f4b_or_rhs = oc39_hdr + 'local function p(y) if q then t.a=m t.c=r t.d=s t.e=m2 t.f=s3 n=q or r t.g=w t.h=q t.i=f t.j=u end t.b=k return y end ' + 'if q then t.a=m t.c=r t.d=s t.e=m2 t.f=s3 n=q or m t.g=w t.h=q t.i=f t.j=u end t.b=k note() ' * 20 + '\nreturn t.b, n\n'
+        oc39_f4b_ife_sw = oc39_hdr + 'local function p(y) if q then t.a=m t.c=r t.d=s t.e=m2 t.f=s3 n=if q then r else m t.g=w t.h=q t.i=f t.j=u end t.b=k return y end ' + 'if q then t.a=m t.c=r t.d=s t.e=m2 t.f=s3 n=if q then m else r t.g=w t.h=q t.i=f t.j=u end t.b=k note() ' * 20 + '\nreturn t.b, n\n'
+        oc39_f4b_lt_gt = oc39_hdr + 'local function p(y) if q then t.a=m t.c=r t.d=s t.e=m2 t.f=s3 n=m<r t.g=w t.h=q t.i=f t.j=u end t.b=k return y end ' + 'if q then t.a=m t.c=r t.d=s t.e=m2 t.f=s3 n=m>r t.g=w t.h=q t.i=f t.j=u end t.b=k note() ' * 20 + '\nreturn t.b, n\n'
+        oc39_f4b_tbl_k = oc39_hdr + 'local function p(y) if q then t.a=m t.c=r t.d=s t.e=m2 t.f=s3 n={} t.g=w t.h=q t.i=f t.j=u end t.b=k return y end ' + 'if q then t.a=m t.c=r t.d=s t.e=m2 t.f=s3 n=5 t.g=w t.h=q t.i=f t.j=u end t.b=k note() ' * 20 + '\nreturn t.b, n\n'
+        oc39_f6a_noret = oc39_hdr + 'local function p(y) if q then t.a=m t.c=r t.d=s t.e=m2 t.f=s3 return y end t.g=w t.h=q t.i=f t.j=u t.l=n t.b=k return y end ' + 'if q then t.a=m t.c=r t.d=s t.e=m2 t.f=s3 end t.g=w t.h=q t.i=f t.j=u t.l=n t.b=k note() ' * 20 + '\nreturn t.b\n'
+        oc39_f6b_pz_half = oc39_hdr + 'local function p(y, z) if z then t.a=m t.c=r t.d=s t.e=m2 t.f=s3 end t.g=w t.h=q t.i=f t.j=u t.l=n t.b=k return y end ' + 't.a=m t.c=r t.g=w t.h=q t.i=f t.j=u t.l=n t.b=k note() ' * 20 + '\nreturn t.b\n'
+        oc39_f6b_pze_both = oc39_hdr + 'local function p(y, z) if z then t.a=m t.c=r t.d=s t.e=m2 else t.f=s3 t.g=w t.h=q end t.i=f t.j=u t.l=n t.b=k return y end ' + 't.a=m t.c=r t.d=s t.e=m2 t.f=s3 t.g=w t.h=q t.i=f t.j=u t.l=n t.b=k note() ' * 20 + '\nreturn t.b\n'
+        oc39_f6b_pze_none = oc39_hdr + 'local function p(y, z) if z then t.a=m t.c=r t.d=s t.e=m2 else t.f=s3 t.g=w t.h=q end t.i=f t.j=u t.l=n t.b=k return y end ' + 't.i=f t.j=u t.l=n t.b=k note() ' * 20 + '\nreturn t.b\n'
+        oc39_f8_val_loc = oc39_hdr + f'local function p(y) if q then t.z={{}} {oc39_st10} end t.b=k return y end ' + f'if q then t.z=m {oc39_st10} end t.b=k note() ' * 20 + '\nreturn t.b\n'
+        oc39_f8_tbl_loc = oc39_hdr + f'local function p(y) if q then tt.x.y=m {oc39_st10} end t.b=k return y end ' + f'if q then u.y=m {oc39_st10} end t.b=k note() ' * 20 + '\nreturn t.b\n'
+        oc39_f8_key_loc = oc39_hdr + f'local function p(y) if q then t[m+1]=r {oc39_st10} end t.b=k return y end ' + f'if q then t[m]=r {oc39_st10} end t.b=k note() ' * 20 + '\nreturn t.b\n'
+        oc39_f8_br_loc = oc39_hdr + f'local function p(y) if #s == r then {oc39_st10} t.l=n end t.b=k return y end ' + f'if n == r then {oc39_st10} t.l=n end t.b=k note() ' * 20 + '\nreturn t.b\n'
+        oc39_f8_om_loc = oc39_hdr + 'local function p(y) if q then t.a=m t.c=r t.d=s t.e=m2 t.f=s3 n=t.x+m t.g=w t.h=q t.i=f t.j=u end t.b=k return y end ' + 'if q then t.a=m t.c=r t.d=s t.e=m2 t.f=s3 n=r+m t.g=w t.h=q t.i=f t.j=u end t.b=k note() ' * 20 + '\nreturn t.b, n\n'
+        oc32_c18_par2k = 'local function note(a) for i=1,100 do end end\nlocal t={x=1} local u={} local tt={t} local s=tostring(1) local m=0 m=m+1\nlocal function k() end local function f(x) return x end\nlocal function p(y, w) t.v=w return y end ' + 't.v=k note() ' * 20 + '\nreturn t.v\n'
+        oc32_c18g2_cf_c = 'local function note(a) for i=1,100 do end end\nlocal t={x=1} local c=0 local s="key"\nlocal function k() end\nlocal function p(y) t.v=c return y end ' + 't.v=c note() ' * 20 + '\nreturn t.v\n'
+        oc30_r6arg_stpar = "local function note(a) for i=1,100 do end end\nlocal t={}\nlocal function k() end\nlocal v={}\nlocal function p(y) t.v=y return y end " + "t.v=k note(1) " * 20 + "\nreturn t.v\n"
+        oc30_r6c18_self = "local function note() for i=1,100 do end end\nlocal t={}\nlocal function p(y) t.p = p return y end " + "t.p=p note() " * 20 + "\nreturn t.v, t.p==p\n"
+        oc30_r6arg_c18_par = "local function note(a) for i=1,100 do end end\nlocal t={}\nlocal function k() end\nlocal v={}\nlocal function p(y) t.v=y return y end " + "t.v=note note(1) " * 20 + "\nreturn t.v\n"
+        oc30_b40ctl_r104 = 'local events = {} local function V(tag, n) events[#events + 1] = tag .. ":" .. tostring(n) return n end local function B(b) return b end local function run(n) local i = 0 while i < 4 do i += 1 if B(i == 3) then continue end if (B(n == 7) and V("x", -n) >= V("y", 2)) or B(false) then elseif V("v", i) <= 1 then break elseif i <= n then return n end end return -i end print(run(0), run(1), run(2), run(7)) print(table.concat(events, " "))\n'
+        oc30_e2actl_r104 = 'local LOG = {} local function T(k) LOG[#LOG + 1] = "T " .. tostring(k) return k end local function f(a) T(1) if a > 1 then do return "early" end T(2) end T(3) do return a end T(4) return "dead" end for a = 0, 3 do LOG[#LOG + 1] = tostring(f(a)) end print(table.concat(LOG, " ")) return #LOG\n'
+        oc30_re_tw_x2 = "local function note() for i=1,100 do end end\nlocal x={} local function p(y) local f=x.a return y end local h=print do local f=x.a end h=note h() h()\n"
+        oc30_argctl_x20 = "local function note() for i=1,100 do end end\nlocal t={} local function q() " + " ".join(f"t.f{i}={i}" for i in range(14)) + " return note end do local a=0 " + " ".join(f"t.f{i}={i}" for i in range(14)) + " end local h=note" + " h(1)" * 20 + "\n"
         s7_forloop = "local function note() return 1 end local function a(t) for _, v in t do end local function y() return 2 end return y(), 1 end local function b() return note() end return a({}), b()\n"
         s7_ifblock = "local function note() return 1 end local function a(c) if c then local t = {} print(t ~= nil) end local function y() return 2 end return y(), 1 end local function b() return note() end return a(true), b()\n"
         s7_wrapcall = "local function note() return 1 end local function a() return note() end local function b() return coroutine.wrap(note)() end return a(), b()\n"
@@ -2544,6 +2763,121 @@ print(big(2))
             ("R5_cross_s_p_O2", r5_cross_s_p, 2, "(nil or "),
             ("R5_cross_p_s_O1", r5_cross_p_s, 1, "(nil or "),
             ("R5_cross_p_s_O2", r5_cross_p_s, 2, "(nil or "),
+            ("AV14B_R6A_O1", av14b_r6a, 1, "(nil or "),
+            ("AV14B_R6A_O2", av14b_r6a, 2, "(nil or "),
+            ("AV14B_R6B_O1", av14b_r6b, 1, "(nil or "),
+            ("AV14B_R6B_O2", av14b_r6b, 2, "(nil or "),
+            ("OC30_R6_tpk_O1", oc30_r6_tpk, 1, "(nil or "),
+            ("OC30_R6_tpk_O2", oc30_r6_tpk, 2, "(nil or "),
+            ("OC30_R6_tpv_O1", oc30_r6_tpv, 1, "(nil or "),
+            ("OC30_R6_tpv_O2", oc30_r6_tpv, 2, "(nil or "),
+            ("OC30_R6_tvv_O1", oc30_r6_tvv, 1, "(nil or "),
+            ("OC30_R6_tvv_O2", oc30_r6_tvv, 2, "(nil or "),
+            ("OC30_R6ARG_tpp_O1", oc30_r6arg_tpp, 1, "(nil or "),
+            ("OC30_R6ARG_tpp_O2", oc30_r6arg_tpp, 2, "(nil or "),
+            ("OC30_R6ARG_stpar_O1", oc30_r6arg_stpar, 1, "(nil or "),
+            ("OC30_R6ARG_stpar_O2", oc30_r6arg_stpar, 2, "(nil or "),
+            ("OC30_B40CTL_R104_O1", oc30_b40ctl_r104, 1, "(nil or "),
+            ("OC30_B40CTL_R104_O2", oc30_b40ctl_r104, 2, "(nil or "),
+            ("OC30_E2ACTL_R104_O1", oc30_e2actl_r104, 1, "(nil or "),
+            ("OC30_E2ACTL_R104_O2", oc30_e2actl_r104, 2, "(nil or "),
+            ("OC31_MRET_NEG_O1", oc31_mret_neg, 1, "(nil or "),
+            ("OC31_MRET_NEG_O2", oc31_mret_neg, 2, "(nil or "),
+            ("OC31_R6KEY_key_O1", oc31_r6key_key, 1, "(nil or "),
+            ("OC31_R6KEY_key_O2", oc31_r6key_key, 2, "(nil or "),
+            ("OC31_R6KEY_tbl_O1", oc31_r6key_tbl, 1, "(nil or "),
+            ("OC31_R6KEY_tbl_O2", oc31_r6key_tbl, 2, "(nil or "),
+            ("OC31_R6KEY_val_O1", oc31_r6key_val, 1, "(nil or "),
+            ("OC31_R6KEY_val_O2", oc31_r6key_val, 2, "(nil or "),
+            ("OC31_R6KEY_glb_O1", oc31_r6key_glb, 1, "(nil or "),
+            ("OC31_R6KEY_glb_O2", oc31_r6key_glb, 2, "(nil or "),
+            ("OC31_R6KEY_par_O1", oc31_r6key_par, 1, "(nil or "),
+            ("OC31_R6KEY_par_O2", oc31_r6key_par, 2, "(nil or "),
+            ("OC31_R6KEY_idx_O1", oc31_r6key_idx, 1, "(nil or "),
+            ("OC31_R6KEY_idx_O2", oc31_r6key_idx, 2, "(nil or "),
+            ("OC31_R6KEY_MRET_key_O1", oc31_r6key_mret, 1, "(nil or "),
+            ("OC31_R6KEY_MRET_key_O2", oc31_r6key_mret, 2, "(nil or "),
+            ("OC31_R6KEY_const_1_vs_k_O1", oc31_r6key_const, 1, "(nil or "),
+            ("OC31_R6KEY_const_1_vs_k_O2", oc31_r6key_const, 2, "(nil or "),
+            ("OC31_MRET_NEG_concat_O1", oc31_mret_neg_concat, 1, "(nil or "),
+            ("OC31_MRET_NEG_concat_O2", oc31_mret_neg_concat, 2, "(nil or "),
+            ("OC31_R6KEY_val_G_k_O1", oc31_r6key_val_G_k, 1, "(nil or "),
+            ("OC31_R6KEY_val_G_k_O2", oc31_r6key_val_G_k, 2, "(nil or "),
+            ("OC31_R6KEY_val_msin_k_O1", oc31_r6key_val_msin_k, 1, "(nil or "),
+            ("OC31_R6KEY_val_msin_k_O2", oc31_r6key_val_msin_k, 2, "(nil or "),
+            ("OC32_CTL_TMP_ma_O1", oc32_ctl_tmp_ma, 1, "(nil or "),
+            ("OC32_CTL_TMP_ma_O2", oc32_ctl_tmp_ma, 2, "(nil or "),
+            ("OC32_RW_CF2_cd_same0_O1", oc32_rw_cf2_cd, 1, "(nil or "),
+            ("OC32_RW_CF2_cd_same0_O2", oc32_rw_cf2_cd, 2, "(nil or "),
+            ("OC32_RW_CF2_par2_c_O1", oc32_rw_cf2_par2_c, 1, "(nil or "),
+            ("OC32_RW_CF2_par2_c_O2", oc32_rw_cf2_par2_c, 2, "(nil or "),
+            ("OC32_RW_MX2_concat_O1", oc32_rw_mx2_concat, 1, "(nil or "),
+            ("OC32_RW_MX2_concat_O2", oc32_rw_mx2_concat, 2, "(nil or "),
+            ("OC32_RW_FP_mret_idx_O1", oc32_rw_fp_mret_idx, 1, "(nil or "),
+            ("OC32_RW_FP_mret_idx_O2", oc32_rw_fp_mret_idx, 2, "(nil or "),
+            ("OC32_RW_MX3G_neg_O1", oc32_rw_mx3g_neg, 1, "(nil or "),
+            ("OC32_RW_MX3G_neg_O2", oc32_rw_mx3g_neg, 2, "(nil or "),
+            ("OC32_RW_MX4T_neg_O1", oc32_rw_mx4t_neg, 1, "(nil or "),
+            ("OC32_RW_MX4T_neg_O2", oc32_rw_mx4t_neg, 2, "(nil or "),
+            ("G2_mx4t_nested_call_arg_O1", g2_mx4t_nested_arg, 1, "(nil or "),
+            ("G2_mx4t_nested_call_arg_O2", g2_mx4t_nested_arg, 2, "(nil or "),
+            ("OC33_LB_XLT_ml_prevline_O1", oc33_lb_xlt_ml_prev, 1, "(nil or "),
+            ("OC33_LB_XLT_ml_prevline_O2", oc33_lb_xlt_ml_prev, 2, "(nil or "),
+            ("OC33_LB_XLT_mx_argnext_O1", oc33_lb_xlt_mx_argnext, 1, "(nil or "),
+            ("OC33_LB_XLT_mx_argnext_O2", oc33_lb_xlt_mx_argnext, 2, "(nil or "),
+            ("OC33_LB_XL2_glb_prevline_ml_O1", oc33_lb_xl2_glb_prev, 1, "(nil or "),
+            ("OC33_LB_XL2_glb_prevline_ml_O2", oc33_lb_xl2_glb_prev, 2, "(nil or "),
+            ("OC33_LB_XL2_set2_sameline_ml_O1", oc33_lb_xl2_set2_same_ml, 1, "(nil or "),
+            ("OC33_LB_XL2_set2_sameline_ml_O2", oc33_lb_xl2_set2_same_ml, 2, "(nil or "),
+            # Opus C38/C39 Option (b1) must-be-0 twin pins (VW3_wcall, F1, F2, F3, F4, F4b, F6a, F6b, F8, B4_orf, B5_orr):
+            ("OC38_VW3_wcall_O2", oc38_vw3_wcall, 2, "(nil or "),
+            ("OC39b_F1_otbl_O1", oc39_f1_otbl, 1, "(nil or "),
+            ("OC39b_F1_otbl_O2", oc39_f1_otbl, 2, "(nil or "),
+            ("OC39b_F1_reord_O1", oc39_f1_reord, 1, "(nil or "),
+            ("OC39b_F1_reord_O2", oc39_f1_reord, 2, "(nil or "),
+            ("OC39b_F1_wh_exact_O1", oc39_f1_wh_exact, 1, "(nil or "),
+            ("OC39b_F1_wh_exact_O2", oc39_f1_wh_exact, 2, "(nil or "),
+            ("OC39b_F2_or_flat_O1", oc39_f2_or_flat, 1, "(nil or "),
+            ("OC39b_F2_or_flat_O2", oc39_f2_or_flat, 2, "(nil or "),
+            ("OC39b_F2_or_wrongbr_O1", oc39_f2_or_wrongbr, 1, "(nil or "),
+            ("OC39b_F2_or_wrongbr_O2", oc39_f2_or_wrongbr, 2, "(nil or "),
+            ("OC39b_B5_orr_exactNP_O1", oc39_b5_orr_np, 1, "(nil or "),
+            ("OC39b_B5_orr_exactNP_O2", oc39_b5_orr_np, 2, "(nil or "),
+            ("OC39b_B4_orf_flat_O1", oc39_b4_orf_o1, 1, "(nil or "),
+            ("OC39b_F3_kk_O1", oc39_f3_kk, 1, "(nil or "),
+            ("OC39b_F3_kk_O2", oc39_f3_kk, 2, "(nil or "),
+            ("OC39b_F3_add_O1", oc39_f3_add, 1, "(nil or "),
+            ("OC39b_F3_add_O2", oc39_f3_add, 2, "(nil or "),
+            ("OC39b_F4_k2_O1", oc39_f4_k2, 1, "(nil or "),
+            ("OC39b_F4_k2_O2", oc39_f4_k2, 2, "(nil or "),
+            ("OC39b_F4_src_O1", oc39_f4_src, 1, "(nil or "),
+            ("OC39b_F4_src_O2", oc39_f4_src, 2, "(nil or "),
+            ("OC39b_F4b_or_rhs_O1", oc39_f4b_or_rhs, 1, "(nil or "),
+            ("OC39b_F4b_or_rhs_O2", oc39_f4b_or_rhs, 2, "(nil or "),
+            ("OC39b_F4b_ife_sw_O1", oc39_f4b_ife_sw, 1, "(nil or "),
+            ("OC39b_F4b_ife_sw_O2", oc39_f4b_ife_sw, 2, "(nil or "),
+            ("OC39b_F4b_lt_gt_O1", oc39_f4b_lt_gt, 1, "(nil or "),
+            ("OC39b_F4b_lt_gt_O2", oc39_f4b_lt_gt, 2, "(nil or "),
+            ("OC39b_F4b_tbl_k_O1", oc39_f4b_tbl_k, 1, "(nil or "),
+            ("OC39b_F4b_tbl_k_O2", oc39_f4b_tbl_k, 2, "(nil or "),
+            ("OC39b_F6a_noret_O1", oc39_f6a_noret, 1, "(nil or "),
+            ("OC39b_F6a_noret_O2", oc39_f6a_noret, 2, "(nil or "),
+            ("OC39b_F6b_pz_half_O1", oc39_f6b_pz_half, 1, "(nil or "),
+            ("OC39b_F6b_pz_half_O2", oc39_f6b_pz_half, 2, "(nil or "),
+            ("OC39b_F6b_pze_both_O1", oc39_f6b_pze_both, 1, "(nil or "),
+            ("OC39b_F6b_pze_both_O2", oc39_f6b_pze_both, 2, "(nil or "),
+            ("OC39b_F6b_pze_none_O1", oc39_f6b_pze_none, 1, "(nil or "),
+            ("OC39b_F6b_pze_none_O2", oc39_f6b_pze_none, 2, "(nil or "),
+            ("OC39b_F8_val_loc_O1", oc39_f8_val_loc, 1, "(nil or "),
+            ("OC39b_F8_val_loc_O2", oc39_f8_val_loc, 2, "(nil or "),
+            ("OC39b_F8_tbl_loc_O1", oc39_f8_tbl_loc, 1, "(nil or "),
+            ("OC39b_F8_tbl_loc_O2", oc39_f8_tbl_loc, 2, "(nil or "),
+            ("OC39b_F8_key_loc_O1", oc39_f8_key_loc, 1, "(nil or "),
+            ("OC39b_F8_key_loc_O2", oc39_f8_key_loc, 2, "(nil or "),
+            ("OC39b_F8_br_loc_O1", oc39_f8_br_loc, 1, "(nil or "),
+            ("OC39b_F8_br_loc_O2", oc39_f8_br_loc, 2, "(nil or "),
+            ("OC39b_F8_om_loc_O1", oc39_f8_om_loc, 1, "(nil or "),
+            ("OC39b_F8_om_loc_O2", oc39_f8_om_loc, 2, "(nil or "),
             ("Sonnet_v7_forloop", s7_forloop, 1, "(nil or "),
             ("Sonnet_v7_ifblock", s7_ifblock, 1, "(nil or "),
             ("Sonnet_v7_wrapcall", s7_wrapcall, 1, "(nil or "),
@@ -2568,17 +2902,30 @@ print(big(2))
                     self.assertNotIn(forbid, text)
                     ok1, got, _ = H.run_program(text, opt, g)
                     self.assertTrue(ok1 and got == exp, got)
-        # Opus C28: exact == 20 guards required on byte-identical R4 / R2S / store_t_p_2 shapes
-        # (their O2 identity twins OC28_R4TW/R4I/OV13_R2SI/OC28_R2SI2 print false without them).
-        for label, src, opt in (
-            ("AV13_R4_b33_O1", av13_r4_b33, 1),
-            ("AV13_R4_b33_O2", av13_r4_b33, 2),
-            ("AV13_R4_both_print_O1", av13_r4_print, 1),
-            ("AV13_R4_both_print_O2", av13_r4_print, 2),
-            ("SV13_S_store_t_p_O1", sv13_store_t_p, 1),
-            ("SV13_S_store_t_p_O2", sv13_store_t_p, 2),
-            ("SV13_S_store_t_p_2_O1", sv13_store_t_p_2, 1),
-            ("SV13_S_store_t_p_2_O2", sv13_store_t_p_2, 2),
+        # Opus C28/C30: exact guard counts on byte/code-identical twins:
+        for label, src, opt, g_exp in (
+            ("AV13_R4_b33_O1", av13_r4_b33, 1, {1: 20, 2: 20}),
+            ("AV13_R4_b33_O2", av13_r4_b33, 2, {1: 20, 2: 20}),
+            ("AV13_R4_both_print_O1", av13_r4_print, 1, {1: 20, 2: 20}),
+            ("AV13_R4_both_print_O2", av13_r4_print, 2, {1: 20, 2: 20}),
+            ("SV13_S_store_t_p_O1", sv13_store_t_p, 1, {1: 20, 2: 20}),
+            ("SV13_S_store_t_p_O2", sv13_store_t_p, 2, {1: 20, 2: 20}),
+            ("SV13_S_store_t_p_2_O1", sv13_store_t_p_2, 1, {1: 20, 2: 20}),
+            ("SV13_S_store_t_p_2_O2", sv13_store_t_p_2, 2, {1: 20, 2: 20}),
+            ("OC30_R6C18_selfstore_O1", oc30_r6c18_self, 1, {1: 20, 2: 20}),
+            ("OC30_R6C18_selfstore_O2", oc30_r6c18_self, 2, {1: 20, 2: 20}),
+            ("OC30_R6ARG_C18_parstore_O1", oc30_r6arg_c18_par, 1, {1: 20, 2: 20}),
+            ("OC30_R6ARG_C18_parstore_O2", oc30_r6arg_c18_par, 2, {1: 20, 2: 20}),
+            ("OC30_RE_TW_x2_O1", oc30_re_tw_x2, 1, {1: 2, 2: 0}),
+            ("OC30_RE_TW_x2_O2", oc30_re_tw_x2, 2, {1: 2, 2: 0}),
+            ("OC28_PRE_TW_big_q_blk_arg_ctl_O1", oc30_argctl_x20, 1, {1: 0, 2: 1}),
+            ("OC28_PRE_TW_big_q_blk_arg_ctl_O2", oc30_argctl_x20, 2, {1: 0, 2: 1}),
+            ("OC31_MRET_C18_tvk_n1_O1", oc31_mret_c18, 1, {1: 20, 2: 20}),
+            ("OC31_MRET_C18_tvk_n1_O2", oc31_mret_c18, 2, {1: 20, 2: 20}),
+            ("OC32_C18_PAR2K_O1", oc32_c18_par2k, 1, {1: 20, 2: 20}),
+            ("OC32_C18_PAR2K_O2", oc32_c18_par2k, 2, {1: 20, 2: 20}),
+            ("OC32_C18G2_CF_c_O1", oc32_c18g2_cf_c, 1, {1: 0, 2: 20}),
+            ("OC32_C18G2_CF_c_O2", oc32_c18g2_cf_c, 2, {1: 0, 2: 20}),
         ):
             for g in (1, 2):
                 with self.subTest(case=label, config=f"O{opt}g{g}"):
@@ -2586,7 +2933,7 @@ print(big(2))
                     self.assertTrue(ok0, exp)
                     okd, text, errs = dec_plain.decompile(bc)
                     self.assertTrue(okd and errs == 0, text)
-                    self.assertEqual(text.count("(nil or "), 20, f"{label} O{opt}g{g} expected 20 guards")
+                    self.assertEqual(text.count("(nil or "), g_exp[g], f"{label} O{opt}g{g} expected {g_exp[g]} guards")
                     ok1, got, _ = H.run_program(text, opt, g)
                     self.assertTrue(ok1 and got == exp, got)
         # Astra S21 permutation invariance: a >4-element table mixing 4 direct-call callbacks with a
@@ -2758,8 +3105,8 @@ print(big(2))
         #   O0 empty children AND O2 zero-opt-witness multiline children (both loops counted).
         import pluau
         bundle_src = BUILD.read_text()
-        m_s5_str_call = "\tstepCallTarget(idx, q, code, multiWrite, cur, srcKind, liveRef, prov, provPc, elev, allSpans, bigSpans, bigRunMemo, qLines, ins, mrBase)"
-        m_s5_blk_call = "\tstepCallTarget(idx, q, code, multiWrite, cur, sk, lr, pr, pp, el, allSpans, bigSpans, bigRunMemo, qLines, ins, mrBase)"
+        m_s5_str_call = "\tstepCallTarget(idx, q, code, multiWrite, cur, srcKind, liveRef, prov, provPc, elev, lprod, bigRunMemo, qLines, ins, mrBase)"
+        m_s5_blk_call = "\tstepCallTarget(idx, q, code, multiWrite, cur, sk, lr, pr, pp, el, lprod, bigRunMemo, qLines, ins, mrBase)"
         m_s5_str = "if ins.op == OP.CALL then\n\t\t\t\t\trecordCallTarget("
         m_s9 = "for _, owner in list do\n\t\tif owner ~= callee and not isAncestorOf("
         m_s10 = "for ln in small.set do"
@@ -2780,23 +3127,23 @@ print(big(2))
         m_dyn_hits = "for _, dt in hits do\n\t\t\t\t\t\tif checkOwnerList("
         m_prov_leaf = "if lvl == 3 then\n\t\tfor _, k in node do\n\t\t\tlocal sp = spanAt(spans, k)\n\t\t\tif sp then\n\t\t\t\tlocal c = sp.cpc or -1"
         m_prov_memo_w = "row[spans] = best"
-        m_s57_lazy_cap = "if j.op == OP.CAPTURE and j.a == 1 then\n\t\t\t\tlocal w = duRun.readWeb(j, j.b, find)"
-        m_s57_lazy_cr = "elseif j.capRefs then\n\t\t\t\tfor cr in j.capRefs do"
-        m_s57_eager_cap = "if (j.op == OP.CAPTURE and j.a == 1 and r == j.b) or (j.capRefs and j.capRefs[r]) then"
-        m_n1_bigstep = "while c >= 0 do\n\t\tlocal hit = row[c]"
+        m_s57_lazy_cap = "if j.a == 1 then\n\t\t\t\t\tlocal w = duRun.readWeb(j, j.b, find)"
+        m_s57_lazy_cr = "if j.capRefs then\n\t\t\t\t\tfor cr in j.capRefs do"
+        m_s57_eager_cap = "if (jop == OP.CAPTURE and j.a == 1 and r == j.b) or (j.capRefs and j.capRefs[r]) then"
+        m_n1_bigstep = "for _, op in ix.presentOps do\n\t\tif not bodyOps[op] then"
         m_s55_ix_leaf = "if lvl == 3 then\n\t\tfor _, k in node do\n\t\t\tlocal l = keyLeaves[k]"
         m_s55_ix_ch = "local nxt = byLvl[lvl + 1]\n\tfor _, ch in node do"
         m_s55_ix_rc = "for _, pn in par[n] do\n\t\t\t\tc += rc[pn]"
         m_s55_up = "for _, pn in par[n] do\n\t\t\t\tif not seen[pn] then"
         m_s60_walk = "while #stack > 0 do\n\t\t\tlocal n = table.remove(stack)\n\t\t\tlocal i = rootPos[n]"
         m_s65_dense = "for _, tr in tl do\n\t\t\tif ptHas(tr, k) then\n\t\t\t\tpos[#pos + 1] = tr"
+        m_s69_hits = "hm[k] = pos\n\treturn pos"
         m_s62_leaf = "for _, lf in leaves do\n\t\tm += rc[lf]"
-        m_s62_cand = "for _, tr in cand do\n\t\tif ix or ptHas(tr, calleeId) then\n\t\t\tlocal tsp = lprod.trieSpans[tr]\n\t\t\tif tsp == true then\n\t\t\t\tbestMin = -2"
-        m_s62_sgl_multi = "for i = hiIdx, 1, -1 do\n\t\t\t\t\t\t\t\tif pmax[i] < single then break end"
-        m_s58_line = "for _, it in el do\n\t\t\t\t\t\t\t\tif ptHas(it.tr, calleeId) and it.cpc < bestCpc then"
+        m_s67_pv = "if lvl == 3 then\n\t\tfor _, k in node do\n\t\t\tlocal c = trieSegMinCpcAtLine(tsi, calleeId, k, unionMemo)"
+        m_s68_seg = "local c = trieNodeMinCpc(tree[nodeIdx], calleeId, memo)\n\t\t\t\tif c < best then best = c end"
         m_s58_sgl = "local function getSingleProdSpans(lprod, calleeId)"
         m_s58_tpm = "local function trieProdMatches(idx, lprod, calleeId, hasLines, pv, dpc)"
-        m_s58_tli = "local function getTrieLineIndex(lprod)"
+        m_s58_tli = "local function getTrieSegIndex(lprod)"
         m_s59_he_small = "for _, e in lprod.paramEntries do\n\t\t\t\t\tif e.pid ~= calleeId and e.pid ~= qId"
         m_s63_he_node = "local function addHeEntryToNode(node, e)"
         m_s63_he_query = "if heNodeMatches(tree[nodeIdx], calleeId, qId, elevOp) then"
@@ -2804,17 +3151,19 @@ print(big(2))
         m_s56_pe_entry = "local function localProdMatches(idx, lprod, calleeId, hasLines, pv, dpc)"
         m_s56_pe_exc = "local c = (sp.pid1 == calleeId) and (sp.cpc2 or math.huge) or (sp.cpc or -1)\n\t\t\t\tif c < best then best = c end"
         m_s66_rw = "local function readsWrites(i)"
+        m_s71_mlp = "local b = ix.byOp[pop]\n\tlocal allowPo = (ins.op ~= OP.GETUPVAL)"
+        m_s71_b40 = "local cix = getCloCalleeIndex(lprod, calleeId)"
         for m, exp_cnt in (
             (m_s5_str_call, 1), (m_s5_blk_call, 2), (m_s5_str, 2), (m_s9, 1), (m_s10, 1),
             (m_s17, 1), (m_s20, 1), (m_s29, 1), (m_s30_for, 1), (m_s30_wh, 1),
             (m_ac_for, 1), (m_ac_wh, 1), (m_pt_add, 1), (m_pt_ul1, 1), (m_pt_ul2, 1),
             (m_r7_leaf, 1), (m_ref_scc, 1), (m_cw_fold, 1), (m_dyn_probe, 1), (m_dyn_hits, 1), (m_prov_leaf, 1), (m_prov_memo_w, 1),
             (m_s57_lazy_cap, 1), (m_s57_lazy_cr, 1), (m_s57_eager_cap, 1), (m_n1_bigstep, 1),
-            (m_s55_ix_leaf, 1), (m_s55_ix_ch, 1), (m_s55_ix_rc, 1), (m_s55_up, 1), (m_s60_walk, 1), (m_s65_dense, 1),
-            (m_s62_leaf, 1), (m_s62_cand, 1), (m_s62_sgl_multi, 1),
-            (m_s58_line, 1), (m_s58_sgl, 1), (m_s58_tpm, 1), (m_s58_tli, 1),
+            (m_s55_ix_leaf, 1), (m_s55_ix_ch, 1), (m_s55_ix_rc, 1), (m_s55_up, 1), (m_s60_walk, 1), (m_s65_dense, 1), (m_s69_hits, 1),
+            (m_s62_leaf, 1), (m_s67_pv, 1), (m_s68_seg, 1),
+            (m_s58_sgl, 1), (m_s58_tpm, 1), (m_s58_tli, 1),
             (m_s59_he_small, 1), (m_s63_he_node, 1), (m_s63_he_query, 1),
-            (m_s56_pe_build, 1), (m_s56_pe_entry, 1), (m_s56_pe_exc, 1), (m_s66_rw, 1),
+            (m_s56_pe_build, 1), (m_s56_pe_entry, 1), (m_s56_pe_exc, 1), (m_s66_rw, 1), (m_s71_mlp, 1), (m_s71_b40, 1),
         ):
             self.assertEqual(bundle_src.count(m), exp_cnt, f"marker count mismatch for {m!r}")
         inst_src = (
@@ -2840,23 +3189,23 @@ print(big(2))
             .replace(m_dyn_hits, "for _, dt in hits do\n\t\t\t\t\t\t_G.__DYN_HITS = (_G.__DYN_HITS or 0) + 1\n\t\t\t\t\t\tif checkOwnerList(", 1)
             .replace(m_prov_leaf, "if lvl == 3 then\n\t\tfor _, k in node do\n\t\t\t_G.__PROV_LEAVES = (_G.__PROV_LEAVES or 0) + 1\n\t\t\tlocal sp = spanAt(spans, k)\n\t\t\tif sp then\n\t\t\t\tlocal c = sp.cpc or -1", 1)
             .replace(m_prov_memo_w, "row[spans] = best\n\t\t_G.__S62_MEM = (_G.__S62_MEM or 0) + 1", 1)
-            .replace(m_s57_lazy_cap, "if j.op == OP.CAPTURE and j.a == 1 then\n\t\t\t\t_G.__S57_REFCAP = (_G.__S57_REFCAP or 0) + 1\n\t\t\t\tlocal w = duRun.readWeb(j, j.b, find)", 1)
-            .replace(m_s57_lazy_cr, "elseif j.capRefs then\n\t\t\t\tfor cr in j.capRefs do\n\t\t\t\t\t_G.__S57_REFCAP = (_G.__S57_REFCAP or 0) + 1", 1)
-            .replace(m_s57_eager_cap, "if (j.op == OP.CAPTURE and j.a == 1 and r == j.b) or (j.capRefs and j.capRefs[r]) then\n\t\t\t\t_G.__S57_REFCAP = (_G.__S57_REFCAP or 0) + 1", 1)
-            .replace(m_n1_bigstep, "while c >= 0 do\n\t\t_G.__N1_BIGSTEP = (_G.__N1_BIGSTEP or 0) + 1\n\t\tlocal hit = row[c]", 1)
+            .replace(m_s57_lazy_cap, "if j.a == 1 then\n\t\t\t\t\t_G.__S57_REFCAP = (_G.__S57_REFCAP or 0) + 1\n\t\t\t\t\tlocal w = duRun.readWeb(j, j.b, find)", 1)
+            .replace(m_s57_lazy_cr, "if j.capRefs then\n\t\t\t\t\tfor cr in j.capRefs do\n\t\t\t\t\t\t_G.__S57_REFCAP = (_G.__S57_REFCAP or 0) + 1", 1)
+            .replace(m_s57_eager_cap, "if (jop == OP.CAPTURE and j.a == 1 and r == j.b) or (j.capRefs and j.capRefs[r]) then\n\t\t\t\t_G.__S57_REFCAP = (_G.__S57_REFCAP or 0) + 1", 1)
+            .replace(m_n1_bigstep, "for _, op in ix.presentOps do\n\t\t_G.__N1_BIGSTEP = (_G.__N1_BIGSTEP or 0) + 1\n\t\tif not bodyOps[op] then", 1)
             .replace(m_s55_ix_leaf, "if lvl == 3 then\n\t\tfor _, k in node do\n\t\t\t_G.__S55_WORK = (_G.__S55_WORK or 0) + 1\n\t\t\tlocal l = keyLeaves[k]", 1)
             .replace(m_s55_ix_ch, "local nxt = byLvl[lvl + 1]\n\tfor _, ch in node do\n\t\t_G.__S55_WORK = (_G.__S55_WORK or 0) + 1", 1)
             .replace(m_s55_ix_rc, "for _, pn in par[n] do\n\t\t\t\t_G.__S55_WORK = (_G.__S55_WORK or 0) + 1\n\t\t\t\tc += rc[pn]", 1)
             .replace(m_s55_up, "for _, pn in par[n] do\n\t\t\t\t_G.__S55_WORK = (_G.__S55_WORK or 0) + 1\n\t\t\t\tif not seen[pn] then", 1)
             .replace(m_s60_walk, "while #stack > 0 do\n\t\t\t_G.__S60_WALK = (_G.__S60_WALK or 0) + 1\n\t\t\tlocal n = table.remove(stack)\n\t\t\tlocal i = rootPos[n]", 1)
             .replace(m_s65_dense, "for _, tr in tl do\n\t\t\t_G.__S65_DENSE = (_G.__S65_DENSE or 0) + 1\n\t\t\tif ptHas(tr, k) then\n\t\t\t\tpos[#pos + 1] = tr", 1)
+            .replace(m_s69_hits, "hm[k] = pos\n\t_G.__S69_HITS = (_G.__S69_HITS or 0) + #pos\n\treturn pos", 1)
             .replace(m_s62_leaf, "for _, lf in leaves do\n\t\t_G.__S62_WORK = (_G.__S62_WORK or 0) + 1\n\t\tm += rc[lf]", 1)
-            .replace(m_s62_cand, "for _, tr in cand do\n\t\t_G.__S62_WORK = (_G.__S62_WORK or 0) + 1\n\t\t_G.__S55_WORK = (_G.__S55_WORK or 0) + 1\n\t\tif ix or ptHas(tr, calleeId) then\n\t\t\tlocal tsp = lprod.trieSpans[tr]\n\t\t\tif tsp == true then\n\t\t\t\tbestMin = -2", 1)
-            .replace(m_s62_sgl_multi, "for i = hiIdx, 1, -1 do\n\t\t\t\t\t\t\t\t_G.__S62_SGL = (_G.__S62_SGL or 0) + 1\n\t\t\t\t\t\t\t\tif pmax[i] < single then break end", 1)
-            .replace(m_s58_line, "for _, it in el do\n\t\t\t\t\t\t\t\t_G.__S58_LINE = (_G.__S58_LINE or 0) + 1\n\t\t\t\t\t\t\t\tif ptHas(it.tr, calleeId) and it.cpc < bestCpc then", 1)
+            .replace(m_s67_pv, "if lvl == 3 then\n\t\tfor _, k in node do\n\t\t\t_G.__S67_PV = (_G.__S67_PV or 0) + 1\n\t\t\t_G.__S62_WORK = (_G.__S62_WORK or 0) + 1\n\t\t\tlocal c = trieSegMinCpcAtLine(tsi, calleeId, k, unionMemo)", 1)
+            .replace(m_s68_seg, "_G.__S68_SEG = (_G.__S68_SEG or 0) + 1\n\t\t\t\t_G.__S62_SGL = (_G.__S62_SGL or 0) + 1\n\t\t\t\tlocal c = trieNodeMinCpc(tree[nodeIdx], calleeId, memo)\n\t\t\t\tif c < best then best = c end", 1)
             .replace(m_s58_sgl, "local function getSingleProdSpans(lprod, calleeId)\n\t_G.__S58_SGL = (_G.__S58_SGL or 0) + 1", 1)
             .replace(m_s58_tpm, "local function trieProdMatches(idx, lprod, calleeId, hasLines, pv, dpc)\n\t_G.__S58_TPM = (_G.__S58_TPM or 0) + 1", 1)
-            .replace(m_s58_tli, "local function getTrieLineIndex(lprod)\n\t_G.__S58_TLI = (_G.__S58_TLI or 0) + 1", 1)
+            .replace(m_s58_tli, "local function getTrieSegIndex(lprod)\n\t_G.__S58_TLI = (_G.__S58_TLI or 0) + 1", 1)
             .replace(m_s59_he_small, "for _, e in lprod.paramEntries do\n\t\t\t\t\t_G.__S56_HE = (_G.__S56_HE or 0) + 1\n\t\t\t\t\tif e.pid ~= calleeId and e.pid ~= qId", 1)
             .replace(m_s63_he_node, "local function addHeEntryToNode(node, e)\n\t_G.__S56_HE = (_G.__S56_HE or 0) + 1\n\t_G.__S63_HE = (_G.__S63_HE or 0) + 1", 1)
             .replace(m_s63_he_query, "_G.__S63_HE = (_G.__S63_HE or 0) + 1\n\t\t\t\t\t\t\tif heNodeMatches(tree[nodeIdx], calleeId, qId, elevOp) then", 1)
@@ -2864,6 +3213,8 @@ print(big(2))
             .replace(m_s56_pe_entry, "local function localProdMatches(idx, lprod, calleeId, hasLines, pv, dpc)\n\t_G.__S56_MATCH = (_G.__S56_MATCH or 0) + 1\n\t_G.__S56_PE = (_G.__S56_PE or 0) + 1", 1)
             .replace(m_s56_pe_exc, "_G.__S56_PE = (_G.__S56_PE or 0) + 1\n\t\t\t\t_G.__S61_EX = (_G.__S61_EX or 0) + 1\n\t\t\t\tlocal c = (sp.pid1 == calleeId) and (sp.cpc2 or math.huge) or (sp.cpc or -1)\n\t\t\t\tif c < best then best = c end", 1)
             .replace(m_s66_rw, "local function readsWrites(i)\n\t_G.__S66_RW = (_G.__S66_RW or 0) + 1", 1)
+            .replace(m_s71_mlp, "_G.__S71_MLP = (_G.__S71_MLP or 0) + 1\n\tlocal b = ix.byOp[pop]\n\tlocal allowPo = (ins.op ~= OP.GETUPVAL)", 1)
+            .replace(m_s71_b40, "_G.__S71_B40 = (_G.__S71_B40 or 0) + 1\n\t\t\tlocal cix = getCloCalleeIndex(lprod, calleeId)", 1)
         )
         vm = pluau.Lua()
         # Retain loaded module and compare `lastErrorCount == 0` directly (no `or 0`, Astra T1!).
@@ -3011,16 +3362,21 @@ print(big(2))
             ("S62_multi_trie", lambda n: "local function note() return 1 end\n" + "do local function b() end local function pick(c) if c then return note else return b end end print(pick) end\n" * n + "local function q(y) print(y) return y end\nlocal h=q(note)\nlocal function q2(y) print(y) return y end\nlocal k=q2(h)\n" + "print(k())\n" * n, 2, "__S62_WORK"),
             ("S62_sgl_multi_iv", lambda n: "local function note() return 1 end\nlocal x={}\nlocal function pre() x.a=1 end\nlocal function q(y) print(y) return y end\nlocal h=q(note)\n" + "do local function b() end local function pick(c) pre() if c then return note else return b end end print(pick) end\n" * n + "print(h())\n" * n, 2, "__S62_SGL"),
             ("S62_mem_linear", lambda n: "local h\nlocal out=0\n" + ("do local function pick() return h end print(pick) end\n" + "do local function fn() return 1 end h=fn local function q(y) print(y) return y end local k=q(fn)\nlocal function g(y) print(y) return y end local kk=g(k) out+=kk() end\n") * n + "return out\n", 2, "__S62_MEM"),
-            ("S63_segtree_he", lambda n: "local function outer()\nlocal x={}\nlocal function pre() x.a=1 end\nlocal function k() for i=1,100 do end return 1 end\nlocal function inner() local o=0\n" + "o+=k()\n" * n + "return o end\n" + "do local function p(y) pre() return y end print(p) end\n" * n + "return inner end print(outer()())\n", 2, "__S63_HE"),
+            ("S63_segtree_he", lambda n: "local function outer()\nlocal x={}\nlocal function note() return debug.info(1,'f') end\nlocal function q(y) x.a=1 return y end\n" + "do local function p(y)\nprint(y)\nreturn y\nend print(p) end\n" * n + "local function inner()\n" + "print(q(note)()==note)\n" * n + "end return inner end print(outer()())\n", 2, "__S63_HE"),
             ("S64_big_footprint_share", lambda n: "local function note() return 1 end\nlocal x={}\n" + "".join(f"local function p{i}(y) print(y) x.a=1 x.b=2 x.c=3 x.d=4 x.e=5 x.f=6 x.g=7 x.h=8 return y end\n" for i in range(n)) + "x.a=1\n" * (32 * n) + "".join(f"print(p{i}(note)())\n" for i in range(n)), 2, "__N1_BIGSTEP"),
             ("S65_dense_cluster", lambda n: "local function note() return 1 end local function a() end " + "do local function b() end local function run(c) local h if c then h=a else h=b end return h() end print(run) end " * (n // 2) + "do local function b() end local function run(c) local h if c then h=note else h=b end return h() end print(run) end " * (n // 2) + "print(note()) " * n + "\n", 1, "__S65_DENSE"),
             ("S66_scan_idx_call", lambda n: 'local function note() return debug.info(1,"f") end local t={d=1} local function p(y) print(y) return y end ' + " ".join(f"local h{i}=p(note) t.c=t.d" for i in range(n)) + "\n" + "t.b=1\n" * (8 * n) + "print(" + ", ".join(f"h{i}()==note" for i in range(n)) + ")\n", 2, "__S66_RW"),
             ("S66_scan_idx_st", lambda n: 'local function note() return debug.info(1,"f") end local t={d=1} local function p(y) t.a=y return y end ' + " ".join(f"local h{i}=p(note) t.c=t.d" for i in range(n)) + "\n" + "t.b=1\n" * (8 * n) + "print(" + ", ".join(f"h{i}()==note" for i in range(n)) + ")\n", 2, "__S66_RW"),
-            ("S59_late_he_O1", lambda n: "local function outer()\n" + "do local function p(x) print(x) return x end print(p) end\n" * n + "local function k() for j=1,3 do print(j) end return 1 end\nlocal function q(y) print(y) return y end local function inner() local o=0 " + "o += k() " * n + "return o end return inner end print(outer()())\n", 1, "__S56_HE"),
+            # Astra v14b S67/S68/S70 linear inner-loop pins:
+            ("S67_inc_prov_trie", lambda n: "local function note() return 1 end\nlocal x={}\nlocal function pre() x.a=1 end\nlocal h=if true then note else print\n" + "do local function q(y) print(y) return y end h=q(h) print(h()) end\n" * n + "do local function b() end local function pick(c) pre() if c then return note else return b end end print(pick) end\n" * (4 * n), 2, "__S67_PV"),
+            ("S68_sgl_overlap_seg", lambda n: "local function note() return 1 end\nlocal x={}\nlocal function pre() x.a=1 end\nlocal h=if true then note else print\n" + "do local function q(y) print(y) return y end local hh=q(note) print(hh()) end\n" * n + "do local function b() end local function pick(c) pre() if c then return note else return b end end print(pick) end\n" * n, 2, "__S68_SEG"),
+            ("S70_distinct_footprints", lambda n: "local function note() return 1 end\nlocal x={}\n" + "".join(f"local function p{i}(y,c) if c then {' '.join('x.z=' + op for j, op in enumerate(['-y','not y','#y','y+1','y-1','y*2','y/2']) if (i >> j) & 1)} end print(y) x.a=1 x.b=2 x.c=3 x.d=4 x.e=5 x.f=6 x.g=7 x.h=8 return y end\n" for i in range(n)) + "x.a=1\n" * (32 * n) + "".join(f"print(p{i}(note,false)())\n" for i in range(n)), 2, "__N1_BIGSTEP"),
+            # v15 self-audit O(1) per-line witness index pins (closes smallByLine / cloByCallee N^2):
+            ("S71_mlp_line_idx", lambda n: "local function note() for i=1,100 do end end local x={} local m=0 " + " ".join("do local function p(y) m+=1 return y end print(p) end" for _ in range(n)) + " " + " ".join("do x.a=1 local h = if true then note else print h() end" for _ in range(n)) + "\n", 2, "__S71_MLP"),
+            ("S71_b40_clo_idx", lambda n: "local function note() for i=1,100 do end end local x={} local m=0 " + " ".join("do local function p() x.a=1 return note end print(p) end" for _ in range(n)) + " local function g() local s=0 " + " ".join("m+=1 s+=note() or 0" for _ in range(n)) + " return s end return pcall(g)\n", 2, "__S71_B40"),
             ("S59b_late_he_O2", lambda n: "local function outer() local x={} " + "do local function p(x) print(x) return x end print(p) end " * n + 'local function q(y) x.a=1 return y end local function note() return debug.info(1,"f") end local function inner() ' + "print(q(note)()==note) " * n + "end return inner end print(outer()())\n", 2, "__S56_HE"),
             ("S60_dyn_neg_miss", lambda n: "local function note() return 1 end local function a() end local function b() end " + "do local function b() end local function run(c) local h if c then h=a else h=b end return h() end print(run) end " * n + "print(note()) " * n + "\n", 1, "__S55_WORK"),
             ("S60_quarter_hit", lambda n: "local function note() return 1 end local function a() end " + "".join("do local function b() end local function run(c) local h if c then h=note else h=b end return h() end print(run) end " if i % 5 == 4 else "do local function b() end local function run(c) local h if c then h=a else h=b end return h() end print(run) end " for i in range(n)) + "print(note()) " * n + "\n", 1, "__S60_WALK"),
-            ("S56b_p2b_he", lambda n: "local function outer() " + " ".join("do local function p(x) print(x) return x end print(p) end" for _ in range(n)) + " local function k() for j = 1, 3 do print(j) end return 1 end local function inner() local o = 0 " + " ".join("o = o + k()" for _ in range(n)) + " return o end return inner end print(outer()())\n", 1, "__S56_HE"),
             ("S56c_ap_param_O2", lambda n: "local out = 0 " + " ".join(f"do local function p(x) print(x) return x end local function k() return {i} end local h = p(k) out = out + h() end" for i in range(n)) + " print(out)\n", 2, "__S56_PE"),
             ("S56c_ap_param_ml_O2", lambda n: "local out = 0\n" + "".join(f"do\nlocal function p(x)\nprint(x)\nreturn x\nend\nlocal function k() return {i} end\nlocal h = p(k)\nout = out + h()\nend\n" for i in range(n)) + "print(out)\n", 2, "__S56_PE"),
             ("S56c_ap_self_dyn_O1", lambda n: "local out = 0 " + " ".join(f"do local function p(x) print(x) return x end local h = nil h = p out = out + h({i}) end" for i in range(n)) + " print(out)\n", 1, "__S56_PE"),
@@ -3030,30 +3386,31 @@ print(big(2))
             ("S56c_ap_mixed_ml_O2", lambda n: "local out = 0\n" + "".join(f"do\nlocal function p(x)\nprint(x)\nreturn x\nend\nlocal function note() return {i} end\nlocal function pick()\nreturn note\nend\nlocal h = pick()\nout = out + h() + p(1)\nend\n" for i in range(n)) + "print(out)\n", 2, "__S56_PE"),
             ("S56c_ap_chain_O2", lambda n: "local out = 0\n" + "".join(f"do local function p(x) print(x)\nreturn x end local function q(x) print(x)\nreturn x end local h = q(p) out = out + h({i}) end " for i in range(n)) + "\nprint(out)\n", 2, "__S56_PE"),
         ):
-            ns = (16, 32, 64, 128, 256) if label == "S57_lazy_refcap" else ((15, 30, 60, 120) if label.startswith("S66_") else ((32, 64, 128, 256) if label == "S63_segtree_he" else ((16, 32, 64) if label == "S64_big_footprint_share" else ((16, 32, 64, 128) if (label.startswith("S45") or label.startswith("S55_") or label.startswith("S56") or label.startswith("S58") or label.startswith("S59") or label.startswith("S60") or label.startswith("S61") or label.startswith("S62") or label.startswith("S65") or label == "SV13_excl_chain") else ((4, 8, 16, 32) if label in ("S47_deep_cyclic_scc", "S51_prov_leaves") else (8, 16, 32, 64))))))
+            ns = (16, 32, 64, 128, 256) if label == "S57_lazy_refcap" else ((48, 96, 192) if label == "S67_inc_prov_trie" else ((64, 128, 256) if label == "S68_sgl_overlap_seg" else ((15, 30, 60, 120) if label.startswith("S66_") else ((32, 64, 128, 256) if label == "S63_segtree_he" else ((16, 32, 64) if label in ("S64_big_footprint_share", "S70_distinct_footprints") else ((16, 32, 64, 128) if (label.startswith("S45") or label.startswith("S55_") or label.startswith("S56") or label.startswith("S58") or label.startswith("S59") or label.startswith("S60") or label.startswith("S61") or label.startswith("S62") or label.startswith("S65") or label.startswith("S71_") or label == "SV13_excl_chain") else ((4, 8, 16, 32) if label in ("S47_deep_cyclic_scc", "S51_prov_leaves") else (8, 16, 32, 64))))))))
             visits = []
             for n in ns:
                 bc = H.compile_src(gen(n), opt, 1)
                 vm.globals().set(key, 0)
                 txt = run_inst(bc)
                 visits.append(vm.globals().get(key))
-                # Semantic/guard checks on S58/S59/S60/S61-S66/S56c (Astra T1/T2 + Opus C28: verify outcomes!).
-                if label in ("S58_shared_ref_trie", "S58b_staggered_trie", "S59b_late_he_O2", "S56c_ap_chain_O2", "S60_quarter_hit", "S64_big_footprint_share", "S65_dense_cluster", "SV13_excl_chain", "S66_scan_idx_call", "S66_scan_idx_st"):
+                # Semantic/guard checks on S58/S59/S60/S61-S70/S56c (Astra T1/T2/T3 + Opus C28/C30):
+                if label in ("S58_shared_ref_trie", "S58b_staggered_trie", "S59b_late_he_O2", "S56c_ap_chain_O2", "S60_quarter_hit", "S64_big_footprint_share", "S65_dense_cluster", "SV13_excl_chain", "S66_scan_idx_call", "S66_scan_idx_st", "S67_inc_prov_trie", "S68_sgl_overlap_seg", "S70_distinct_footprints"):
                     self.assertEqual(txt.count("(nil or "), n, f"{label} n={n} guard count mismatch")
-                elif label in ("S59_late_he_O1", "S60_dyn_neg_miss"):
+                elif label in ("S59_late_he_O1", "S60_dyn_neg_miss", "S71_mlp_line_idx", "S71_b40_clo_idx"):
                     self.assertEqual(txt.count("(nil or "), 0, f"{label} n={n} unexpected guards")
                 elif label == "S63_segtree_he":
-                    self.assertEqual(txt.count("(nil or "), 1, f"{label} n={n} guard count mismatch")
+                    self.assertEqual(txt.count("(nil or "), n + 1, f"{label} n={n} guard count mismatch")
             self.assertGreater(visits[-1], 0, f"{label} zero witness count: {visits}")
             for i in range(1, len(visits)):
                 self.assertLessEqual(
                     visits[i] / max(visits[i - 1], 1), 2.3,
                     f"{label} non-linear visit growth: {visits}",
                 )
-        # Astra T1/T2 per-path positive & negative witness verification:
-        # - Verify `trieProdMatches` and `getTrieLineIndex` are ACTUALLY entered with positive witnesses
-        #   on trie-only shapes (`S62_multi_trie` enters `trieProdMatches`, `S62_sgl_multi_iv` enters
-        #   BOTH `trieProdMatches` AND `getTrieLineIndex`, NOT bypassed via `getSingleProdSpans`!).
+        # Astra T1/T2/T3 per-path positive & negative witness verification:
+        # - Verify `trieProdMatches` and `getTrieSegIndex` are ACTUALLY entered with positive witnesses
+        #   on trie-only shapes (`S62_sgl_multi_iv` enters BOTH, NOT bypassed via `getSingleProdSpans`!).
+        # - Verify S69 retained hit-list elements (`__S69_HITS`) on `S62_mem_linear` is 0 (down from
+        #   525,823 on v14b / 32,639 on v13!) because `trieProdMatches` queries the segment tree directly.
         # - Verify S65 dense clustered hits execute the dense scan ONLY ONCE (`n` iterations total, not n^2).
         for n in (16, 32):
             ap_ch = "local out = 0\n" + "".join(f"do local function p(x) print(x)\nreturn x end local function q(x) print(x)\nreturn x end local h = q(p) out = out + h({i}) end " for i in range(n)) + "\nprint(out)\n"
@@ -3068,7 +3425,11 @@ print(big(2))
             vm.globals().set("__S58_TLI", 0)
             run_inst(H.compile_src(s62_sgl, 2, 1))
             self.assertGreater(vm.globals().get("__S58_TPM"), 0, f"T2 S62_sgl did not enter trieProdMatches at n={n}")
-            self.assertGreater(vm.globals().get("__S58_TLI"), 0, f"T2 S62_sgl did not enter getTrieLineIndex at n={n}")
+            self.assertGreater(vm.globals().get("__S58_TLI"), 0, f"T2 S62_sgl did not enter getTrieSegIndex at n={n}")
+            s69_mem = "local h\nlocal out=0\n" + ("do local function pick() return h end print(pick) end\n" + "do local function fn() return 1 end h=fn local function q(y) print(y) return y end local k=q(fn)\nlocal function g(y) print(y) return y end local kk=g(k) out+=kk() end\n") * n + "return out\n"
+            vm.globals().set("__S69_HITS", 0)
+            run_inst(H.compile_src(s69_mem, 2, 1))
+            self.assertEqual(vm.globals().get("__S69_HITS"), 0, f"S69/T3 retained trieHitsFor hit-list elements on S62_mem_linear at n={n}")
             s60_src = "local function note() return 1 end local function a() end local function b() end " + "do local function b() end local function run(c) local h if c then h=a else h=b end return h() end print(run) end " * n + "print(note()) " * n + "\n"
             vm.globals().set("__DYN_HITS", 0)
             vm.globals().set("__DYN_PROBES", 0)
@@ -3083,7 +3444,7 @@ print(big(2))
             self.assertEqual(vm.globals().get("__DYN_HITS"), n, f"S65 dense hits did not hit first owner in O(1) per call at n={n}")
         # Sonnet SF1 unit test: `bigBodyRunLen` must be exact and query-order-independent (`[7]` -> 8,
         # `[9, 7]` -> `10,8`, never cap-truncated to `3`).
-        sf1_a = bundle_src.index("local function bodyOpsSignature(")
+        sf1_a = bundle_src.index("local bigIdxCache = setmetatable(")
         sf1_b = bundle_src.index("\nend\n", bundle_src.index("local function bigBodyRunLen(")) + 5
         sf1_fn = bundle_src[sf1_a:sf1_b]
         sf1_run = vm.load_chunk(
@@ -3132,6 +3493,16 @@ print(big(2))
             vm.globals().set("__S56_HE", 0)
             run_inst(H.compile_src(p2_src, 1, 1))
             self.assertEqual(vm.globals().get("__S56_HE"), 0, f"S56b p2 non-zero HE scan at n={n}")
+            s59_src = "local function outer()\n" + "do local function p(x) print(x) return x end print(p) end\n" * n + "local function k() for j=1,3 do print(j) end return 1 end\nlocal function q(y) print(y) return y end local function inner() local o=0 " + "o += k() " * n + "return o end return inner end print(outer()())\n"
+            vm.globals().set("__S56_HE", 0)
+            s59_txt = run_inst(H.compile_src(s59_src, 1, 1))
+            self.assertEqual(s59_txt.count("(nil or "), 0, f"S59_late_he_O1 unexpected guards at n={n}")
+            self.assertEqual(vm.globals().get("__S56_HE"), 0, f"S59_late_he_O1 non-zero HE scan at n={n}")
+            p2b_src = "local function outer() " + " ".join("do local function p(x) print(x) return x end print(p) end" for _ in range(n)) + " local function k() for j = 1, 3 do print(j) end return 1 end local function inner() local o = 0 " + " ".join("o = o + k()" for _ in range(n)) + " return o end return inner end print(outer()())\n"
+            vm.globals().set("__S56_HE", 0)
+            p2b_txt = run_inst(H.compile_src(p2b_src, 1, 1))
+            self.assertEqual(p2b_txt.count("(nil or "), 0, f"S56b_p2b_he unexpected guards at n={n}")
+            self.assertEqual(vm.globals().get("__S56_HE"), 0, f"S56b_p2b_he non-zero HE scan at n={n}")
         self.assertEqual(s46_probes, [16, 32, 64], f"S46 shared-capturer probes not 1/call: {s46_probes}")
         # Astra S12 & S31: ref-captured local initialized from GETIMPORT must not be treated as
         # definitely-global, AND CALL transfer must stay monotone (`-3`) across >= 17 protos.
@@ -3156,7 +3527,7 @@ print(big(2))
             + "\t\tlocal ins = { op = OP.CALL, a = 0, b = 2, c = 2, pc = 0 }\n"
             + "\t\tlocal fnv = ptSingleton(0)\n"
             + "\t\tfor k = 1, 20 do\n\t\t\tlocal cur = { [0] = fnv, [1] = -3 }\n"
-            + "\t\t\t            stepCallTarget(idx, c.main, c.main.code, nil, cur, nil, nil, nil, nil, nil, nil, nil, nil, nil, ins, nil)\n"
+            + "\t\t\t            stepCallTarget(idx, c.main, c.main.code, nil, cur, nil, nil, nil, nil, nil, nil, nil, nil, ins, nil)\n"
             + "\t\t\tif cur[0] ~= -3 then return false end\n"
             + "\t\t\tfnv = joinCallVal(fnv, k, idx.ptUnionMemo)\n\t\tend\n\t\treturn true\n\tend,\n"
             + "}\n",
